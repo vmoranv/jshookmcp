@@ -176,6 +176,10 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'request count summary',
     'traffic statistics',
     'capture counters totals only',
+    'count captured requests by status code',
+    'requests grouped by status code',
+    'status code breakdown',
+    'http status distribution',
   ],
   performance_get_metrics: [
     'page performance numbers',

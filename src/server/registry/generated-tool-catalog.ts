@@ -20967,6 +20967,10 @@ export const GENERATED_TOOL_CATALOG = [
       'request count summary',
       'traffic statistics',
       'capture counters totals only',
+      'count captured requests by status code',
+      'requests grouped by status code',
+      'status code breakdown',
+      'http status distribution',
     ],
   },
   {

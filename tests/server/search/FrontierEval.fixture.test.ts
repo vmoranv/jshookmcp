@@ -53,6 +53,20 @@ describe('frontier evaluation fixture', () => {
     expect(results[0]?.name).toBe('wasm_to_c');
   });
 
+  it('ranks request counts by status code to network_get_stats', async () => {
+    const catalog = await loadSearchCatalog();
+    const engine = new ToolSearchEngine(
+      [...catalog.toolByName.values()],
+      catalog.domainByToolName,
+      undefined,
+      undefined,
+      undefined,
+      catalog.sceneKeywordsByToolName,
+    );
+    const results = await engine.search('count the captured requests by status code', 5);
+    expect(results[0]?.name).toBe('network_get_stats');
+  });
+
   it('rejects out-of-domain queries while keeping near-miss positives', async () => {
     const catalog = await loadSearchCatalog();
     const engine = new ToolSearchEngine(
