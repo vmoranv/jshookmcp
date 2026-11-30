@@ -21,6 +21,18 @@ import { ToolSearchEngine } from '@server/search/ToolSearchEngineImpl';
 const routed = (query: string, expectedTop1: string, ruleForm = query) =>
   [query, expectedTop1, ruleForm] as const;
 
+// Mirrors the syscall-hook manifest gate: the direct-NT tools are registered
+// only when the effective registry platform is win32. Linux CI cannot route to
+// a tool that is not in the catalog.
+const configuredRegistryPlatform = process.env['JSHOOK_REGISTRY_PLATFORM'];
+const EFFECTIVE_REGISTRY_PLATFORM =
+  configuredRegistryPlatform === 'win32' ||
+  configuredRegistryPlatform === 'linux' ||
+  configuredRegistryPlatform === 'darwin'
+    ? configuredRegistryPlatform
+    : process.platform;
+const HAS_WIN32_SYSCALL_TOOLS = EFFECTIVE_REGISTRY_PLATFORM === 'win32';
+
 const ROUTED = [
   routed('show me who called this function', 'get_call_stack'),
   routed('open browser for automation', 'browser_launch'),
@@ -39,7 +51,9 @@ const ROUTED = [
   routed('execute an extension workflow', 'run_extension_workflow'),
   routed('install a plugin from the registry', 'install_extension'),
   routed('modify a request before it is sent', 'network_intercept'),
-  routed('resolve the syscall number for a Windows native API', 'syscall_resolve_ssn'),
+  ...(HAS_WIN32_SYSCALL_TOOLS
+    ? [routed('resolve the syscall number for a Windows native API', 'syscall_resolve_ssn')]
+    : []),
   routed('summarize how many syscalls each thread made', 'syscall_get_stats'),
   routed('extract the wasm module the page loaded', 'wasm_dump'),
   routed('capture the gRPC calls the app makes', 'grpc_monitor'),
