@@ -9,6 +9,8 @@ on:
       - 'README.zh.md'
       - 'CONTRIBUTING.md'
       - '.markdownlint-cli2.jsonc'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
       - '.lychee.toml'
       - 'renovate.json'
   push:
@@ -20,6 +22,8 @@ on:
       - 'README.zh.md'
       - 'CONTRIBUTING.md'
       - '.markdownlint-cli2.jsonc'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
       - '.lychee.toml'
       - 'renovate.json'
   schedule:
@@ -48,6 +52,12 @@ jobs:
         run: |
           corepack enable
           corepack prepare pnpm@10.33.0 --activate
+
+      # `lint:md` runs the pinned local binary (markdownlint-cli2 is a
+      # devDependency), so the job needs node_modules. `--frozen-lockfile` also
+      # makes this the place where an out-of-sync lockfile fails loudly.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Markdown lint
         run: pnpm run lint:md
