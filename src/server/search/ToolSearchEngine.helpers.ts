@@ -241,9 +241,13 @@ export function trimRankedResults<T extends RankedResultLike>(
     readonly ratio: number;
     readonly keepAtLeast: number;
     readonly protectedNames?: ReadonlySet<string>;
+    /** Cut after the first drop >= this fraction of the top score. 0 disables. */
+    readonly cliffGap?: number;
+    /** Only cut when the next score is <= this fraction of the top. 1 = any. */
+    readonly cliffTailRatio?: number;
   },
 ): T[] {
-  const { ratio, keepAtLeast, protectedNames } = options;
+  const { ratio, keepAtLeast, protectedNames, cliffGap = 0, cliffTailRatio = 1 } = options;
   if (ratio <= 0 || results.length === 0) return [...results];
 
   const minimum = Math.min(results.length, Math.max(1, keepAtLeast));
@@ -257,10 +261,27 @@ export function trimRankedResults<T extends RankedResultLike>(
   if (topScore <= 0) return results.slice(0, minimum);
 
   const floor = topScore * ratio;
+  // The cliff may only shorten the list, never extend it: start scanning after
+  // the protected minimum so a steep head drop cannot collapse the answer to
+  // fewer than `keepAtLeast` hits.
+  let cliffEnd = results.length;
+  if (cliffGap > 0) {
+    for (let i = minimum - 1; i < results.length - 1; i++) {
+      const gap = (scoreOf(results[i]!) - scoreOf(results[i + 1]!)) / topScore;
+      if (gap >= cliffGap && scoreOf(results[i + 1]!) <= topScore * cliffTailRatio) {
+        cliffEnd = i + 1;
+        break;
+      }
+    }
+  }
   const kept: T[] = [];
   for (let i = 0; i < results.length; i++) {
     const result = results[i]!;
-    if (i < minimum || protectedNames?.has(result.name) || scoreOf(result) >= floor) {
+    if (
+      i < minimum ||
+      protectedNames?.has(result.name) ||
+      (i < cliffEnd && scoreOf(result) >= floor)
+    ) {
       kept.push(result);
     }
   }

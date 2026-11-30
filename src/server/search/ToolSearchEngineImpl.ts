@@ -23,6 +23,8 @@ import {
   SEARCH_RECENCY_WINDOW_MS,
   SEARCH_SCENE_KEYWORD_WEIGHT,
   SEARCH_MIN_CONTENT_TOKENS,
+  SEARCH_RESULT_CLIFF_GAP,
+  SEARCH_RESULT_CLIFF_TAIL_RATIO,
   SEARCH_RESULT_MIN_COUNT,
   SEARCH_RESULT_SCORE_RATIO,
   SEARCH_SELF_RAG_ENABLED,
@@ -1569,6 +1571,8 @@ export class ToolSearchEngine {
           : trimRankedResults(ranked, (result) => result.score, {
               ratio: SEARCH_RESULT_SCORE_RATIO,
               keepAtLeast: SEARCH_RESULT_MIN_COUNT,
+              cliffGap: SEARCH_RESULT_CLIFF_GAP,
+              cliffTailRatio: SEARCH_RESULT_CLIFF_TAIL_RATIO,
             });
       const topScore = results[0]?.score ?? 0;
       if (topScore <= 0) return { results, headRetrievalScore: 0 };
@@ -1608,6 +1612,8 @@ export class ToolSearchEngine {
             ratio: SEARCH_RESULT_SCORE_RATIO,
             keepAtLeast: SEARCH_RESULT_MIN_COUNT,
             protectedNames,
+            cliffGap: SEARCH_RESULT_CLIFF_GAP,
+            cliffTailRatio: SEARCH_RESULT_CLIFF_TAIL_RATIO,
           }),
     );
     const head = results[0];

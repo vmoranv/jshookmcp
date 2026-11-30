@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@src/constants', () => ({
   SEARCH_RESULT_SCORE_RATIO: 0.35,
   SEARCH_RESULT_MIN_COUNT: 3,
+  SEARCH_RESULT_CLIFF_GAP: 0,
+  SEARCH_RESULT_CLIFF_TAIL_RATIO: 1,
   SEARCH_AFFINITY_BASE_WEIGHT: 0.3,
   SEARCH_AFFINITY_BOOST_FACTOR: 0.5,
   SEARCH_AFFINITY_TOP_N: 2,
@@ -185,6 +187,73 @@ describe('search/ToolSearchEngine.helpers', () => {
       expect(
         trimRankedResults(candidates, scoreOf, { ratio: 0, keepAtLeast: 3 }).map((c) => c.name),
       ).toEqual(['a', 'b', 'c', 'd', 'e']);
+    });
+
+    it('cuts at a steep weak-tail gap and keeps protected hits', () => {
+      const cliffScores = new Map([
+        ['a', 1],
+        ['b', 0.9],
+        ['c', 0.8],
+        ['d', 0.2],
+        ['e', 0.1],
+      ]);
+      const cliffScoreOf = (candidate: { name: string }): number =>
+        cliffScores.get(candidate.name) ?? 0;
+
+      expect(
+        trimRankedResults(candidates, cliffScoreOf, {
+          ratio: 0.2,
+          keepAtLeast: 3,
+          cliffGap: 0.3,
+          cliffTailRatio: 0.4,
+        }).map((c) => c.name),
+      ).toEqual(['a', 'b', 'c']);
+
+      expect(
+        trimRankedResults(candidates, cliffScoreOf, {
+          ratio: 0.2,
+          keepAtLeast: 3,
+          cliffGap: 0.3,
+          cliffTailRatio: 0.4,
+          protectedNames: new Set(['e']),
+        }).map((c) => c.name),
+      ).toEqual(['a', 'b', 'c', 'e']);
+    });
+
+    it('does not cut a strong cluster or below the minimum count', () => {
+      const strongScores = new Map([
+        ['a', 1],
+        ['b', 0.9],
+        ['c', 0.8],
+        ['d', 0.5],
+        ['e', 0.4],
+      ]);
+      const strongScoreOf = (candidate: { name: string }): number =>
+        strongScores.get(candidate.name) ?? 0;
+      expect(
+        trimRankedResults(candidates, strongScoreOf, {
+          ratio: 0.2,
+          keepAtLeast: 3,
+          cliffGap: 0.3,
+          cliffTailRatio: 0.4,
+        }).map((c) => c.name),
+      ).toEqual(['a', 'b', 'c', 'd', 'e']);
+
+      const headDrop = ['a', 'b', 'c', 'd'].map((name) => ({ name }));
+      const headScores = new Map([
+        ['a', 1],
+        ['b', 0.1],
+        ['c', 0.09],
+        ['d', 0.08],
+      ]);
+      expect(
+        trimRankedResults(headDrop, (c) => headScores.get(c.name) ?? 0, {
+          ratio: 0.2,
+          keepAtLeast: 3,
+          cliffGap: 0.3,
+          cliffTailRatio: 0.4,
+        }).map((c) => c.name),
+      ).toEqual(['a', 'b', 'c']);
     });
 
     it('clamps the minimum to the available results', () => {

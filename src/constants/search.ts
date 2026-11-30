@@ -131,6 +131,30 @@ export const SEARCH_MIN_CONTENT_TOKENS = int('SEARCH_MIN_CONTENT_TOKENS', 1);
 export const SEARCH_RESULT_SCORE_RATIO = float('SEARCH_RESULT_SCORE_RATIO', 0.2);
 export const SEARCH_RESULT_MIN_COUNT = int('SEARCH_RESULT_MIN_COUNT', 3);
 
+/**
+ * Dynamic top-k cliff: cut after the first adjacent pair whose blended score
+ * drop is at least this fraction of the top score, provided at least
+ * SEARCH_RESULT_MIN_COUNT hits remain. A large gap marks the boundary between
+ * the genuine answer set and the long tail, so the cut adapts per query
+ * instead of trusting `top_k` alone.
+ *
+ * 0 disables cliff detection. Protected routed/explicit tools below the cliff
+ * still survive, matching the relative-floor rule.
+ *
+ * SEARCH_RESULT_CLIFF_TAIL_RATIO restricts cuts to the weak tail: the hit
+ * after the gap must be at most this fraction of the top score. 1 disables the
+ * restriction (a large gap anywhere after the minimum can cut).
+ *
+ * Measured 2026-11-30 with 0.30 / 0.35: objective unchanged on the 61-case
+ * split (0.9105), 25-case holdout (0.9285), and 109-case curated set (0.9684);
+ * average returned hits fell 6.67 -> 6.46, 6.64 -> 6.32, 6.01 -> 5.92 with no
+ * additional relevant tool dropped. With the tail guard at 1.0 the curated
+ * set loses one relevant tool and objective falls to 0.9679; 0.30/0.35 is the
+ * conservative cut that only removes weak tails.
+ */
+export const SEARCH_RESULT_CLIFF_GAP = float('SEARCH_RESULT_CLIFF_GAP', 0.3);
+export const SEARCH_RESULT_CLIFF_TAIL_RATIO = float('SEARCH_RESULT_CLIFF_TAIL_RATIO', 0.35);
+
 /* ================================================================== */
 /*  Semantic search: synonym expansion, RRF                            */
 /* ================================================================== */

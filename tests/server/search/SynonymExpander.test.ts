@@ -6,6 +6,8 @@ import { vi } from 'vitest';
 vi.mock('@src/constants', () => ({
   SEARCH_RESULT_SCORE_RATIO: 0.35,
   SEARCH_RESULT_MIN_COUNT: 3,
+  SEARCH_RESULT_CLIFF_GAP: 0,
+  SEARCH_RESULT_CLIFF_TAIL_RATIO: 1,
   SEARCH_SYNONYM_EXPANSION_LIMIT: 3,
 }));
 
