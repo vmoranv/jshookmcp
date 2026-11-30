@@ -30,11 +30,15 @@ import {
   prepareTraceStatements,
 } from '@modules/trace/TraceDB.internal';
 import { formatBetterSqlite3Error } from '@utils/betterSqlite3';
+import { createRequire } from 'node:module';
 
-// better-sqlite3 is an optional dependency — lazy-load to fail gracefully
+// better-sqlite3 is an optional dependency — lazy-load to fail gracefully.
+// createRequire keeps this working under ESM dev (tsx), where bare `require`
+// is not defined and native trace tools would report a false "not installed".
+const requireFromHere = createRequire(import.meta.url);
 let Database: typeof import('better-sqlite3');
 try {
-  Database = require('better-sqlite3');
+  Database = requireFromHere('better-sqlite3');
 } catch {
   // Will throw at construction time if not installed
 }
