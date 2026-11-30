@@ -769,160 +769,171 @@ async function runAndroidEbpfAttach(
   };
 }
 
-export async function handleSyscallEbpfAttach(
-  args: Record<string, unknown>,
-): Promise<EbpfAttachResult> {
-  // Parse pid — fail-closed: if pid key exists but is not a valid number, reject
-  let pid: number | undefined;
-  if (args['pid'] !== undefined && args['pid'] !== null) {
-    pid = argNumber(args, 'pid');
-    if (pid === undefined || !Number.isInteger(pid) || pid < 0) {
-      return {
-        success: false,
-        error: 'pid must be a non-negative integer (0 for all processes)',
-        pid: 0,
-        durationSec: 0,
-        syscallsTraced: [],
-        eventCount: 0,
-        mode: 'script',
-        liveCapable: false,
-        bpftraceAvailable: false,
-      };
-    }
-  }
-  const effectivePid = pid ?? 0;
+/** Argument rejections reuse one response shape; only the fields differ. */
+function attachFailure(overrides: Partial<EbpfAttachResult> & { error: string }): EbpfAttachResult {
+  return {
+    success: false,
+    pid: 0,
+    durationSec: 0,
+    syscallsTraced: [],
+    eventCount: 0,
+    mode: 'script',
+    liveCapable: false,
+    bpftraceAvailable: false,
+    ...overrides,
+  };
+}
 
-  // Parse syscalls
-  const rawSyscalls = argStringArray(args, 'syscalls');
-  // If syscalls key was explicitly provided but we got nothing → invalid input
-  if (args['syscalls'] !== undefined && rawSyscalls.length === 0) {
-    return {
-      success: false,
-      error: 'syscalls must be an array of valid syscall name strings',
-      pid: effectivePid,
-      durationSec: 0,
-      syscallsTraced: [],
-      eventCount: 0,
-      mode: 'script',
-      liveCapable: false,
-      bpftraceAvailable: false,
-    };
+class AttachArgError extends Error {
+  readonly rejection: EbpfAttachResult;
+
+  constructor(rejection: EbpfAttachResult) {
+    super(rejection.error ?? 'invalid syscall_ebpf_attach arguments');
+    this.rejection = rejection;
   }
-  const effectiveSyscalls =
+}
+
+interface AttachInput {
+  pid: number;
+  syscalls: string[];
+  durationSec: number;
+  simulate: boolean;
+  deviceMode: 'host' | 'adb';
+}
+
+/** Fail-closed: a pid key that exists but is not a valid number rejects the call. */
+function resolveAttachPid(args: Record<string, unknown>): number {
+  if (args['pid'] === undefined || args['pid'] === null) return 0;
+  const pid = argNumber(args, 'pid');
+  if (pid === undefined || !Number.isInteger(pid) || pid < 0) {
+    throw new AttachArgError(
+      attachFailure({ error: 'pid must be a non-negative integer (0 for all processes)' }),
+    );
+  }
+  return pid;
+}
+
+function resolveAttachSyscalls(args: Record<string, unknown>, pid: number): string[] {
+  const rawSyscalls = argStringArray(args, 'syscalls');
+  // An explicit syscalls key that yielded nothing means invalid input, not "defaults".
+  if (args['syscalls'] !== undefined && rawSyscalls.length === 0) {
+    throw new AttachArgError(
+      attachFailure({
+        error: 'syscalls must be an array of valid syscall name strings',
+        pid,
+      }),
+    );
+  }
+  const syscalls =
     rawSyscalls.length > 0
       ? [...new Set(rawSyscalls.map((s) => s.trim().toLowerCase()).filter(Boolean))]
       : [...DEFAULT_SYSCALLS];
-
-  // Validate syscall names
-  const invalid = effectiveSyscalls.filter((s) => !isValidSyscallName(s));
+  const invalid = syscalls.filter((s) => !isValidSyscallName(s));
   if (invalid.length > 0) {
-    return {
-      success: false,
-      error: `Invalid syscall names (must be lowercase alphanumeric with underscores): ${invalid.join(', ')}`,
-      pid: effectivePid,
-      durationSec: 0,
-      syscallsTraced: effectiveSyscalls,
-      eventCount: 0,
-      mode: 'script',
-      liveCapable: false,
-      bpftraceAvailable: false,
-    };
+    throw new AttachArgError(
+      attachFailure({
+        error: `Invalid syscall names (must be lowercase alphanumeric with underscores): ${invalid.join(', ')}`,
+        pid,
+        syscallsTraced: syscalls,
+      }),
+    );
   }
+  return syscalls;
+}
 
-  // Parse durationSec — must be an integer: bpftrace `interval:s:<n>` rejects
-  // non-integer values, so a float would produce an unparseable script.
-  let durationSec = argNumber(args, 'durationSec') ?? SYSCALL_TRACE_DURATION_DEFAULT_SEC;
-  if (!Number.isFinite(durationSec)) durationSec = SYSCALL_TRACE_DURATION_DEFAULT_SEC;
+/**
+ * bpftrace `interval:s:<n>` rejects non-integer values, so a float would produce
+ * an unparseable script — reject instead of rounding silently.
+ */
+function resolveAttachDuration(
+  args: Record<string, unknown>,
+  pid: number,
+  syscalls: string[],
+): number {
+  const requested = argNumber(args, 'durationSec') ?? SYSCALL_TRACE_DURATION_DEFAULT_SEC;
+  const durationSec = Number.isFinite(requested) ? requested : SYSCALL_TRACE_DURATION_DEFAULT_SEC;
   if (
     !Number.isInteger(durationSec) ||
     durationSec < SYSCALL_TRACE_DURATION_MIN_SEC ||
     durationSec > SYSCALL_TRACE_DURATION_MAX_SEC
   ) {
-    return {
-      success: false,
-      error: `durationSec must be an integer between ${SYSCALL_TRACE_DURATION_MIN_SEC} and ${SYSCALL_TRACE_DURATION_MAX_SEC}`,
-      pid: effectivePid,
-      durationSec,
-      syscallsTraced: effectiveSyscalls,
-      eventCount: 0,
-      mode: 'script',
-      liveCapable: false,
-      bpftraceAvailable: false,
-    };
-  }
-
-  // Simulate mode
-  const simulate = isArgBool(args, 'simulate');
-  if (simulate) {
-    const events = generateSimulatedEvents(effectivePid, effectiveSyscalls, durationSec);
-    return {
-      success: true,
-      mode: 'simulated',
-      pid: effectivePid,
-      durationSec,
-      syscallsTraced: effectiveSyscalls,
-      events,
-      eventCount: events.length,
-      liveCapable: process.platform === 'linux',
-      bpftraceAvailable: false,
-      isSimulated: true,
-      scope: 'host-kernel',
-      platform: process.platform,
-    };
-  }
-
-  const deviceMode = argEnum(args, 'device', new Set(['host', 'adb'] as const), 'host');
-  if (deviceMode === 'adb') {
-    return runAndroidEbpfAttach(args, effectivePid, durationSec, effectiveSyscalls);
-  }
-  // Probe bpftrace availability
-  const probe = await probeBpftrace();
-
-  if (probe.available && probe.liveCapable) {
-    // Attempt live capture
-    try {
-      const { events, warnings: captureWarnings } = await captureLiveBpftrace(
-        effectivePid,
-        effectiveSyscalls,
+    throw new AttachArgError(
+      attachFailure({
+        error: `durationSec must be an integer between ${SYSCALL_TRACE_DURATION_MIN_SEC} and ${SYSCALL_TRACE_DURATION_MAX_SEC}`,
+        pid,
         durationSec,
-      );
-      return {
-        success: true,
-        mode: 'live',
-        pid: effectivePid,
-        durationSec,
-        syscallsTraced: effectiveSyscalls,
-        events,
-        eventCount: events.length,
-        liveCapable: true,
-        bpftraceAvailable: true,
-        scope: 'host-kernel',
-        platform: process.platform,
-        // Include warnings from capture in the script field as a note
-        ...(captureWarnings.length > 0
-          ? { script: `# Capture warnings:\n# ${captureWarnings.join('\n# ')}` }
-          : {}),
-      };
-    } catch (err) {
-      // Live capture failed — fall through to script fallback
-      return {
-        success: false,
-        error: `Live eBPF attach failed: ${err instanceof Error ? err.message : String(err)}`,
-        mode: 'script',
-        pid: effectivePid,
-        durationSec,
-        syscallsTraced: effectiveSyscalls,
-        eventCount: 0,
-        liveCapable: true,
-        bpftraceAvailable: probe.available,
-      };
-    }
+        syscallsTraced: syscalls,
+      }),
+    );
   }
+  return durationSec;
+}
 
-  // Script fallback — return the generated script for manual execution. The
-  // generated program targets whatever kernel bpftrace later runs on; this
-  // process can only reach the host, never a USB/adb device, so say so.
-  const script = buildBpftraceScript(effectivePid, effectiveSyscalls, durationSec);
+function resolveAttachInput(args: Record<string, unknown>): AttachInput {
+  const pid = resolveAttachPid(args);
+  const syscalls = resolveAttachSyscalls(args, pid);
+  const durationSec = resolveAttachDuration(args, pid, syscalls);
+  return {
+    pid,
+    syscalls,
+    durationSec,
+    simulate: isArgBool(args, 'simulate'),
+    deviceMode: argEnum(args, 'device', new Set(['host', 'adb'] as const), 'host'),
+  };
+}
+
+function buildSimulatedAttach(input: AttachInput): EbpfAttachResult {
+  const events = generateSimulatedEvents(input.pid, input.syscalls, input.durationSec);
+  return {
+    success: true,
+    mode: 'simulated',
+    pid: input.pid,
+    durationSec: input.durationSec,
+    syscallsTraced: input.syscalls,
+    events,
+    eventCount: events.length,
+    liveCapable: process.platform === 'linux',
+    bpftraceAvailable: false,
+    isSimulated: true,
+    scope: 'host-kernel',
+    platform: process.platform,
+  };
+}
+
+/** Live capture succeeded; bpftrace warnings ride along in the script field. */
+function buildLiveAttach(
+  input: AttachInput,
+  events: SyscallEvent[],
+  captureWarnings: string[],
+): EbpfAttachResult {
+  return {
+    success: true,
+    mode: 'live',
+    pid: input.pid,
+    durationSec: input.durationSec,
+    syscallsTraced: input.syscalls,
+    events,
+    eventCount: events.length,
+    liveCapable: true,
+    bpftraceAvailable: true,
+    scope: 'host-kernel',
+    platform: process.platform,
+    ...(captureWarnings.length > 0
+      ? { script: `# Capture warnings:\n# ${captureWarnings.join('\n# ')}` }
+      : {}),
+  };
+}
+
+/**
+ * Script fallback — return the generated program for manual execution. This
+ * process can only reach the host kernel, never a USB/adb device, so say which
+ * one the generated program targets.
+ */
+function buildScriptFallback(
+  probe: { available: boolean; liveCapable: boolean },
+  input: AttachInput,
+): EbpfAttachResult {
+  const script = buildBpftraceScript(input.pid, input.syscalls, input.durationSec);
   const scopeNote = probe.liveCapable
     ? 'bpftrace is not installed on this Linux host; the generated program targets the host kernel.'
     : `bpftrace traces the ${process.platform} host kernel only — it cannot attach to an Android/Linux device over adb.`;
@@ -932,9 +943,9 @@ export async function handleSyscallEbpfAttach(
   return {
     success: true,
     mode: 'script',
-    pid: effectivePid,
-    durationSec,
-    syscallsTraced: effectiveSyscalls,
+    pid: input.pid,
+    durationSec: input.durationSec,
+    syscallsTraced: input.syscalls,
     eventCount: 0,
     script,
     usage: `bpftrace -e '${script.replace(/'/g, "'\\''")}'`,
@@ -945,6 +956,46 @@ export async function handleSyscallEbpfAttach(
     note: scopeNote,
     fix: scopeFix,
   };
+}
+
+export async function handleSyscallEbpfAttach(
+  args: Record<string, unknown>,
+): Promise<EbpfAttachResult> {
+  let input: AttachInput;
+  try {
+    input = resolveAttachInput(args);
+  } catch (error) {
+    if (error instanceof AttachArgError) return error.rejection;
+    throw error;
+  }
+
+  if (input.simulate) return buildSimulatedAttach(input);
+  if (input.deviceMode === 'adb') {
+    return runAndroidEbpfAttach(args, input.pid, input.durationSec, input.syscalls);
+  }
+
+  const probe = await probeBpftrace();
+  if (probe.available && probe.liveCapable) {
+    try {
+      const { events, warnings: captureWarnings } = await captureLiveBpftrace(
+        input.pid,
+        input.syscalls,
+        input.durationSec,
+      );
+      return buildLiveAttach(input, events, captureWarnings);
+    } catch (err) {
+      return attachFailure({
+        error: `Live eBPF attach failed: ${err instanceof Error ? err.message : String(err)}`,
+        pid: input.pid,
+        durationSec: input.durationSec,
+        syscallsTraced: input.syscalls,
+        liveCapable: true,
+        bpftraceAvailable: probe.available,
+      });
+    }
+  }
+
+  return buildScriptFallback(probe, input);
 }
 
 function handleBpftraceEnter(
