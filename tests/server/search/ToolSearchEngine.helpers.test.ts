@@ -15,7 +15,6 @@ import {
   blendRrfIntoScores,
   buildAffinityGraph,
   findDelimitedIndex,
-  rankByMap,
   rankByScores,
 } from '@server/search/ToolSearchEngine.helpers';
 
@@ -124,28 +123,13 @@ describe('search/ToolSearchEngine.helpers', () => {
     });
   });
 
-  describe('rankByScores / rankByMap', () => {
+  describe('rankByScores', () => {
     it('ranks only positive scores from highest to lowest', () => {
       const ranked = rankByScores(new Float64Array([0, 5, 3, 0, 7]));
       expect([...ranked.entries()]).toEqual([
         [4, 0],
         [1, 1],
         [2, 2],
-      ]);
-    });
-
-    it('ranks map entries from highest score to lowest', () => {
-      const ranked = rankByMap(
-        new Map([
-          [0, 0.1],
-          [1, 0.9],
-          [2, 0.5],
-        ]),
-      );
-      expect([...ranked.entries()]).toEqual([
-        [1, 0],
-        [2, 1],
-        [0, 2],
       ]);
     });
   });

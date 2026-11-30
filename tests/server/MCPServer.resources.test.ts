@@ -177,7 +177,6 @@ describe('MCPServer.resources', () => {
     expect(payload).toHaveProperty('totalTools');
     expect(payload).toHaveProperty('indexedTools');
     expect(payload).toHaveProperty('bm25Available');
-    expect(payload).toHaveProperty('trigramAvailable');
     expect(payload).not.toHaveProperty('embeddingAvailable');
     expect(payload).not.toHaveProperty('embeddingDimension');
   });

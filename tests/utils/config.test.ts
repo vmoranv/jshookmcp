@@ -122,7 +122,10 @@ describe('config utilities', () => {
     expect(config.reverseEngineering.reverseSession.runMaxSteps).toBe(50);
     expect(config.search.queryCategoryProfiles.length).toBeGreaterThan(0);
     expect(config.search.cjkQueryAliases.length).toBeGreaterThan(0);
-    expect(config.search.intentToolBoostRules).toEqual([]);
+    // Curated routing ships by default; an empty environment must not strip it.
+    expect(config.search.intentToolBoostRules.map((rule) => rule.boosts.length)).toEqual([
+      2, 1, 2, 1, 1, 2, 1, 2, 2, 1, 1, 1, 2, 1, 1, 1, 1, 2, 2,
+    ]);
   });
 
   it('reads MCP server metadata from environment', async () => {

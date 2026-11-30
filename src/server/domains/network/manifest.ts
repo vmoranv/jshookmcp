@@ -254,6 +254,8 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'find tokens in traffic',
     'pull api keys from captured requests',
     'extract the credentials',
+    'extract the session token from captured requests',
+    'auth headers and cookies the page sent to the endpoint',
   ],
   network_export_har: [
     'save capture as har',

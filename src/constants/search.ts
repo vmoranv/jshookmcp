@@ -1,5 +1,5 @@
 /**
- * Search engine tuning: BM25, RRF, trigram, embeddings, affinity, predictive boosting, and reranking.
+ * Search engine tuning: BM25, RRF, synonyms, affinity, predictive boosting, and reranking.
  * Prefixes: SEARCH_*, PREDICTIVE_*, RERANK_*
  */
 
@@ -43,10 +43,31 @@ export const SEARCH_WORKFLOW_LIST_TOOL_BOOST_MULTIPLIER = float(
 );
 
 /**
- * When enabled, search_tools automatically activates domains of top
- * inactive results (with TTL). Default: true.
+ * Default for `search_tools`'s implicit activation. Off: a search is a read.
+ *
+ * Eager activation made a "what tools exist?" probe rewrite `tools/list` and
+ * invalidate the host's prompt cache mid-session. `auto_activate: true` on a
+ * request, or this flag in the environment, restores the old behaviour.
  */
-export const SEARCH_AUTO_ACTIVATE_DOMAINS = bool('SEARCH_AUTO_ACTIVATE_DOMAINS', true);
+export const SEARCH_AUTO_ACTIVATE_DOMAINS = bool('SEARCH_AUTO_ACTIVATE_DOMAINS', false);
+
+/**
+ * `auto_activate` warms the hits whose score is at least this fraction of the
+ * top hit's score, capped at SEARCH_WARM_MAX_TOOLS_PER_QUERY. Domain-wide
+ * expansion is deliberately absent: one hit used to spend the whole activation
+ * budget on catalog-order siblings and then evict the hit that triggered it
+ * (measured: top-1 survived 17% of queries, expectation coverage 0.20 vs 0.86
+ * for rank-thresholded warming at 1/9 the tool count).
+ */
+export const SEARCH_WARM_SCORE_RATIO = float('SEARCH_WARM_SCORE_RATIO', 0.35);
+export const SEARCH_WARM_MAX_TOOLS_PER_QUERY = int('SEARCH_WARM_MAX_TOOLS_PER_QUERY', 12);
+
+/**
+ * Process-wide cap on `warmedToolNames`. Warming costs memory and widens the
+ * reachable set that workflow-transition ranking reads, so it is an LRU set,
+ * not an append-only log: the oldest warm entry loses its router handler.
+ */
+export const SEARCH_WARM_SET_CAPACITY = int('SEARCH_WARM_SET_CAPACITY', 128);
 
 /* ================================================================== */
 /*  GraphBoost-inspired search enhancements                            */
@@ -83,14 +104,12 @@ export const SEARCH_QUERY_CACHE_CAPACITY = int('SEARCH_QUERY_CACHE_CAPACITY', 50
 export const SEARCH_MIN_CONTENT_TOKENS = int('SEARCH_MIN_CONTENT_TOKENS', 1);
 
 /* ================================================================== */
-/*  Semantic search: synonym, trigram, RRF                             */
+/*  Semantic search: synonym expansion, RRF                            */
 /* ================================================================== */
 
 /**
- * Semantic search enhancements (synonym expansion, trigram fuzzy, RRF fusion).
+ * Semantic search enhancements (synonym expansion, RRF fusion).
  *
- * SEARCH_TRIGRAM_WEIGHT: weight of trigram Jaccard similarity as an RRF signal.
- * SEARCH_TRIGRAM_THRESHOLD: minimum Jaccard score to enter the trigram ranking.
  * SEARCH_RRF_K: smoothing constant for Reciprocal Rank Fusion (standard: 60).
  * SEARCH_RRF_RESCALE_FACTOR: multiplier that maps RRF scores into the BM25
  *   magnitude range so downstream boosts (affinity, domain hub) stay comparable.
@@ -99,8 +118,6 @@ export const SEARCH_MIN_CONTENT_TOKENS = int('SEARCH_MIN_CONTENT_TOKENS', 1);
  * SEARCH_SYNONYM_EXPANSION_LIMIT: max synonym tokens added per original query term.
  * SEARCH_PARAM_TOKEN_WEIGHT: weight for tool parameter name tokens in the index.
  */
-export const SEARCH_TRIGRAM_WEIGHT = float('SEARCH_TRIGRAM_WEIGHT', 0.02);
-export const SEARCH_TRIGRAM_THRESHOLD = float('SEARCH_TRIGRAM_THRESHOLD', 0.47);
 export const SEARCH_RRF_K = int('SEARCH_RRF_K', 18);
 export const SEARCH_RRF_RESCALE_FACTOR = float('SEARCH_RRF_RESCALE_FACTOR', 2100);
 export const SEARCH_RRF_BM25_BLEND = float('SEARCH_RRF_BM25_BLEND', 0.39);
@@ -214,7 +231,30 @@ export const SEARCH_EXACT_NAME_MATCH_MULTIPLIER = float('SEARCH_EXACT_NAME_MATCH
 export const SEARCH_DOMAIN_HUB_BOOST_MULTIPLIER = float('SEARCH_DOMAIN_HUB_BOOST_MULTIPLIER', 1.04);
 export const SEARCH_AFFINITY_BASE_WEIGHT = float('SEARCH_AFFINITY_BASE_WEIGHT', 0.5);
 export const SEARCH_COVERAGE_PRECISION_FACTOR = float('SEARCH_COVERAGE_PRECISION_FACTOR', 0.94);
+/**
+ * Multiplier for tools whose *domain* the query names outright.
+ *
+ * The coverage bonus deliberately ignores a domain word on the doc's own name
+ * (every `browser_*` tool would otherwise borrow "browser"), which left the
+ * opposite case unserved: a query that says "proxy" or "process" ranks tools
+ * from an unrelated domain first. Naming a domain is evidence about the whole
+ * family, so it is scored once, at the family level.
+ */
+export const SEARCH_DOMAIN_MENTION_MULTIPLIER = float('SEARCH_DOMAIN_MENTION_MULTIPLIER', 1.35);
 export const SEARCH_PREFIX_MATCH_MULTIPLIER = float('SEARCH_PREFIX_MATCH_MULTIPLIER', 0.84);
+
+/**
+ * Weight of a typo-corrected query token.
+ *
+ * WHY full weight: an out-of-vocabulary token scores nothing, so the correction
+ * is the only way the word the user meant can compete at all. The discounted
+ * 0.7 was introduced after correcting `interceptor` to `intercept` pulled
+ * `network_intercept` above `console_inject_fetch_interceptor`; re-measured on
+ * the 109-case corpus at full weight, that case is unchanged (RR 0.5 either way)
+ * while "nagivate page" gains — the surrounding words, not the weight, were
+ * deciding that regression.
+ */
+export const SEARCH_TYPO_CORRECTION_WEIGHT = float('SEARCH_TYPO_CORRECTION_WEIGHT', 1);
 
 /* ================================================================== */
 /*  Self-RAG quick path                                                */
@@ -223,7 +263,7 @@ export const SEARCH_PREFIX_MATCH_MULTIPLIER = float('SEARCH_PREFIX_MATCH_MULTIPL
 /**
  * Self-RAG quick path: when the query is a simple form (exact tool name or
  * single token), skip expensive signals (embedding, synonym expansion, RRF
- * fusion) and use only BM25 + trigram. Reduces latency from ~200ms to ~5ms.
+ * fusion) and score with BM25 only. Reduces latency from ~200ms to ~5ms.
  *
  *   SEARCH_SELF_RAG_ENABLED — master toggle for the quick path.
  */

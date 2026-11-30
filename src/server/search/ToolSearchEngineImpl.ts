@@ -4,16 +4,19 @@ import { allTools, getToolDomain } from '@server/ToolCatalog';
 import type { ToolProfile } from '@server/ToolCatalog';
 import type { SearchConfig } from '@internal-types/config';
 import { readEnvInteger } from '@src/config/environment';
+import { escapeRegexStr } from '@src/utils/escapeForRegex';
 import {
   SEARCH_BM25_B,
   SEARCH_BM25_K1,
   SEARCH_COVERAGE_PRECISION_FACTOR,
+  SEARCH_DOMAIN_MENTION_MULTIPLIER,
   SEARCH_DESC_TOKEN_WEIGHT,
   SEARCH_DOMAIN_TOKEN_WEIGHT,
   SEARCH_EXACT_NAME_MATCH_MULTIPLIER,
   SEARCH_NAME_TOKEN_WEIGHT,
   SEARCH_PARAM_TOKEN_WEIGHT,
   SEARCH_PREFIX_MATCH_MULTIPLIER,
+  SEARCH_TYPO_CORRECTION_WEIGHT,
   SEARCH_QUERY_CACHE_CAPACITY,
   SEARCH_RECENCY_MAX_BOOST,
   SEARCH_RECENCY_TRACKER_MAX,
@@ -25,15 +28,14 @@ import {
   SEARCH_TIER_PENALTY_SEARCH,
   SEARCH_TIER_PENALTY_WORKFLOW,
   SEARCH_TIER_PENALTY_FULL,
-  SEARCH_TRIGRAM_THRESHOLD,
-  SEARCH_TRIGRAM_WEIGHT,
 } from '@src/constants';
 import { BM25ScorerImpl } from './BM25Scorer';
 import { IntentBoostImpl } from './IntentBoost';
-import { TrigramIndex } from './TrigramIndex';
-import { applyIntentBonusBandToScores } from './SearchIntentBonus';
+import { mergeIntentToolBonuses } from './IntentBoost';
+import { applyIntentBonusBandToScores, pinIntentRoutedResults } from './SearchIntentBonus';
 import { SearchFusion } from './SearchFusion';
 import { SearchResultProjector } from './SearchResultProjector';
+import { chooseCorrection, correctionBudget } from './TypoCorrector';
 import { SearchResultCache, type CachedSearchEntry } from './SearchResultCache';
 import {
   QueryNormalizer,
@@ -42,6 +44,7 @@ import {
   type StemMode,
 } from './QueryNormalizer';
 import { ReRanker, type ToolMetadata } from './ReRanker';
+import { foldPluralTokens, matchesDomainName } from './DomainMention';
 import { ScoreCalibrator } from './ScoreCalibrator';
 import { WorkflowTransitionGraph } from './WorkflowTransitionGraph';
 import { SearchQualityTracker } from './SearchQualityTracker';
@@ -52,11 +55,14 @@ import {
   type SpanLike,
 } from '@server/observability/InstrumentationContract';
 import { redactQueryText } from '@server/observability/queryTextPolicy';
+import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
 import {
   applyGraphExpansionToScores,
   buildAffinityGraph,
+  createStageTimings,
   findDelimitedIndex,
   type AffinityEdge,
+  type StageTimings,
 } from './ToolSearchEngine.helpers';
 import { buildSearchCacheKey, capturePositiveScores, materializeScores } from './SearchStatement';
 import { ToolMerkleTree, type ToolStateWitness } from './ToolMerkleWitness';
@@ -91,6 +97,14 @@ interface SearchStrategyFlags {
   enableMMR?: boolean;
   /** S6: Sequential ItemCF / Swing workflow transition graph boosts */
   enableWorkflowTransitions?: boolean;
+  /** S7: BM25 term + prefix postings (the lexical core) */
+  enableBm25?: boolean;
+  /** S8: Lift a tool the query names outright */
+  enableExplicitMention?: boolean;
+  /** S9: Intent-rule bonus bands (independent of whether rules are configured) */
+  enableIntentBonusBands?: boolean;
+  /** S10: Correct out-of-vocabulary query tokens against the catalog vocabulary */
+  enableTypoCorrection?: boolean;
 }
 
 // ── internal types ──
@@ -131,6 +145,19 @@ interface ToolDocument {
  */
 // ── ToolSearchEngine ──
 
+/**
+ * How many ranked names `search.topk` carries. Five is the ceiling that keeps
+ * the attribute small (tool names are ~20 chars) while still covering the
+ * adoption buckets the feedback metric reports (`top1`/`top3`/`top5`), which is
+ * what makes a rank recoverable downstream instead of a coarse bucket.
+ */
+const SEARCH_TOPK_ATTR_LIMIT = 5;
+
+/** A single CJK ideograph — the tokenization unit produced for Chinese text. */
+const CJK_CHAR_TOKEN = /^[\u4e00-\u9fff]$/;
+
+const EMPTY_DOMAIN_WORDS: ReadonlySet<string> = new Set<string>();
+
 export class ToolSearchEngine {
   private readonly docs: ToolDocument[] = [];
   private readonly invertedIndex = new Map<
@@ -158,8 +185,6 @@ export class ToolSearchEngine {
    * fold epoch. Recency and tier are replayed on hit.
    */
   private readonly queryCache: SearchResultCache;
-  /** Trigram fuzzy matching index over tool names. */
-  private readonly trigramIndex: TrigramIndex;
   /**
    * Effective SEARCH_STEM_MODE captured at construction. doc.tokenSet is
    * stem-folded once at index time with this mode; including it in the cache
@@ -193,6 +218,10 @@ export class ToolSearchEngine {
     enableScoreCalibration: true,
     enableMMR: true,
     enableWorkflowTransitions: true,
+    enableBm25: true,
+    enableExplicitMention: true,
+    enableIntentBonusBands: true,
+    enableTypoCorrection: true,
   };
 
   /**
@@ -315,6 +344,16 @@ export class ToolSearchEngine {
     // so a mid-process SEARCH_STEM_MODE change can neither desync the two
     // sides nor replay rankings computed under the prior mode.
     this.stemMode = readStemMode();
+    // Construction-time only: a mid-process flip would change rankings while the
+    // query cache key (and any external baseline) still assumes the old value.
+    this.strategyFlags.enableWorkflowTransitions =
+      searchConfig?.enableWorkflowTransitions !== false;
+    this.strategyFlags.enableBm25 = searchConfig?.enableBm25 !== false;
+    this.strategyFlags.enableExplicitMention = searchConfig?.enableExplicitMention !== false;
+    this.strategyFlags.enableOutOfDomainGating = searchConfig?.enableOutOfDomainGating !== false;
+    this.strategyFlags.enableScoreCalibration = searchConfig?.enableScoreCalibration !== false;
+    this.strategyFlags.enableIntentBonusBands = searchConfig?.enableIntentBonusBands !== false;
+    this.strategyFlags.enableTypoCorrection = searchConfig?.enableTypoCorrection !== false;
     this.domainOverrides = domainOverrides;
     this.domainScoreMultipliers = domainScoreMultipliers;
     this.toolScoreMultipliers = toolScoreMultipliers;
@@ -372,15 +411,28 @@ export class ToolSearchEngine {
     // ── Tool affinity graph (§4.1.4 dependency hull expansion) ──
     this.affinityGraph = buildAffinityGraph(this.docs);
 
-    // ── Trigram fuzzy index over tool names ──
-    this.trigramIndex = new TrigramIndex(this.docs.map((d) => d.name));
-    this.fusion = new SearchFusion({
-      docs: this.docs,
-      trigramIndex: this.trigramIndex,
-    });
+    this.fusion = new SearchFusion({ docs: this.docs });
 
     // ── Query result cache (§4.3 CSAPC) ──
     this.queryCache = new SearchResultCache(SEARCH_QUERY_CACHE_CAPACITY);
+  }
+
+  /** Cached domain-word sets; a family name cannot discriminate inside the family. */
+  private readonly domainNameTokens = new Map<string, ReadonlySet<string>>();
+
+  private domainWords(domain: string | null): ReadonlySet<string> {
+    if (!domain) return EMPTY_DOMAIN_WORDS;
+    let words = this.domainNameTokens.get(domain);
+    if (!words) {
+      words = new Set(
+        domain
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((part) => part.length > 0),
+      );
+      this.domainNameTokens.set(domain, words);
+    }
+    return words;
   }
 
   private buildDomainMap(tools: readonly Tool[]): Map<string, string | null> {
@@ -411,6 +463,85 @@ export class ToolSearchEngine {
     scored.sort((a, b) => b.idf - a.idf);
     const kept = new Set(scored.slice(0, 6).map((s) => s.token));
     return queryTokens.filter((t) => kept.has(t));
+  }
+
+  /**
+   * Inflections of `sources` only, minus everything already scored.
+   *
+   * Used for corrections: the guess is about one word's spelling, so it earns
+   * that word's plural/singular variant but not its synonym cloud — expanding
+   * `interceptor`→`intercept` into fetch/xhr/api/request is how a corrected typo
+   * turned into a ranking regression.
+   */
+  private inflectTokens(sources: readonly string[], alreadyScored: readonly string[]): string[] {
+    const scored = new Set(alreadyScored);
+    const inflected: string[] = [];
+    for (const token of sources) {
+      const variant = this.bm25Scorer.inflectQueryToken(token);
+      if (!variant || scored.has(variant)) continue;
+      scored.add(variant);
+      inflected.push(variant);
+    }
+    return inflected;
+  }
+
+  /**
+   * Correct query tokens absent from the inverted index to their nearest
+   * catalog word. Returns only the substitutes: the original token stays in the
+   * query, where it scores nothing, so the caller never has to undo this.
+   *
+   * Candidates are bounded twice — by the first character (the sorted key
+   * array makes that a prefix range) and by length — so a correction costs a
+   * scan over one letter's vocabulary rather than the whole index.
+   */
+  /**
+   * Map each out-of-vocabulary token index to the word it probably meant.
+   *
+   * Indexed rather than just listed so the query text can be reconstructed with
+   * the corrections in place: intent rules match words, and they must see
+   * "navigate" when the user typed "nagivate".
+   */
+  private correctUnknownQueryTokens(tokens: readonly string[]): ReadonlyMap<number, string> {
+    const corrected = new Map<number, string>();
+    if (!this.strategyFlags.enableTypoCorrection) return corrected;
+    const taken = new Set<string>();
+    for (const [index, token] of tokens.entries()) {
+      if (this.invertedIndex.has(token)) continue;
+      const budget = correctionBudget(token.length);
+      if (budget === 0) continue;
+      const firstChar = token[0]!;
+      const candidates: Array<{ token: string; df: number }> = [];
+      for (const candidate of this.findPrefixMatches(firstChar)) {
+        if (Math.abs(candidate.length - token.length) > budget) continue;
+        const postings = this.invertedIndex.get(candidate);
+        if (postings) candidates.push({ token: candidate, df: postings.length });
+      }
+      const pick = chooseCorrection(token, candidates, budget);
+      if (pick !== null && !taken.has(pick) && !tokens.includes(pick)) {
+        taken.add(pick);
+        corrected.set(index, pick);
+      }
+    }
+    return corrected;
+  }
+
+  /**
+   * Rewrite the query with its typo corrections applied, leaving the rest of
+   * the sentence intact for intent matching.
+   */
+  private correctQueryText(
+    query: string,
+    queryTokens: readonly string[],
+    corrections: ReadonlyMap<number, string>,
+  ): string {
+    if (corrections.size === 0) return query;
+    let text = query;
+    for (const [index, pick] of corrections) {
+      const typed = queryTokens[index];
+      if (typed === undefined) continue;
+      text = text.replace(new RegExp(`\\b${escapeRegexStr(typed)}\\b`, 'gi'), pick);
+    }
+    return text;
   }
 
   /**
@@ -537,6 +668,8 @@ export class ToolSearchEngine {
   ): void {
     const queryNormalised = query.toLowerCase().replace(/[\s-]+/g, '_');
     const queryTokenSet = new Set(queryTokens);
+    // Folded to the boundary plural so "processes" names the `process` domain.
+    const foldedQueryTokens = foldPluralTokens(queryTokens);
 
     for (let i = 0; i < this.docCount; i++) {
       const doc = this.docs[i]!;
@@ -548,8 +681,14 @@ export class ToolSearchEngine {
         continue;
       }
 
+      // A word that names the whole domain (`browser`, `network`) is shared by
+      // every tool in it, so it says nothing about which one the user meant:
+      // counting it let `browser_attach` borrow "browser" from the query and
+      // outrank `page_set_viewport` on the mobile-emulation query.
+      const domainWords = this.domainWords(doc.domain);
       let matchedCount = 0;
       for (const qt of queryTokens) {
+        if (domainWords.has(qt)) continue;
         if (doc.nameTokenSet.has(qt)) matchedCount++;
       }
       if (matchedCount > 0 && doc.nameTokenCount > 0 && queryTokenSet.size > 0) {
@@ -568,6 +707,10 @@ export class ToolSearchEngine {
         hasWorkflowImmunity,
       );
 
+      if (matchesDomainName(this.domainWords(doc.domain), foldedQueryTokens)) {
+        scores[i]! *= SEARCH_DOMAIN_MENTION_MULTIPLIER;
+      }
+
       const domainMultiplier = doc.domain ? (this.domainScoreMultipliers?.get(doc.domain) ?? 1) : 1;
       if (domainMultiplier !== 1) scores[i]! *= domainMultiplier;
 
@@ -583,6 +726,9 @@ export class ToolSearchEngine {
 
   /** Lift an explicitly named tool above everything else. */
   private promoteExplicitMention(scores: Float64Array, explicitToolMention: string | null): void {
+    // Guarded here, not at the call site: the cached-replay path re-applies the
+    // promotion from the pre-adjust snapshot, so one guard covers both.
+    if (!this.strategyFlags.enableExplicitMention) return;
     if (!explicitToolMention) return;
     const explicitIdx = this.docNameIndex.get(explicitToolMention);
     if (explicitIdx === undefined) return;
@@ -600,7 +746,15 @@ export class ToolSearchEngine {
    * nor an explicit tool mention applies, reject early to eliminate false-positive hallucinations.
    */
   private shouldRejectOutOfDomain(contentTokens: string[], query: string): boolean {
-    const uniqueContentTokens = [...new Set(contentTokens)];
+    // CJK characters arrive as one token each and never appear in the English
+    // catalog, so they counted as "unknown vocabulary" for every Chinese query:
+    // a 4-character query was rejected outright even when its alias-derived
+    // English tokens (syscall, breakpoint, ...) matched tools exactly. The gate
+    // asks whether the query speaks the catalog's language, so judge it on the
+    // non-CJK tokens only.
+    const uniqueContentTokens = [...new Set(contentTokens)].filter(
+      (token) => !CJK_CHAR_TOKEN.test(token),
+    );
     if (uniqueContentTokens.length < 4 || this.isExactNameQuery(query)) {
       return false;
     }
@@ -630,16 +784,25 @@ export class ToolSearchEngine {
     return inVocab / uniqueContentTokens.length < 0.3 || unknownCount >= 4;
   }
 
-  private scoreLexicalQueryTokens(queryTokens: string[], scores: Float64Array): void {
+  private scoreLexicalQueryTokens(
+    queryTokens: readonly string[],
+    scores: Float64Array,
+    weight = 1,
+  ): void {
     for (const qToken of queryTokens) {
-      this.scoreToken(qToken, scores);
+      this.scoreToken(qToken, scores, weight);
       if (qToken.length >= 3) {
         const prefixMatches = this.findPrefixMatches(qToken);
         for (const indexToken of prefixMatches) {
           if (indexToken !== qToken) {
             const postings = this.invertedIndex.get(indexToken);
             if (postings) {
-              this.scorePostings(postings, this.docCount, scores, SEARCH_PREFIX_MATCH_MULTIPLIER);
+              this.scorePostings(
+                postings,
+                this.docCount,
+                scores,
+                SEARCH_PREFIX_MATCH_MULTIPLIER * weight,
+              );
             }
           }
         }
@@ -696,19 +859,28 @@ export class ToolSearchEngine {
 
     // ── search.query telemetry span ──
     const instrumentation = getGlobalInstrumentation();
+    // The session that issued the search: same key and same resolution as
+    // tool.execute's, which is what makes "searched -> adopted -> succeeded"
+    // expressible per SESSION rather than only per query id. Null in tests and
+    // in any path with no request scope — an absent attribute is honest,
+    // `session.id: "undefined"` would poison the column.
+    const requestSessionId = getToolRequestContext()?.sessionId;
     const telemetrySpan = instrumentation.startSpan(SpanNames.searchQuery, {
       'search.query_text': redactQueryText(query),
       'search.query_length': query.length,
       'search.top_k': topK,
       'search.id': searchId,
+      ...(requestSessionId ? { 'session.id': requestSessionId } : {}),
     });
+    const stages = createStageTimings();
 
     try {
       // Tokenise without synonyms first, filter stop words, then keep only the most informative.
       const rawTokens = this.bm25Scorer.tokenise(query);
       const contentTokens = QueryNormalizer.filterQueryStopwords(rawTokens);
+      stages.mark('tokenize');
       if (contentTokens.length === 0) {
-        telemetrySpan.end({ 'search.result_count': 0 });
+        telemetrySpan.end({ 'search.result_count': 0, ...stages.attrs() });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'empty_query',
         });
@@ -725,7 +897,7 @@ export class ToolSearchEngine {
         !this.isExactNameQuery(query) &&
         contentTokens.length < SEARCH_MIN_CONTENT_TOKENS
       ) {
-        telemetrySpan.end({ 'search.result_count': 0 });
+        telemetrySpan.end({ 'search.result_count': 0, ...stages.attrs() });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'empty_query',
         });
@@ -740,6 +912,7 @@ export class ToolSearchEngine {
         telemetrySpan.end({
           'search.result_count': 0,
           'search.latency_ms': Math.round(latencyMs),
+          ...stages.attrs(),
         });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'out_of_domain_vocab_rejection',
@@ -748,13 +921,20 @@ export class ToolSearchEngine {
       }
 
       const queryTokens = this.distillQueryTokens(contentTokens);
+      // A word the catalog does not contain contributes nothing, so a typo lets
+      // the remaining words decide the ranking on their own. Corrections are a
+      // guess about what the user meant, so they are scored at a discount and
+      // stay out of `queryTokens` (which drives the name-coverage bonus).
+      const corrections = this.correctUnknownQueryTokens(queryTokens);
+      const correctedTokens = [...corrections.values()];
       if (queryTokens.length === 0) {
-        telemetrySpan.end({ 'search.result_count': 0 });
+        telemetrySpan.end({ 'search.result_count': 0, ...stages.attrs() });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'empty_query',
         });
         return [];
       }
+      stages.mark('filters');
 
       // Cache key is the baked statement only. topK, profile, and visible
       // domains are replayed from the stored pre-adjust scores. Active tool names
@@ -771,6 +951,7 @@ export class ToolSearchEngine {
         activeToolFingerprint,
       });
       const cached = this.queryCache.get(cacheKey);
+      stages.mark('cache_lookup');
       if (cached) {
         const results = this.replayCached(
           cached,
@@ -784,6 +965,15 @@ export class ToolSearchEngine {
           'search.cache_hit': true,
           'search.result_count': results.length,
           'search.latency_ms': Math.round(performance.now() - searchStartTime),
+          ...(results.length > 0
+            ? {
+                'search.topk': results
+                  .slice(0, SEARCH_TOPK_ATTR_LIMIT)
+                  .map((result) => result.name)
+                  .join(','),
+              }
+            : {}),
+          ...stages.attrs(),
         });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'cache_hit',
@@ -803,10 +993,20 @@ export class ToolSearchEngine {
           profile,
           searchId,
         );
+        stages.mark('quick_path');
         telemetrySpan.end({
           'search.quick_path': true,
           'search.result_count': quickResults.length,
           'search.latency_ms': quickLatencyMs,
+          ...(quickResults.length > 0
+            ? {
+                'search.topk': quickResults
+                  .slice(0, SEARCH_TOPK_ATTR_LIMIT)
+                  .map((result) => result.name)
+                  .join(','),
+              }
+            : {}),
+          ...stages.attrs(),
         });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'quick_path',
@@ -820,12 +1020,24 @@ export class ToolSearchEngine {
 
       // Shorthand and abbreviation token set for selective expansion on long queries
       const explicitToolMention = this.findExplicitToolMention(query);
-      const intentToolBonuses = this.intentBoost.resolveIntentToolBonuses(query);
+      // Intent rules see the words the user meant, not the ones they typed:
+      // "nagivate page" must reach the same rule as "navigate page". The query
+      // string is rewritten in place rather than rebuilt from tokens, because
+      // the rules are written against sentence words (`who called`) that
+      // distillation drops.
+      const intentToolBonuses = mergeIntentToolBonuses(
+        this.intentBoost.resolveIntentToolBonuses(query),
+        this.intentBoost.resolveIntentToolBonuses(
+          this.correctQueryText(query, queryTokens, corrections),
+        ),
+      );
+      stages.mark('intent');
       return this.runFullSearchPipeline({
         cacheKey,
         query,
         contentTokens,
         queryTokens,
+        correctedTokens,
         topK,
         activeToolNames,
         visibleDomains,
@@ -835,10 +1047,11 @@ export class ToolSearchEngine {
         searchStartTime,
         telemetrySpan,
         searchId,
+        stages,
       });
     } catch (error) {
       // Never leak the span on a pipeline failure (fusion / re-rank / tracker).
-      telemetrySpan.end({ 'search.result_count': 0 });
+      telemetrySpan.end({ 'search.result_count': 0, ...stages.attrs() });
       throw error;
     }
   }
@@ -854,6 +1067,7 @@ export class ToolSearchEngine {
     query: string;
     contentTokens: string[];
     queryTokens: string[];
+    correctedTokens: readonly string[];
     topK: number;
     activeToolNames?: ReadonlySet<string>;
     visibleDomains?: ReadonlySet<string>;
@@ -863,6 +1077,7 @@ export class ToolSearchEngine {
     searchStartTime: number;
     telemetrySpan: SpanLike;
     searchId: string;
+    stages: StageTimings;
   }): Promise<ToolSearchResult[]> {
     const {
       cacheKey,
@@ -877,8 +1092,10 @@ export class ToolSearchEngine {
       searchStartTime,
       telemetrySpan,
       searchId,
+      stages,
     } = args;
     const queryTokens = args.queryTokens;
+    const correctedTokens = args.correctedTokens;
 
     const RE_SHORTHAND_TOKENS = new Set([
       'bp',
@@ -906,6 +1123,7 @@ export class ToolSearchEngine {
     // Selective synonym expansion:
     // If query is verbose (>= 4 content tokens), only expand technical shorthands
     // to prevent broad generic synonyms (e.g. emulate -> adb) from polluting BM25 IDF
+    let expansionTokens: string[] = [];
     if (this.strategyFlags.enableSynonyms) {
       const tokensToExpand =
         contentTokens.length >= 4
@@ -913,20 +1131,32 @@ export class ToolSearchEngine {
           : queryTokens;
 
       if (tokensToExpand.length > 0) {
-        const synonymTokens = this.bm25Scorer
+        expansionTokens = this.bm25Scorer
           .tokenise(tokensToExpand.join(' '), { expandSynonyms: true })
           .filter((t) => !queryTokens.includes(t));
-        queryTokens.push(...synonymTokens);
       }
+    }
+    stages.mark('synonyms');
+
+    // Corrections are inferred, not typed: they are scored at a discount and
+    // stay out of `queryTokens`, which drives the name-coverage bonus.
+    let correctedExpansions: string[] = [];
+    if (this.strategyFlags.enableSynonyms) {
+      correctedExpansions = this.inflectTokens(correctedTokens, queryTokens);
     }
 
     const instrumentation = getGlobalInstrumentation();
     const scores = new Float64Array(this.docCount);
 
     this.scoreLexicalQueryTokens(queryTokens, scores);
+    this.scoreLexicalQueryTokens(expansionTokens, scores);
+    this.scoreLexicalQueryTokens(correctedTokens, scores, SEARCH_TYPO_CORRECTION_WEIGHT);
+    this.scoreLexicalQueryTokens(correctedExpansions, scores, SEARCH_TYPO_CORRECTION_WEIGHT);
+    stages.mark('bm25');
 
-    // ── RRF multi-signal fusion (replaces multiplicative TF-IDF boost) ──
-    const { topBm25Score, hasSignal } = await this.fusion.apply(query, scores);
+    // ── RRF fusion (rank-normalises BM25 onto the boost magnitude scale) ──
+    const { topBm25Score, hasSignal } = this.fusion.apply(scores);
+    stages.mark('fusion');
 
     // ── Relevance Confidence Gate ──
     if (!hasSignal && intentToolBonuses.size === 0 && explicitToolMention === null) {
@@ -935,6 +1165,7 @@ export class ToolSearchEngine {
         'search.quick_path': false,
         'search.result_count': 0,
         'search.latency_ms': Math.round(latencyMs),
+        ...stages.attrs(),
       });
       instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
         outcome: 'no_match_relevance_gate',
@@ -962,9 +1193,11 @@ export class ToolSearchEngine {
     // Applied BEFORE graph expansion so intent-targeted tools contribute
     // to affinity / domain-hub expansion, preventing zero-score dead zone.
     this.applyIntentBonusBand(scores, intentToolBonuses);
+    stages.mark('boosts');
 
     // ── Graph expansion: affinity + domain hub (§4.1.4) ──
     this.applyGraphExpansion(scores);
+    stages.mark('expansion');
 
     // ── Apply contextual workflow boosts to scoring vector ──
     if (workflowBoosts && workflowBoosts.size > 0) {
@@ -975,6 +1208,7 @@ export class ToolSearchEngine {
         }
       }
     }
+    stages.mark('workflow_boost');
 
     const preAdjust = capturePositiveScores(scores);
     const results = this.projectScores(
@@ -986,7 +1220,9 @@ export class ToolSearchEngine {
       visibleDomains,
       profile,
       explicitToolMention,
+      intentToolBonuses,
     );
+    stages.mark('project');
 
     // Calibrated Relevance Confidence Floor (Platt / Sigmoid calibrated):
     // If no explicit tool was mentioned, no intent rules fired,
@@ -1000,14 +1236,22 @@ export class ToolSearchEngine {
       !ScoreCalibrator.isConfidentMatch(results[0]!.score, contentTokens.length)
     ) {
       const latencyMs = performance.now() - searchStartTime;
-      telemetrySpan.end({ 'search.result_count': 0, 'search.latency_ms': Math.round(latencyMs) });
+      stages.mark('confidence_floor');
+      telemetrySpan.end({
+        'search.result_count': 0,
+        'search.latency_ms': Math.round(latencyMs),
+        ...stages.attrs(),
+      });
       instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
         outcome: 'below_confidence_floor',
       });
       return [];
     }
 
-    this.writeCache(cacheKey, 'full', preAdjust);
+    stages.mark('confidence_floor');
+
+    this.writeCache(cacheKey, 'full', preAdjust, intentToolBonuses);
+    stages.mark('cache_write');
 
     // ── Search quality tracking ──
     const latencyMs = performance.now() - searchStartTime;
@@ -1018,6 +1262,15 @@ export class ToolSearchEngine {
       ...(topBm25Score > 0
         ? { 'search.bm25_top_score': Math.round(topBm25Score * 1000) / 1000 }
         : {}),
+      ...(results.length > 0
+        ? {
+            'search.topk': results
+              .slice(0, SEARCH_TOPK_ATTR_LIMIT)
+              .map((result) => result.name)
+              .join(','),
+          }
+        : {}),
+      ...stages.attrs(),
     });
     instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
       outcome: 'full_path_lexical',
@@ -1055,6 +1308,7 @@ export class ToolSearchEngine {
       visibleDomains,
       profile,
       explicit,
+      entry.intentBonuses ? new Map(entry.intentBonuses) : undefined,
     );
     return results;
   }
@@ -1068,19 +1322,31 @@ export class ToolSearchEngine {
     visibleDomains: ReadonlySet<string> | undefined,
     profile: ToolProfile | undefined,
     explicitToolMention: string | null,
+    intentToolBonuses?: ReadonlyMap<string, number>,
   ): ToolSearchResult[] {
     if (kind === 'full') this.applyRecencyBoost(scores);
     this.applyTierPenalty(scores, visibleDomains, profile);
     if (kind === 'full') this.promoteExplicitMention(scores, explicitToolMention);
     const ranked = this.resultProjector.collect(scores, activeToolNames, topK);
-    return kind === 'full' ? this.resultProjector.rerank(query, ranked, activeToolNames) : ranked;
+    if (kind !== 'full') return ranked;
+    const reRanked = this.resultProjector.rerank(query, ranked, activeToolNames);
+    // The pin is part of the bonus mechanism. With the band switched off, an
+    // ablation run must not see a rule-shaped reorder either; routed tools keep
+    // their rerank positions.
+    if (!this.strategyFlags.enableIntentBonusBands || !intentToolBonuses) return reRanked;
+    return pinIntentRoutedResults(reRanked, intentToolBonuses);
   }
   private writeCache(
     cacheKey: string,
     kind: 'quick' | 'full',
     preAdjust: Array<[number, number]>,
+    intentBonuses?: ReadonlyMap<string, number>,
   ): void {
-    this.queryCache.set(cacheKey, { kind, preAdjust });
+    this.queryCache.set(cacheKey, {
+      kind,
+      preAdjust,
+      ...(intentBonuses && intentBonuses.size > 0 ? { intentBonuses: [...intentBonuses] } : {}),
+    });
   }
   /** Exact tool-name queries are the only rank-preserving skip of RRF. */
   private isExactNameQuery(rawQuery: string): boolean {
@@ -1088,10 +1354,7 @@ export class ToolSearchEngine {
     return this.docNameIndex.has(normalised);
   }
 
-  /**
-   * BM25 + trigram + exact-name multiplier. Tier is applied later so a cache
-   * hit can replay a different profile.
-   */
+  /** BM25 + exact-name multiplier. Tier is applied later so a cache hit can replay a different profile. */
   private quickPathSearch(query: string, queryTokens: string[]): Float64Array {
     const scores = new Float64Array(this.docCount);
 
@@ -1106,16 +1369,6 @@ export class ToolSearchEngine {
               this.scorePostings(postings, this.docCount, scores, SEARCH_PREFIX_MATCH_MULTIPLIER);
             }
           }
-        }
-      }
-    }
-
-    const trigramScores = this.trigramIndex.search(query, SEARCH_TRIGRAM_THRESHOLD);
-    const trigramWeight = SEARCH_TRIGRAM_WEIGHT;
-    if (trigramWeight > 0) {
-      for (const [docIdx, triScore] of trigramScores) {
-        if (triScore > 0) {
-          scores[docIdx]! += triScore * trigramWeight;
         }
       }
     }
@@ -1208,10 +1461,10 @@ export class ToolSearchEngine {
       .toSorted((a, b) => b.count - a.count);
   }
 
-  private scoreToken(token: string, scores: Float64Array): void {
+  private scoreToken(token: string, scores: Float64Array, weight = 1): void {
     const postings = this.invertedIndex.get(token);
     if (!postings) return;
-    this.scorePostings(postings, this.docCount, scores, 1.0);
+    this.scorePostings(postings, this.docCount, scores, weight);
   }
 
   /**
@@ -1241,6 +1494,10 @@ export class ToolSearchEngine {
     scores: Float64Array,
     multiplier: number,
   ): void {
+    // Ablation switch: postings are the only source of BM25 terms (direct and
+    // prefix), on both the quick and the full path, so one guard removes the
+    // lexical core without touching the multipliers.
+    if (!this.strategyFlags.enableBm25) return;
     const df = postings.length;
     const idf = this.idfLookupTable[df] ?? 0;
     const k1 = SEARCH_BM25_K1;
@@ -1279,11 +1536,11 @@ export class ToolSearchEngine {
    * Associate a tool call with the most recent search quality record.
    * Called from MCPServer when a tool is invoked after a search.
    */
-  associateLastSearch(toolName: string): void {
+  associateLastSearch(toolName: string, ok?: boolean): void {
     // Metric emission (search_feedback_used) lives inside the tracker's
     // associateLastSearch — the production execution path calls the tracker
     // directly, so the engine wrapper must not be the only emission point.
-    this.qualityTracker.associateLastSearch(toolName);
+    this.qualityTracker.associateLastSearch(toolName, ok);
   }
 
   /**
@@ -1306,6 +1563,7 @@ export class ToolSearchEngine {
     scores: Float64Array,
     intentToolBonuses: ReadonlyMap<string, number>,
   ): void {
+    if (!this.strategyFlags.enableIntentBonusBands) return;
     applyIntentBonusBandToScores(scores, this.docCount, this.docNameIndex, intentToolBonuses);
   }
 

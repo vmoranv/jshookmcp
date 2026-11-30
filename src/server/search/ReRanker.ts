@@ -56,13 +56,6 @@ const DEFAULT_WEIGHTS: Readonly<ReRankWeights> = {
   intentAlignment: 0.2,
 };
 
-function normalizeForComparison(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_')
-    .replace(/[^a-z0-9_]/g, '');
-}
-
 function tokenize(s: string): string[] {
   return s
     .toLowerCase()
@@ -71,36 +64,6 @@ function tokenize(s: string): string[] {
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length > 0)
     .map((t) => QueryNormalizer.stemRerankToken(t));
-}
-
-function longestCommonSubsequenceRatio(a: string, b: string): number {
-  if (a === b) return 1;
-  if (a.length === 0 || b.length === 0) return 0;
-
-  const shorter = a.length <= b.length ? a : b;
-  const longer = a.length <= b.length ? b : a;
-
-  let prevRow = new Float64Array(shorter.length + 1);
-  let currRow = new Float64Array(shorter.length + 1);
-
-  for (let i = 1; i <= longer.length; i++) {
-    const longerCh = longer[i - 1];
-    for (let j = 1; j <= shorter.length; j++) {
-      const prevVal = prevRow[j - 1] ?? 0;
-      if (longerCh === shorter[j - 1]) {
-        currRow[j] = prevVal + 1;
-      } else {
-        currRow[j] = Math.max(prevRow[j] ?? 0, currRow[j - 1] ?? 0);
-      }
-    }
-    const tmp = prevRow;
-    prevRow = currRow;
-    currRow = tmp;
-    currRow.fill(0);
-  }
-
-  const lcsLen = prevRow[shorter.length] ?? 0;
-  return lcsLen / Math.max(a.length, b.length);
 }
 
 function computeDescriptionOverlap(
@@ -121,6 +84,11 @@ function computeDescriptionOverlap(
 export class ReRanker {
   private readonly weights: Readonly<ReRankWeights>;
   private readonly domainKeywords: Map<string, Set<string>>;
+  /** How many tool names contain each token; the basis of the name-match weight. */
+  private readonly nameTokenDf = new Map<string, number>();
+  /** Domain ids: a word that names a whole family cannot pick a tool out of it. */
+  private readonly domainNames = new Set<string>();
+  private nameDocCount = 0;
 
   constructor(weights?: Partial<ReRankWeights>) {
     this.weights = weights ? { ...DEFAULT_WEIGHTS, ...weights } : DEFAULT_WEIGHTS;
@@ -132,6 +100,7 @@ export class ReRanker {
 
     for (const tool of tools) {
       if (!tool.domain) continue;
+      for (const part of tokenize(tool.domain)) this.domainNames.add(part);
       let tokenFreq = domainTokens.get(tool.domain);
       if (!tokenFreq) {
         tokenFreq = new Map();
@@ -141,6 +110,7 @@ export class ReRanker {
       const nameTokens = tokenize(tool.name);
       for (const t of nameTokens) {
         tokenFreq.set(t, (tokenFreq.get(t) ?? 0) + 1);
+        this.nameTokenDf.set(t, (this.nameTokenDf.get(t) ?? 0) + 1);
       }
 
       const descTokens = tokenize(tool.description);
@@ -150,6 +120,8 @@ export class ReRanker {
         }
       }
     }
+
+    this.nameDocCount = tools.length;
 
     for (const [domain, tokenFreq] of domainTokens) {
       const sorted = [...tokenFreq.entries()].toSorted((a, b) => b[1] - a[1]).slice(0, 15);
@@ -251,7 +223,6 @@ export class ReRanker {
     const enableMMR = options.enableMMR ?? true;
     const lambda = options.diversityLambda ?? 0.9;
     const maxPerDomain = options.maxPerDomain ?? 3;
-    const normalizedQuery = normalizeForComparison(query);
     const queryTokens = tokenize(query);
     const queryTokenSet = new Set(queryTokens);
 
@@ -280,8 +251,7 @@ export class ReRanker {
     for (let i = 0; i < results.length; i++) {
       const r = results[i]!;
 
-      const toolNameNorm = normalizeForComparison(r.toolName);
-      const nameMatch = longestCommonSubsequenceRatio(normalizedQuery, toolNameNorm);
+      const nameMatch = this.computeNameMatch(queryTokens, r.toolName);
 
       const descriptionOverlap = computeDescriptionOverlap(queryTokenSet, r.description);
 
@@ -345,6 +315,41 @@ export class ReRanker {
     }
 
     return domains;
+  }
+
+  /**
+   * Share of the query's *distinctive* words that appear in the tool name.
+   *
+   * WHY not a character subsequence: "make the browser window look like a
+   * mobile phone" shares the substring `browser` with `browser_attach`, and the
+   * old LCS ratio rewarded that as a name match — even though `browser` names
+   * the subsystem (85 of 743 tool names contain it) while the task is the
+   * *mobile phone* part. Weighting every query token by how rare it is in the
+   * catalog's names, and scoring a tool by the weight it matches, keeps the
+   * uncommon words in charge. A token in no name at all still counts in the
+   * denominator at full weight: it cannot be matched, so it must not inflate.
+   */
+  private computeNameMatch(queryTokens: readonly string[], toolName: string): number {
+    if (queryTokens.length === 0) return 0;
+    const nameTokens = new Set(tokenize(toolName));
+    let matched = 0;
+    let total = 0;
+    for (const token of new Set(queryTokens)) {
+      const weight = this.nameTokenWeight(token);
+      total += weight;
+      if (nameTokens.has(token)) matched += weight;
+    }
+    return total > 0 ? matched / total : 0;
+  }
+
+  private nameTokenWeight(token: string): number {
+    // A domain word (`browser`, `network`, `syscall`) appears in most names of
+    // its family, so matching it says which family a tool belongs to — not
+    // which tool the user wants. Weight 0 keeps it out of both terms of the
+    // ratio; the words that do discriminate carry the match.
+    if (this.domainNames.has(token)) return 0;
+    const df = this.nameTokenDf.get(token) ?? 0;
+    return Math.log(1 + this.nameDocCount / (df + 1));
   }
 
   private computeIntentAlignment(queryTokens: string[], description: string): number {

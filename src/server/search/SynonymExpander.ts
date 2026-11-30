@@ -156,8 +156,13 @@ const SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   // Heap / memory
   ['heap', 'memory', 'allocation', 'gc', 'garbage', 'mem', 'ram', 'addr', 'pointer', 'ptr'],
   ['export', 'save', 'dump', 'download', 'extract'],
-  // Function / Symbol
-  ['function', 'symbol', 'symbols', 'method', 'sym', 'syms', 'fn'],
+  // Function / method — the code-level sense. Kept apart from the symbol-table
+  // sense on purpose: merging them let `function` expand to `symbol`/`symbols`,
+  // so "who called this function" and "hook every call to this function" were
+  // answered with the emulator's symbol lister instead of the debugger's
+  // call-stack / hook tools. `symbol` matches *names*; `function` matches code.
+  ['function', 'method', 'fn', 'procedure', 'proc'],
+  ['symbol', 'symbols', 'sym', 'syms'],
   // Replay / resend
   ['replay', 'resend', 'repeat', 'redo', 'retry'],
   // Variable / scope

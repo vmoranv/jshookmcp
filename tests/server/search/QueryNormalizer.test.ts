@@ -59,6 +59,19 @@ describe('search/QueryNormalizer', () => {
     expect(QueryNormalizer.normalizeToolName('Page Navigate-Now')).toBe('page_navigate_now');
   });
 
+  describe('inflectWord()', () => {
+    it('pluralises nouns but never adverbs', () => {
+      expect(QueryNormalizer.inflectWord('script')).toBe('scripts');
+      expect(QueryNormalizer.inflectWord('category')).toBe('categorys');
+      // `automaticallys` used to be indexed as a term: an adverb has no plural,
+      // and the extra posting only cost a lookup.
+      expect(QueryNormalizer.inflectWord('automatically')).toBeNull();
+      // Function words slip past the stopword list in query text; `every` is
+      // handled by the stopword filter, not by pluralisation.
+      expect(QueryNormalizer.inflectWord('every')).toBe('everys');
+    });
+  });
+
   describe('stem mode (SEARCH_STEM_MODE)', () => {
     const withMode = <T>(mode: string | undefined, run: () => T): T => {
       const previous = process.env['SEARCH_STEM_MODE'];

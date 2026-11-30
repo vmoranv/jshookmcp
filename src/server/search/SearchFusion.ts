@@ -1,12 +1,14 @@
 /**
  * RRF fusion stage for tool search.
  *
- * Combines BM25 and trigram rankings. Search is lexical-only (ADR-0005):
- * no dense-vector signal, model, or feedback weight participates here.
+ * Normalises the BM25 ranking into reciprocal-rank form and blends it back onto
+ * the raw scores so downstream boosts stay on one magnitude scale. Search is
+ * lexical-only: no dense-vector signal, model, or feedback weight
+ * participates here.
  */
-import { SEARCH_RRF_K, SEARCH_TRIGRAM_THRESHOLD, SEARCH_TRIGRAM_WEIGHT } from '@src/constants';
-import type { TrigramIndex } from './TrigramIndex';
-import { blendRrfIntoScores, rankByMap, rankByScores } from './ToolSearchEngine.helpers';
+import { SEARCH_RRF_K } from '@src/constants';
+
+import { blendRrfIntoScores, rankByScores } from './ToolSearchEngine.helpers';
 
 interface NamedDocument {
   name: string;
@@ -14,7 +16,6 @@ interface NamedDocument {
 
 export interface SearchFusionDeps {
   readonly docs: readonly NamedDocument[];
-  readonly trigramIndex: TrigramIndex;
 }
 
 export interface SearchFusionResult {
@@ -29,35 +30,22 @@ export class SearchFusion {
     this.deps = deps;
   }
 
-  async apply(query: string, scores: Float64Array): Promise<SearchFusionResult> {
+  apply(scores: Float64Array): SearchFusionResult {
     const k = SEARCH_RRF_K;
-    const trigramWeight = SEARCH_TRIGRAM_WEIGHT;
     const docCount = this.deps.docs.length;
 
     const bm25Ranked = rankByScores(scores);
-    const trigramScores = this.deps.trigramIndex.search(query, SEARCH_TRIGRAM_THRESHOLD);
-    const trigramRanked = rankByMap(trigramScores);
-
     const topBm25Idx =
       bm25Ranked.size > 0
         ? [...bm25Ranked.entries()].find(([, rank]) => rank === 0)?.[0]
         : undefined;
     const topBm25Score = topBm25Idx !== undefined ? scores[topBm25Idx]! : 0;
-    const hasSignal = topBm25Score > 0 || trigramScores.size > 0;
+    const hasSignal = topBm25Score > 0;
 
     if (hasSignal) {
       const fusedRrfScores = new Float64Array(docCount);
-      for (let i = 0; i < docCount; i++) {
-        let rrfScore = 0;
-        const bm25Rank = bm25Ranked.get(i);
-        if (bm25Rank !== undefined) {
-          rrfScore += 1 / (k + bm25Rank);
-        }
-        const trigramRank = trigramRanked.get(i);
-        if (trigramRank !== undefined && trigramWeight > 0) {
-          rrfScore += trigramWeight * (1 / (k + trigramRank));
-        }
-        fusedRrfScores[i] = rrfScore;
+      for (const [docIdx, bm25Rank] of bm25Ranked) {
+        fusedRrfScores[docIdx] = 1 / (k + bm25Rank);
       }
       blendRrfIntoScores(scores, fusedRrfScores);
     }

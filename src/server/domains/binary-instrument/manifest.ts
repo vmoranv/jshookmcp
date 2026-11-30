@@ -140,7 +140,12 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   apk_static_triage: ['static triage of the apk', 'first pass apk assessment'],
   apktool_build: ['rebuild the decoded apk', 'apktool back to apk'],
   apktool_decode: ['decode resources with apktool', 'unpack the apk resources'],
-  binary_entropy_profile: ['entropy profile of sections', 'where is the binary packed'],
+  binary_entropy_profile: [
+    'entropy profile of sections',
+    'where is the binary packed',
+    'entropy across the binary sections',
+    'pe section entropy analysis',
+  ],
   binary_instrument_capabilities: ['what binary tooling exists', 'feature check for instrument'],
   binary_key_extract: ['pull keys out of the binary', 'find embedded secrets'],
   binary_strings_extract: ['dump strings from the binary', 'extract readable text'],

@@ -24,6 +24,24 @@ describe('search/WorkflowTransitionGraph', () => {
     expect(boosts.get('network_get_requests')!).toBeLessThanOrEqual(1.4);
   });
 
+  it('exposes the declared predecessors of a target tool', () => {
+    // Symmetry with getTransitionBoosts: every boost edge implies a reverse
+    // edge, so a session state can be reconstructed from a target.
+    expect(WorkflowTransitionGraph.getPredecessorTools('page_click')).toEqual(['page_navigate']);
+    expect(WorkflowTransitionGraph.getPredecessorTools('network_get_requests')).toEqual([
+      'network_intercept',
+      'network_monitor',
+    ]);
+    expect(WorkflowTransitionGraph.getPredecessorTools('page_navigate')).toEqual([
+      'browser_launch',
+    ]);
+  });
+
+  it('returns no predecessors for tools outside the graph', () => {
+    expect(WorkflowTransitionGraph.getPredecessorTools('binary_decode')).toEqual([]);
+    expect(WorkflowTransitionGraph.getPredecessorTools('unknown_custom_tool')).toEqual([]);
+  });
+
   it('ignores unknown or unregistered tools safely', () => {
     const active = new Set(['unknown_custom_tool']);
     const boosts = WorkflowTransitionGraph.getTransitionBoosts(active);

@@ -34,6 +34,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@server/MCPServer.search.helpers', () => ({
   getSearchEngine: async () => state.engine,
   getActiveToolNames: () => new Set<string>(),
+  getReachableToolNames: () => new Set<string>(),
   getVisibleDomainsForTier: () => new Set<string>(),
   getBaseTier: () => 'search',
 }));

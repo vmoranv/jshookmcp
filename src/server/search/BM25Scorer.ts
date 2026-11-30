@@ -182,6 +182,19 @@ export class BM25ScorerImpl {
   }
 
   /**
+   * The mechanical plural/inflection of one token.
+   *
+   * Exposed separately from {@link tokenise} so a caller can expand a *guessed*
+   * token (a typo correction) without also pulling in its curated synonym
+   * cloud: an inference about one word is not evidence about its neighbours.
+   */
+  inflectQueryToken(token: string): string | null {
+    const lower = token.toLowerCase();
+    const inflected = QueryNormalizer.inflectWord(lower);
+    return inflected && inflected !== lower ? inflected : null;
+  }
+
+  /**
    * Get BM25 parameters.
    */
   getK1(): number {

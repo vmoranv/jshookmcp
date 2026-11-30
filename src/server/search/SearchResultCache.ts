@@ -3,6 +3,12 @@
 export interface CachedSearchEntry {
   kind: 'quick' | 'full';
   preAdjust: Array<[number, number]>;
+  /**
+   * Resolved intent bonuses for the query, frozen at write time. The pin runs
+   * after re-ranking, so a replay that cannot reconstruct them returns a
+   * differently ordered list for the very same query and topK.
+   */
+  intentBonuses?: ReadonlyArray<readonly [string, number]>;
 }
 
 class LRUCache<K, V> {

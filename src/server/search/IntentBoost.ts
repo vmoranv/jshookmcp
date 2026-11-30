@@ -94,3 +94,23 @@ export class IntentBoostImpl {
     return this.compiledRules;
   }
 }
+
+/**
+ * Union of two bonus maps, keeping the larger bonus per tool.
+ *
+ * Intent is resolved against both the typed query and the typo-corrected one:
+ * a rule written for "who called" must still fire when `called` is corrected to
+ * `call`, and a rule written for `navigate` must fire when the user typed
+ * `nagivate`. Neither form is authoritative on its own.
+ */
+export function mergeIntentToolBonuses(
+  ...maps: ReadonlyArray<ReadonlyMap<string, number>>
+): Map<string, number> {
+  const merged = new Map<string, number>();
+  for (const map of maps) {
+    for (const [tool, bonus] of map) {
+      if (bonus > (merged.get(tool) ?? 0)) merged.set(tool, bonus);
+    }
+  }
+  return merged;
+}

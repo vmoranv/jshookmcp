@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SEARCH_CONFIG } from '@src/config/search-defaults';
 import { IntentBoostImpl } from '@server/search/IntentBoost';
 
 describe('search/IntentBoost', () => {
-  it('has no built-in rules after the Phase 2 removal', () => {
+  it('ships only the curated rules and leaves unrelated queries alone', () => {
+    // Built-in rules were removed once for being broad product routing. The
+    // shipped set is back, but each rule is narrow and measured: an unrelated
+    // query must still resolve to nothing.
     const boost = new IntentBoostImpl();
 
     expect(boost.resolveIntentToolBonuses('register signup verify')).toEqual(new Map());
     expect(boost.resolveIntentToolBonuses('api capture session')).toEqual(new Map());
-    expect(boost.getCompiledRules()).toEqual([]);
+    expect(boost.getCompiledRules()).toHaveLength(
+      DEFAULT_SEARCH_CONFIG.intentToolBoostRules.length,
+    );
   });
 
   it('applies explicit custom rules', () => {

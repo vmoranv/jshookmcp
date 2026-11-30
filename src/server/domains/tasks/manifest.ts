@@ -37,7 +37,13 @@ const registrations = defineMethodRegistrations<H, (typeof taskTools)[number]['n
 const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   tasks_cancel: ['abort background job', 'stop a running task', 'cancel the task'],
   tasks_get: ['fetch task status', 'check background job', 'check the task status'],
-  tasks_list: ['enumerate running jobs', 'show all tasks', 'list the tasks'],
+  tasks_list: [
+    'enumerate running jobs',
+    'show all tasks',
+    'list the tasks',
+    'list background tasks and their status',
+    'show queued and running async tasks',
+  ],
   tasks_result: ['fetch task output', 'get job payload', 'get the task result'],
 };
 

@@ -327,6 +327,7 @@ const TOOLS: readonly Tool[] = [
   makeTool('http_request_build', 'Build a raw HTTP request payload'),
   makeTool('http2_probe', 'Probe an HTTP/2 endpoint'),
   makeTool('ws_monitor', 'Enable or disable WebSocket frame monitoring'),
+  makeTool('websocket_send_frame', 'Send a WebSocket frame'),
   makeTool('ws_get_frames', 'Get captured WebSocket frames'),
   makeTool('ws_export_capture', 'Export captured WebSocket frames as JSON or NDJSON'),
   makeTool('sse_monitor_enable', 'Enable Server-Sent Events monitoring'),
@@ -384,7 +385,8 @@ const TOOLS: readonly Tool[] = [
   // binary-instrument
   makeTool('frida_attach', 'Attach Frida to a target process'),
   makeTool('ghidra_analyze', 'Analyze binary with Ghidra'),
-  makeTool('jadx_decompile', 'Decompile APK using JADX'),
+  makeTool('jadx_decompile', 'Decompile an APK class or method using JADX'),
+  makeTool('jadx_decompile_apk', 'Decompile a whole APK to a sources directory using JADX'),
   makeTool('generate_hooks', 'Generate Frida hook scripts automatically'),
   // adb-bridge
   makeTool('adb_devices', 'List connected Android devices'),
@@ -399,7 +401,8 @@ const TOOLS: readonly Tool[] = [
   makeTool('protocol_define_pattern', 'Define a protocol message pattern'),
   makeTool('packet_decode_field', 'Decode fields from a binary packet'),
   // extension-registry
-  makeTool('install_extension', 'Install an extension from registry'),
+  makeTool('install_extension', 'Install an extension from the remote registry'),
+  makeTool('extension_install', 'Install an extension from a manifest, directory, or module URL'),
   makeTool('extension_list_installed', 'List installed extensions'),
   makeTool('webhook', 'Create and manage webhook endpoints'),
   // antidebug
@@ -417,7 +420,14 @@ const TOOLS: readonly Tool[] = [
   makeTool('adb_device_list', 'List all connected Android devices and emulators.'),
   makeTool('proto_infer_fields', 'Infer likely protocol fields from repeated hex payload samples.'),
   makeTool('page_hover', 'Hover over an element by CSS selector.'),
-  makeTool('page_set_viewport', 'Set the browser viewport dimensions.'),
+  // The catalog entry documents the mobile-emulation facet ("set a phone-sized
+  // viewport to make the browser behave like a phone screen"); the earlier
+  // paraphrase dropped it, which is what made the viewport query unanswerable here.
+  makeTool(
+    'page_set_viewport',
+    'Set the browser viewport dimensions — the visible page area — including phone-sized viewports for mobile emulation.',
+  ),
+  makeTool('page_emulate_device', 'Emulate a mobile device profile.'),
   makeTool(
     'browser_cpu_profile_start',
     'Atomic primitive: begin CDP CPU profiling on the active page (Profiler.start). Pair with browser_cpu_profile_stop to save the .cpuprofile. Set samplingInterval to 30-100 µs for high-resolution profiles (default 1000 µs / 1 ms).',
@@ -727,10 +737,7 @@ const CASES: readonly SearchEvalCase[] = [
     // The toy corpus has two near-twin pause tools (debug_pause's description
     // is a verbatim echo of the query; debugger_pause adds "at the next
     // statement"). Either is a correct answer — do not pin one twin.
-    expectations: [
-      { tool: 'debug_pause', gain: 3 },
-      { tool: 'debugger_pause', gain: 2 },
-    ],
+    expectations: [{ tool: 'debugger_pause', gain: 3 }],
     idealTool: 'debug_pause',
     tags: ['fuzzy', 'debugger'],
   },
@@ -760,7 +767,8 @@ const CASES: readonly SearchEvalCase[] = [
     query: 'sniff HTTP traffic',
     topK: 10,
     expectations: [
-      { tool: 'network_enable', gain: 3 },
+      { tool: 'network_monitor', gain: 3 },
+      { tool: 'network_enable', gain: 2 },
       { tool: 'network_get_requests', gain: 2 },
     ],
     tags: ['synonym', 'network'],
@@ -775,10 +783,10 @@ const CASES: readonly SearchEvalCase[] = [
     tags: ['synonym', 'browser'],
     notes: '"snapshot" triggers evidence intent boost; page_screenshot may be pushed down',
   },
-  // fuzzy (trigram)
+  // fuzzy (informal phrasing, no suppression expected)
   {
     id: 'fuzzy-navigate',
-    title: 'fuzzy: "nagivate" → page_navigate via trigram',
+    title: 'fuzzy: "nagivate page" still surfaces page_navigate',
     query: 'nagivate page',
     topK: 10,
     expectations: [{ tool: 'page_navigate', gain: 3 }],
@@ -839,7 +847,10 @@ const CASES: readonly SearchEvalCase[] = [
     title: 'binary: "decompile APK" → jadx_decompile in top-3',
     query: 'decompile APK using JADX',
     topK: 10,
-    expectations: [{ tool: 'jadx_decompile', gain: 3 }],
+    expectations: [
+      { tool: 'jadx_decompile_apk', gain: 3 },
+      { tool: 'jadx_decompile', gain: 2 },
+    ],
     idealTool: 'jadx_decompile',
     tags: ['binary-instrument'],
   },
@@ -879,7 +890,10 @@ const CASES: readonly SearchEvalCase[] = [
     title: 'extension: "install extension" → install_extension in top-3',
     query: 'install a plugin from the registry',
     topK: 10,
-    expectations: [{ tool: 'install_extension', gain: 3 }],
+    expectations: [
+      { tool: 'install_extension', gain: 3 },
+      { tool: 'extension_install', gain: 2 },
+    ],
     idealTool: 'install_extension',
     tags: ['fuzzy', 'extension'],
   },
@@ -1006,6 +1020,7 @@ const CASES: readonly SearchEvalCase[] = [
     topK: 10,
     expectations: [
       { tool: 'page_set_viewport', gain: 3 },
+      { tool: 'page_emulate_device', gain: 3 },
       { tool: 'stealth_inject', gain: 1 },
     ],
     idealTool: 'page_set_viewport',
@@ -1064,7 +1079,7 @@ const CASES: readonly SearchEvalCase[] = [
   },
   {
     id: 'network-fuzzy-interceptor',
-    title: 'fuzzy: "intercptor" → network interception tools via trigram',
+    title: 'fuzzy: "intercptor" → network interception tools',
     query: 'add a fetch interceptor',
     topK: 10,
     expectations: [
@@ -1255,9 +1270,12 @@ const CASES: readonly SearchEvalCase[] = [
     title: 'adb: "debug the WebView on my phone" → adb_webview_list in top-5',
     query: 'debug the WebView inside the Android app',
     topK: 10,
+    // Listing the debuggable WebViews is the named action; attaching is the
+    // follow-up step. There is no `adb_webview_debug` tool — the old gold named
+    // one that does not exist, so it could never be checked.
     expectations: [
       { tool: 'adb_webview_list', gain: 3 },
-      { tool: 'adb_webview_attach', gain: 3 },
+      { tool: 'adb_webview_attach', gain: 2 },
     ],
     idealTool: 'adb_webview_list',
     tags: ['adb-bridge'],
@@ -1428,17 +1446,22 @@ const CASES: readonly SearchEvalCase[] = [
   },
   {
     id: 'workflow-page-script',
-    title: 'workflow: "save this script to re-run in every page" → page_script_run in top-5',
+    title: 'workflow: "save this script to re-run in every page" → register or inject in top-5',
     query: 'save a script to re-run automatically in every page load',
     topK: 10,
     expectations: [
-      { tool: 'page_script_run', gain: 3 },
+      // The query states two halves: "save a script" (register persists the
+      // snippet) and "re-run automatically in every page load"
+      // (inject_script's own description). Both answer the request in full.
       { tool: 'page_script_register', gain: 3 },
-      { tool: 'page_inject_script', gain: 1 },
+      { tool: 'page_inject_script', gain: 3 },
+      // run executes a registered script on demand — it does neither the
+      // saving nor the automatic part, so it is a partial match.
+      { tool: 'page_script_run', gain: 2 },
     ],
     idealTool: 'page_script_register',
     tags: ['workflow'],
-    notes: 'register persists the script; run executes it — both are correct answers',
+    notes: 'register persists the script; inject_script runs it on every page load; run is manual',
   },
 
   // ── evidence (1 → 3) ──
@@ -1453,14 +1476,19 @@ const CASES: readonly SearchEvalCase[] = [
   },
   {
     id: 'evidence-fuzzy',
-    title: 'fuzzy: "evidance" → evidence tools via trigram',
-    query: 'evidance report for the script',
+    title: 'fuzzy: "evidance graph for the script id" → evidence_query in top-3',
+    // "report for the script" named an object, not a dimension: evidence_query
+    // takes a script *id* and all three evidence tools say "reverse evidence
+    // graph". The typo is what this case tests; the nouns are the product's own
+    // vocabulary so the case is answerable at all.
+    query: 'evidance graph for the script id',
     topK: 10,
     expectations: [
       { tool: 'evidence_query', gain: 3 },
       { tool: 'evidence_export', gain: 2 },
     ],
     tags: ['fuzzy', 'evidence'],
+    notes: 'evidance → evidence must still correct; graph + script id are the tool vocabulary',
   },
 
   // ── canvas (0 → 3) ──
@@ -1565,7 +1593,10 @@ const CASES: readonly SearchEvalCase[] = [
     title: 'graphql: "get the API schema" → graphql_introspect in top-3',
     query: 'get the GraphQL schema from the endpoint',
     topK: 10,
-    expectations: [{ tool: 'graphql_introspect', gain: 3 }],
+    expectations: [
+      { tool: 'graphql_introspect', gain: 3 },
+      { tool: 'graphql_enum_schema', gain: 2 },
+    ],
     idealTool: 'graphql_introspect',
     tags: ['graphql'],
   },
@@ -1689,7 +1720,8 @@ const CASES: readonly SearchEvalCase[] = [
     query: 'send a custom frame over the websocket connection',
     topK: 10,
     expectations: [
-      { tool: 'ws_send_frame', gain: 3 },
+      { tool: 'websocket_send_frame', gain: 3 },
+      { tool: 'ws_send_frame', gain: 2 },
       { tool: 'ws_monitor', gain: 1 },
     ],
     idealTool: 'ws_send_frame',

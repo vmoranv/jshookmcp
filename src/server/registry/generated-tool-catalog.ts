@@ -2857,7 +2857,12 @@ export const GENERATED_TOOL_CATALOG = [
       },
     },
     domain: 'binary-instrument',
-    sceneKeywords: ['entropy profile of sections', 'where is the binary packed'],
+    sceneKeywords: [
+      'entropy profile of sections',
+      'where is the binary packed',
+      'entropy across the binary sections',
+      'pe section entropy analysis',
+    ],
   },
   {
     tool: {
@@ -20777,6 +20782,8 @@ export const GENERATED_TOOL_CATALOG = [
       'find tokens in traffic',
       'pull api keys from captured requests',
       'extract the credentials',
+      'extract the session token from captured requests',
+      'auth headers and cookies the page sent to the endpoint',
     ],
   },
   {
@@ -22785,7 +22792,13 @@ export const GENERATED_TOOL_CATALOG = [
       },
     },
     domain: 'browser',
-    sceneKeywords: ['attach files to the input', 'upload through the file picker', 'upload a file'],
+    sceneKeywords: [
+      'attach files to the input',
+      'upload through the file picker',
+      'upload a file',
+      'set files on a file input element',
+      'upload a local file into the file input',
+    ],
   },
   {
     tool: {
@@ -24469,7 +24482,13 @@ export const GENERATED_TOOL_CATALOG = [
       },
     },
     domain: 'proxy',
-    sceneKeywords: ['traffic seen through proxy', 'mitm captured requests', 'proxy traffic log'],
+    sceneKeywords: [
+      'traffic seen through proxy',
+      'mitm captured requests',
+      'proxy traffic log',
+      'http history captured through the proxy',
+      'list proxied http requests',
+    ],
   },
   {
     tool: {
@@ -27223,7 +27242,13 @@ export const GENERATED_TOOL_CATALOG = [
       },
     },
     domain: 'tasks',
-    sceneKeywords: ['enumerate running jobs', 'show all tasks', 'list the tasks'],
+    sceneKeywords: [
+      'enumerate running jobs',
+      'show all tasks',
+      'list the tasks',
+      'list background tasks and their status',
+      'show queued and running async tasks',
+    ],
   },
   {
     tool: {

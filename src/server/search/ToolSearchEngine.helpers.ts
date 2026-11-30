@@ -13,6 +13,57 @@ export interface ToolSearchDocumentSnapshot {
   domain: string | null;
 }
 
+/**
+ * Per-search stage clock.
+ *
+ * WHY ATTRIBUTES AND NOT CHILD SPANS: the pipeline already emits ONE
+ * `search.query` span. A child span per stage would multiply span rows, and the
+ * ingress caps an install at 8,000 rows/day (`MAX_ROWS_PER_INSTALL_PER_DAY`), so
+ * a per-stage fan-out is a quota problem rather than a modelling question. The
+ * numbers fit in `attrs_json` on the span that already exists.
+ *
+ * `mark()` closes the stage that began at the previous mark, so stages MUST be
+ * marked in execution order. `attrs()` is read once at the end and also reports
+ * `search.stage.unaccounted_ms` (elapsed minus the sum of the marks) — that
+ * attribute is what makes an uninstrumented stage visible instead of silently
+ * absent.
+ */
+export interface StageTimings {
+  mark(stage: string): void;
+  attrs(): Record<string, number>;
+}
+
+const STAGE_ATTR_PREFIX = 'search.stage.';
+
+/** Hundredths of a millisecond: the interesting stages are sub-millisecond. */
+function roundStageMs(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function createStageTimings(): StageTimings {
+  const startedAt = performance.now();
+  let lastAt = startedAt;
+  let accounted = 0;
+  const marks: Record<string, number> = {};
+
+  return {
+    mark(stage: string): void {
+      const now = performance.now();
+      const delta = roundStageMs(now - lastAt);
+      marks[`${STAGE_ATTR_PREFIX}${stage}_ms`] = delta;
+      accounted += delta;
+      lastAt = now;
+    },
+    attrs(): Record<string, number> {
+      const elapsed = roundStageMs(performance.now() - startedAt);
+      return {
+        ...marks,
+        [`${STAGE_ATTR_PREFIX}unaccounted_ms`]: Math.max(0, roundStageMs(elapsed - accounted)),
+      };
+    },
+  };
+}
+
 export interface AffinityEdge {
   docIndex: number;
   weight: number;
@@ -85,16 +136,6 @@ export function rankByScores(scores: Float64Array): Map<number, number> {
   const ranked = new Map<number, number>();
   for (let rank = 0; rank < entries.length; rank++) {
     ranked.set(entries[rank]!.idx, rank);
-  }
-
-  return ranked;
-}
-
-export function rankByMap(scoreMap: ReadonlyMap<number, number>): Map<number, number> {
-  const entries = [...scoreMap.entries()].toSorted((a, b) => b[1] - a[1]);
-  const ranked = new Map<number, number>();
-  for (let rank = 0; rank < entries.length; rank++) {
-    ranked.set(entries[rank]![0], rank);
   }
 
   return ranked;

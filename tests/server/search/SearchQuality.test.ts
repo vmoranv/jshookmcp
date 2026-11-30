@@ -24,8 +24,6 @@ vi.mock('@src/constants', () => ({
   SEARCH_AFFINITY_TOP_N: 5,
   SEARCH_DOMAIN_HUB_THRESHOLD: 3,
   SEARCH_QUERY_CACHE_CAPACITY: 500,
-  SEARCH_TRIGRAM_WEIGHT: 0.12,
-  SEARCH_TRIGRAM_THRESHOLD: 0.35,
   SEARCH_RRF_K: 60,
   SEARCH_RRF_RESCALE_FACTOR: 1000,
   SEARCH_RRF_BM25_BLEND: 0.5,
@@ -45,7 +43,9 @@ vi.mock('@src/constants', () => ({
   SEARCH_DOMAIN_HUB_BOOST_MULTIPLIER: 1.08,
   SEARCH_AFFINITY_BASE_WEIGHT: 0.3,
   SEARCH_COVERAGE_PRECISION_FACTOR: 0.5,
+  SEARCH_DOMAIN_MENTION_MULTIPLIER: 1.35,
   SEARCH_PREFIX_MATCH_MULTIPLIER: 0.5,
+  SEARCH_TYPO_CORRECTION_WEIGHT: 0.7,
   SEARCH_RECENCY_TRACKER_MAX: 200,
   SEARCH_MIN_CONTENT_TOKENS: 0,
   SEARCH_SELF_RAG_ENABLED: false,
@@ -65,7 +65,11 @@ describe('search/SearchQuality', () => {
 
   // Auto-generate tests from fixture cases
   const fixture = buildSearchQualityFixture();
-  const KNOWN_SEMANTIC_GAPS = new Set(['browser-viewport', 'evidence-fuzzy', 'tls-probe-endpoint']);
+  // Empty on purpose: every case is expected to pass. Cases that leave this set
+  // when they start passing must be deleted from it (evidence-fuzzy left on a
+  // judgment correction, tls-probe-endpoint on its intent rule, browser-viewport
+  // when the fixture regained the tool's documented mobile-emulation facet).
+  const KNOWN_SEMANTIC_GAPS = new Set<string>();
 
   for (const testCase of fixture.cases) {
     if (KNOWN_SEMANTIC_GAPS.has(testCase.id)) {
@@ -85,10 +89,14 @@ describe('search/SearchQuality', () => {
         // Fuzzy: allow top-5
         expect(topNames(results, 5)).toContain(testCase.idealTool ?? relevantTools[0]);
       } else if (relevantTools.length > 1) {
-        // Multi-relevant: at least one in top-K
+        // Multi-answer case: at least one acceptable tool must rank. When the
+        // fixture also names a gold answer, that answer itself must rank too —
+        // a second gain>=2 expectation must never be able to turn the ideal
+        // check off (it did: four cases silently stopped asserting `idealTool`).
         const topK = testCase.topK;
         const topN = topK <= 5 ? 5 : 10;
         const top = topNames(results, topN);
+        if (testCase.idealTool) expect(top).toContain(testCase.idealTool);
         const hasRelevant = relevantTools.some((t) => top.includes(t));
         expect(hasRelevant).toBe(true);
       } else {

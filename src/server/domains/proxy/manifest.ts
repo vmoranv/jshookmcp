@@ -46,7 +46,13 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   proxy_remove_rule: ['delete proxy rule', 'drop traffic rule', 'remove a proxy rule'],
   proxy_list_rules: ['show proxy rules', 'enumerate traffic rules', 'list the proxy rules'],
   proxy_clear_rules: ['wipe proxy rules', 'reset rule set', 'remove all the proxy rules'],
-  proxy_get_requests: ['traffic seen through proxy', 'mitm captured requests', 'proxy traffic log'],
+  proxy_get_requests: [
+    'traffic seen through proxy',
+    'mitm captured requests',
+    'proxy traffic log',
+    'http history captured through the proxy',
+    'list proxied http requests',
+  ],
   proxy_clear_logs: ['flush proxy history', 'empty traffic log', 'clear the proxy log'],
   proxy_export_ca: ['export proxy certificate', 'get mitm root ca', 'export the ca certificate'],
   proxy_setup_adb_device: [

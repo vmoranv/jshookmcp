@@ -9,7 +9,7 @@
  *   lexical name prefix grouping cannot discover.
  */
 
-interface TransitionEdge {
+export interface TransitionEdge {
   targetTool: string;
   weight: number;
 }
@@ -113,6 +113,54 @@ function getTransitionBoosts(activeToolNames?: ReadonlySet<string>): ReadonlyMap
   return boosts;
 }
 
+/**
+ * Reverse index: target tool -> the tools that transition into it.
+ *
+ * The ablation harness must build a plausible session state to exercise the
+ * prior at all, and the only state the graph itself declares as plausible is
+ * "a declared predecessor was just used".
+ */
+const PREDECESSOR_MAP: ReadonlyMap<string, readonly string[]> = (() => {
+  const map = new Map<string, string[]>();
+  for (const [source, edges] of TRANSITION_MAP) {
+    for (const { targetTool } of edges) {
+      const bucket = map.get(targetTool);
+      if (bucket) bucket.push(source);
+      else map.set(targetTool, [source]);
+    }
+  }
+  for (const [target, sources] of map) {
+    map.set(target, sources.toSorted());
+  }
+  return map;
+})();
+
+/** Sources that declare at least one transition (graph-rot guard, ablation input). */
+function getDeclaredSources(): readonly string[] {
+  return [...TRANSITION_MAP.keys()].toSorted();
+}
+
+/**
+ * Outgoing edges, for callers that WALK the graph rather than score against
+ * it (the closure planner). Same weights the boost function uses, so a plan
+ * and a live search never disagree about how likely a transition is.
+ */
+function getSuccessorEdges(toolName: string): readonly TransitionEdge[] {
+  return TRANSITION_MAP.get(toolName) ?? [];
+}
+
+/**
+ * @param targetTool Tool whose declared predecessors are wanted.
+ * @returns Sorted source tools, or an empty array when the tool is not a
+ * transition target.
+ */
+function getPredecessorTools(targetTool: string): readonly string[] {
+  return PREDECESSOR_MAP.get(targetTool) ?? [];
+}
+
 export const WorkflowTransitionGraph = {
   getTransitionBoosts,
+  getSuccessorEdges,
+  getDeclaredSources,
+  getPredecessorTools,
 } as const;

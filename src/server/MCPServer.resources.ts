@@ -151,7 +151,6 @@ export function registerServerResources(ctx: MCPServerContext): void {
       }
       let indexedTools = 0;
       let bm25Available = false;
-      let trigramAvailable = false;
       let lastIndexedAt: string | null = null;
 
       try {
@@ -159,7 +158,6 @@ export function registerServerResources(ctx: MCPServerContext): void {
         const summary = engine.getDomainSummary();
         indexedTools = summary.reduce((acc, s) => acc + s.count, 0);
         bm25Available = true;
-        trigramAvailable = true;
         lastIndexedAt = new Date().toISOString();
       } catch {
         // search engine not yet built — leave defaults
@@ -170,7 +168,6 @@ export function registerServerResources(ctx: MCPServerContext): void {
         indexedTools,
         lastIndexedAt,
         bm25Available,
-        trigramAvailable,
       });
     },
   );

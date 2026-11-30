@@ -247,6 +247,40 @@ export interface SearchConfig {
   queryCategoryProfiles: SearchQueryCategoryProfileConfig[];
   cjkQueryAliases: SearchCjkQueryAliasConfig[];
   intentToolBoostRules: SearchIntentToolBoostRuleConfig[];
+  /**
+   * Session-transition prior (workflow graph boosts). Read once at engine
+   * construction; default true. Exists so the ablation harness can neutralise
+   * the prior with the same `searchConfig` channel as the other mechanisms.
+   * Not wired to a user config surface: no env parser sets it, so users cannot
+   * silently disable a ranking signal that baselines were measured with.
+   */
+  enableWorkflowTransitions?: boolean;
+  /**
+   * Ranking-stage switches, same contract as `enableWorkflowTransitions`:
+   * construction-time only, default true, no env parser, no user-facing surface.
+   * They exist so each mechanism can be ablated against an otherwise identical
+   * engine; a shipped default of `false` here would silently drop a signal the
+   * baselines were measured with.
+   *
+   * - `enableBm25`: zero the lexical core (term + prefix postings). Multipliers
+   *   and boosts still run, so results degrade rather than vanish — that is the
+   *   intended ablation baseline.
+   * - `enableExplicitMention`: stop lifting a tool the query names outright.
+   * - `enableOutOfDomainGating`: stop the out-of-vocabulary rejection and the
+   *   multi-token term-drift down-weighting (one flag, two behaviours).
+   * - `enableScoreCalibration`: stop the calibrated confidence floor, i.e.
+   *   stop rejecting low-confidence queries.
+   * - `enableIntentBonusBands`: stop applying intent-rule bonuses even when
+   *   `intentToolBoostRules` is non-empty.
+   * - `enableTypoCorrection`: stop correcting out-of-vocabulary query tokens
+   *   against the catalog vocabulary (a typo then scores nothing at all).
+   */
+  enableBm25?: boolean;
+  enableExplicitMention?: boolean;
+  enableOutOfDomainGating?: boolean;
+  enableScoreCalibration?: boolean;
+  enableIntentBonusBands?: boolean;
+  enableTypoCorrection?: boolean;
 }
 
 export interface SearchQueryCategoryProfileConfig {

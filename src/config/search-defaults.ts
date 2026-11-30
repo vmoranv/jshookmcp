@@ -1,6 +1,7 @@
 import type {
   SearchCjkQueryAliasConfig,
   SearchConfig,
+  SearchIntentToolBoostRuleConfig,
   SearchQueryCategoryProfileConfig,
 } from '@internal-types/config';
 
@@ -192,12 +193,231 @@ const DEFAULT_CJK_QUERY_ALIAS_CONFIGS = [
     tokens: ['deobfuscate', 'pipeline', 'transform', 'ast'],
   },
   { pattern: '桌面应用|electron|nwjs|预加载', tokens: ['electron', 'bridge', 'preload', 'ipc'] },
+  // ── Debugging ──
+  // `断点`/`单步` only ever matched the domain-boost patterns, which re-rank
+  // candidates that another token already surfaced; on their own they produced
+  // zero candidates because every tool name and description is English.
+  {
+    pattern: '断点|单步|步进|调用栈|栈帧|调试器|暂停执行',
+    tokens: ['breakpoint', 'debugger', 'step', 'stack', 'pause'],
+  },
+  // ── Unpacking / deobfuscation ──
+  { pattern: '脱壳|反压缩|解混淆', tokens: ['unpack', 'deobfuscate', 'beautify'] },
+  { pattern: '字节码|中间表示', tokens: ['bytecode'] },
+  // ── Anti-analysis ──
+  { pattern: '反调试|反检测|调试检测|反虚拟机', tokens: ['antidebug', 'detect', 'debugger'] },
+  // Packet capture: `sniff` alone pulled electron_ipc_sniff ahead of the network
+  // domain, so the group names the domain as well as the action.
+  { pattern: '抓包', tokens: ['network', 'intercept', 'request'] },
+  // ── Memory ──
+  {
+    pattern: '内存|指针链|内存补丁|内存读写|内存漫游',
+    tokens: ['memory', 'pointer', 'patch', 'scan'],
+  },
+  // ── Screen capture ──
+  { pattern: '截图|录屏|屏幕录制|屏幕', tokens: ['screenshot', 'screenrecord'] },
+  // ── Android / adb ──
+  {
+    pattern: '安卓应用|应用安装|安装应用|安装包|卸载应用|安卓',
+    tokens: ['android', 'apk', 'install', 'uninstall'],
+  },
+  { pattern: '执行命令|设备列表|设备信息|系统属性', tokens: ['shell', 'device', 'getprop'] },
+  // ── Network mutation ──
+  { pattern: '响应体|请求体|响应头|请求头', tokens: ['response', 'request', 'header'] },
+  { pattern: '改包|篡改|伪造请求|重写响应', tokens: ['tamper', 'intercept', 'rewrite'] },
+  { pattern: '注入', tokens: ['inject', 'hook'] },
+  // ── Time travel / tracing ──
+  { pattern: '时间旅行|时间线|执行轨迹|录制回放', tokens: ['trace', 'recording', 'timeline'] },
+  // ── Kernel ──
+  { pattern: '系统调用|内核|内核态|内核调用', tokens: ['syscall', 'kernel'] },
+  // ── Performance ──
+  { pattern: '火焰图|性能|耗时|采样分析', tokens: ['profile', 'performance', 'cpu'] },
+  // ── Heap ──
+  {
+    pattern: '堆快照|内存泄漏|保留链|引用链|堆分析',
+    tokens: ['heap', 'snapshot', 'leak', 'retainer'],
+  },
+  // ── Page interaction ──
+  { pattern: '元素|选择器|点击|输入框|填表', tokens: ['element', 'selector', 'click', 'input'] },
+  { pattern: '上传|文件上传|选择文件|下载', tokens: ['upload', 'download', 'file'] },
+  // ── Device / root ──
+  { pattern: 'root 检测|提权检测|设备检测|越权检测', tokens: ['root', 'detect', 'adb'] },
+  // ── Symbols ──
+  { pattern: '符号表|导出表|导入表|符号解析', tokens: ['symbol', 'exports', 'imports'] },
+  // ── TLS pinning ──
+  { pattern: '证书固定|证书校验|证书绕过|ssl 固定', tokens: ['ssl', 'certificate', 'pinning'] },
 ] satisfies SearchCjkQueryAliasConfig[];
+
+/**
+ * Curated intent routing: the queries where the lexical answer is right but the
+ * *rank* is wrong, because a generic word in the query matches a name token
+ * harder than the specific phrase matches anything.
+ *
+ * WHY DEFAULTS AND NOT SYNONYMS
+ * -----------------------------
+ * These three were measured on the 743-tool catalog, not guessed:
+ *   - "show me who called this function" ranked the emulator's symbol lister
+ *     first (`get_call_stack` never entered the top 10): `called` matches no
+ *     posting, and `function` carries the rest of the query alone.
+ *   - "open browser for automation" answered with `page_navigate` / `page_back`:
+ *     `open` expands to navigate, while nothing in the query matches `launch`.
+ *   - "hook every call to this function" answered with `ai_hook` because the
+ *     bare token `hook` is a name token (weight 3.0) on a tool that does
+ *     something else entirely.
+ *
+ * The regexes are deliberately narrow (an explicit verb plus its object), and
+ * the bonus uses the intent band, which lifts a routed tool above the lexical
+ * order instead of nudging it. Widening a pattern here re-ranks every matching
+ * query, so each addition needs the same before/after measurement.
+ */
+const DEFAULT_INTENT_TOOL_BOOST_RULES = [
+  {
+    pattern:
+      '\\bwho\\s+(?:called|is\\s+calling|invokes)|\\bcall(?:ing)?\\s+stack\\b|\\bbacktrace\\b',
+    boosts: [
+      { tool: 'get_call_stack', bonus: 2 },
+      { tool: 'extract_function_tree', bonus: 1 },
+    ],
+  },
+  {
+    // Optional words end in `\s` rather than `\s+`: a quantified group whose
+    // raw text ends in a quantifier is rejected by compileSafeRegex (ReDoS).
+    pattern: '\\b(?:open|launch|start|spawn)\\s+(?:(?:a|the)\\s)?(?:new\\s)?browser\\b',
+    boosts: [{ tool: 'browser_launch', bonus: 2 }],
+  },
+  {
+    pattern:
+      '\\b(?:hook|instrument)\\s+(?:(?:every|all|each|the)\\s)?(?:call|function|calls|functions|invocation)',
+    boosts: [
+      { tool: 'manage_hooks', bonus: 2 },
+      { tool: 'generate_hooks', bonus: 1 },
+    ],
+  },
+  // "navigate" plus its destination. Intent matching runs on the corrected
+  // query text, so the misspelling ("nagivate page") reaches this rule too.
+  {
+    pattern:
+      '\\bnavigate\\s+to\\b|\\bnavigate\\s+(?:(?:a|the|this|that)\\s)?(?:page|url|site|address)\\b',
+    boosts: [{ tool: 'page_navigate', bonus: 2 }],
+  },
+  // Packet field boundaries are protocol analysis, not byte decoding: on
+  // `decode`/`binary` alone the decode tools outrank proto_infer_fields.
+  {
+    pattern: '\\bpacket\\b.*\\bfields?\\b|\\bfields?\\b.*\\bpacket\\b',
+    boosts: [{ tool: 'proto_infer_fields', bonus: 2 }],
+  },
+  // "send the same request again" is a replay; nothing in the query says it.
+  {
+    pattern:
+      '\\b(?:replay|resend)\\b|\\bagain\\b.*\\b(?:requests?|sends?)\\b|\\b(?:requests?|sends?)\\b.*\\bagain\\b',
+    boosts: [
+      { tool: 'network_replay_request', bonus: 2 },
+      { tool: 'http_request_build', bonus: 1 },
+    ],
+  },
+  // The TLS versions a *server accepts* is endpoint probing; the fingerprint
+  // tools describe how a client looks, not what the endpoint supports.
+  {
+    pattern: '\\btls\\b.*\\b(?:versions?|supported|accepts?)\\b',
+    boosts: [{ tool: 'tls_probe_endpoint', bonus: 2 }],
+  },
+  // An evidence question about a URL, script, or node is the evidence graph.
+  {
+    // `export the evidence graph` belongs to evidence_export, so the export
+    // verb opts out of the query routing.
+    pattern: '^(?!.*\\bexport\\b).*\\bevidence\\b.*\\b(?:url|script|node|collected|graph)\\b',
+    boosts: [
+      { tool: 'evidence_query', bonus: 2 },
+      { tool: 'evidence_export', bonus: 1 },
+    ],
+  },
+  // A function body or tree is structural extraction; the specialised
+  // crypto/standalone extractors win on the bare word `extract`.
+  {
+    pattern: '\\bfunctions?\\s+(?:bodies|body|tree|trees)\\b|\\bextract\\b.*\\bfunctions?\\b',
+    boosts: [
+      { tool: 'extract_function_tree', bonus: 2 },
+      { tool: 'extract_function_source', bonus: 1 },
+    ],
+  },
+  // Pausing execution is `debugger_pause`; `debugger_evaluate` also mentions
+  // pausing because it waits for the pause it triggers.
+  {
+    pattern: '\\b(?:pause|halt|suspend)\\b.*\\b(?:js|javascript|execution|script|code)\\b',
+    boosts: [{ tool: 'debugger_pause', bonus: 2 }],
+  },
+  // Stepping is one tool with a direction argument; the disassembler describes
+  // the same lines but does not move execution.
+  {
+    pattern: '\\bstep\\s+(?:over|into|out|through|instruction|line|next)\\b',
+    boosts: [{ tool: 'debugger_step', bonus: 2 }],
+  },
+  // Running a workflow by id; listing workflows is a different verb.
+  {
+    pattern: '\\b(?:run|execute|trigger|start)\\b.*\\bworkflows?\\b',
+    boosts: [{ tool: 'run_extension_workflow', bonus: 2 }],
+  },
+  // Two tools install an extension: the maintenance installer fetches from the
+  // remote registry the query names, the extension-registry loader takes a
+  // local path; the listing tool claims the word `install` through `installed`.
+  {
+    pattern: '\\b(?:install|add|register)\\b.*\\b(?:plugins?|extensions?)\\b',
+    boosts: [
+      { tool: 'install_extension', bonus: 2 },
+      { tool: 'extension_install', bonus: 1 },
+    ],
+  },
+  // Editing a request in flight is interception, not reading what was captured.
+  {
+    pattern: '\\b(?:modify|alter|rewrite|tamper)\\b.*\\b(?:requests?|responses?)\\b',
+    boosts: [{ tool: 'network_intercept', bonus: 2 }],
+  },
+  // The SSN is what `syscall_resolve_ssn` returns; the pattern scanner reads
+  // events after the fact.
+  {
+    pattern: '\\bsyscall\\b.*\\b(?:numbers?|ssns?)\\b|\\bssn\\b',
+    boosts: [{ tool: 'syscall_resolve_ssn', bonus: 2 }],
+  },
+  // Dumping the module beats extracting its strings: the module is the unit
+  // the query asks for.
+  {
+    pattern:
+      '\\b(?:dump|extract|capture|save|grab)\\b.*\\bwasm\\s+modules?\\b|\\bwasm\\s+modules?\\b.*\\b(?:dump|extract|capture)\\b',
+    boosts: [{ tool: 'wasm_dump', bonus: 2 }],
+  },
+  // Capturing gRPC traffic starts the monitor; `grpc_get_calls` reads what it captured.
+  {
+    pattern:
+      '\\b(?:capture|monitor|record)\\b.*\\bgrpc\\b|\\bgrpc\\b.*\\b(?:capture|monitor|record)\\b',
+    boosts: [{ tool: 'grpc_monitor', bonus: 2 }],
+  },
+  // "How many syscalls per thread" is the statistics read. The event tools
+  // (trace/compare/correlate) all describe individual calls and dominate on
+  // the bare word `syscall`, leaving `syscall_get_stats` out of the top 10.
+  // The origin map is the sibling read (which JS function made the calls).
+  {
+    pattern: '\\b(?:summari[sz]e|count|tally)\\b.*\\bsyscalls?\\b',
+    boosts: [
+      { tool: 'syscall_get_stats', bonus: 2 },
+      { tool: 'syscall_origin_map', bonus: 1 },
+    ],
+  },
+  // Chinese "list the captured network requests": the CJK alias table expands
+  // 捕获 to capture/collect, which lands on the interception tools; the task is
+  // reading the captured list, so route it explicitly.
+  {
+    pattern: '请求列表|网络请求列表|请求清单',
+    boosts: [
+      { tool: 'network_get_requests', bonus: 2 },
+      { tool: 'network_monitor', bonus: 1 },
+    ],
+  },
+] satisfies SearchIntentToolBoostRuleConfig[];
 
 export const DEFAULT_SEARCH_CONFIG = {
   queryCategoryProfiles: DEFAULT_QUERY_CATEGORY_PROFILE_CONFIGS,
   cjkQueryAliases: DEFAULT_CJK_QUERY_ALIAS_CONFIGS,
-  intentToolBoostRules: [],
+  intentToolBoostRules: DEFAULT_INTENT_TOOL_BOOST_RULES,
   // Defaults must stay independent from process.env. Runtime overrides are
   // applied by getConfig(); allowing environment-backed constants here would
   // make an invalid override become its own "fallback" value.

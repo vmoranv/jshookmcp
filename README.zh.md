@@ -82,7 +82,7 @@
 
 | 能力域 | 亮点 |
 | --- | --- |
-| **工具档位** | `search`（约 3K token，BM25 + trigram 词法排序）· `workflow`（复合脚本）· `full`（全部 743 工具） |
+| **工具档位** | `search`（约 3K token，BM25 词法排序）· `workflow`（复合脚本）· `full`（全部 743 工具） |
 | **浏览器自动化** | Chromium 与 Camoufox · CDP 附着已有目标 · 反检测预设 · 显式输入 CAPTCHA 求解 · 弹窗、下载、权限、协议拦截器 |
 | **网络拦截** | HTTP/1.1 + HTTP/2 帧级构造 · MITM 代理自动生成 CA · WebSocket 抓包 · GraphQL 自省辅助 · Burp Suite 桥接 |
 | **JS Hook 与分析** | LLM 驱动的反混淆 · 加密逻辑识别 · AST 深度理解 · Source Map 重建 · 脚本提取与回放 |
@@ -156,7 +156,7 @@ pnpm build
 pnpm daemon
 ```
 
-搜索为纯词法实现（BM25 + trigram + RRF）：无模型下载、无 worker、无 embedding 缓存、无冷启动。
+搜索为纯词法实现（BM25 + RRF）：无模型下载、无 worker、无 embedding 缓存、无冷启动。
 
 然后在各 MCP 客户端的 HTTP/URL server 配置中统一指向 `http://127.0.0.1:3000/mcp`。每个客户端拥有独立的 MCP 会话和响应路由，重量级运行时资源只保留一份。建议保持默认的本机回环监听；如需对外暴露，必须先设置 `MCP_AUTH_TOKEN`。
 
@@ -242,7 +242,7 @@ OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer <token>"
 
 - **运行时注册表** — 域通过 `manifest.ts` 自发现；新增域只需创建一个文件。
 - **延迟初始化** — Handler 在首次调用时实例化，而非启动时预加载。
-- **BM25 + trigram 搜索** — `search_tools` 采用 RRF 融合与规则化词法重排。
+- **BM25 搜索** — `search_tools` 采用 RRF 融合与规则化词法重排。
 - **MCP `ToolAnnotations`** — 每个工具携带 `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`。
 - **档位阶梯** — `search`（约 3K token）→ `workflow`（复合脚本）→ `full`（全部 743 工具）。
 - **传输对称** — stdio 与 Streamable HTTP 暴露相同工具面；按客户端隔离会话。

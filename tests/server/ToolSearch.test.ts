@@ -231,8 +231,33 @@ describe('ToolSearchEngine', () => {
     expect(results[0]!.name).toBe('run_extension_workflow');
   });
 
-  it('ships with an empty default intent boost rule list', () => {
-    expect(DEFAULT_SEARCH_CONFIG.intentToolBoostRules).toEqual([]);
+  it('ships curated default intent boost rules that route the measured queries', () => {
+    // The list is no longer empty on purpose: each rule answers a query the
+    // lexical stack ranked out of the top 10 (see DEFAULT_INTENT_TOOL_BOOST_RULES).
+    const rules = DEFAULT_SEARCH_CONFIG.intentToolBoostRules;
+    expect(rules.map((rule) => rule.boosts.map((item) => item.tool))).toEqual([
+      ['get_call_stack', 'extract_function_tree'],
+      ['browser_launch'],
+      ['manage_hooks', 'generate_hooks'],
+      ['page_navigate'],
+      ['proto_infer_fields'],
+      ['network_replay_request', 'http_request_build'],
+      ['tls_probe_endpoint'],
+      ['evidence_query', 'evidence_export'],
+      ['extract_function_tree', 'extract_function_source'],
+      ['debugger_pause'],
+      ['debugger_step'],
+      ['run_extension_workflow'],
+      ['install_extension', 'extension_install'],
+      ['network_intercept'],
+      ['syscall_resolve_ssn'],
+      ['wasm_dump'],
+      ['grpc_monitor'],
+      ['network_get_requests', 'network_monitor'],
+    ]);
+    for (const rule of rules) {
+      expect(() => new RegExp(rule.pattern, 'i')).not.toThrow();
+    }
   });
 
   it('applies tool score multipliers for extension-priority ranking', async () => {

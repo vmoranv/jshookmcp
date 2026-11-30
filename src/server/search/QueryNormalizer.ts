@@ -572,6 +572,9 @@ export const QueryNormalizer = {
   inflectWord(token: string): string | null {
     if (token.length <= 3) return null;
     const lower = token.toLowerCase();
+    // Adverbs are never pluralised; `automatically` → `automaticallys` was a
+    // junk posting that only cost a lookup.
+    if (lower.endsWith('ly')) return null;
     if (lower.endsWith('ies') && lower.length > 4) {
       return lower.slice(0, -3) + 'y';
     }

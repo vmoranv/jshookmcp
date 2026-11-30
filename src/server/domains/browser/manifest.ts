@@ -408,6 +408,8 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'attach files to the input',
     'upload through the file picker',
     'upload a file',
+    'set files on a file input element',
+    'upload a local file into the file input',
   ],
   page_wait_for_selector: [
     'wait until this element appears',

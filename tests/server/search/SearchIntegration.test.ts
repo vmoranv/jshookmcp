@@ -25,8 +25,6 @@ vi.mock('@src/constants', () => ({
   SEARCH_AFFINITY_TOP_N: 3,
   SEARCH_DOMAIN_HUB_THRESHOLD: 2,
   SEARCH_QUERY_CACHE_CAPACITY: 8,
-  SEARCH_TRIGRAM_WEIGHT: 0.15,
-  SEARCH_TRIGRAM_THRESHOLD: 0.35,
   SEARCH_RRF_K: 60,
   SEARCH_RRF_RESCALE_FACTOR: 1000,
   SEARCH_RRF_BM25_BLEND: 0.5,
@@ -46,7 +44,9 @@ vi.mock('@src/constants', () => ({
   SEARCH_DOMAIN_HUB_BOOST_MULTIPLIER: 1.08,
   SEARCH_AFFINITY_BASE_WEIGHT: 0.3,
   SEARCH_COVERAGE_PRECISION_FACTOR: 0.5,
+  SEARCH_DOMAIN_MENTION_MULTIPLIER: 1.35,
   SEARCH_PREFIX_MATCH_MULTIPLIER: 0.5,
+  SEARCH_TYPO_CORRECTION_WEIGHT: 0.7,
   SEARCH_MIN_CONTENT_TOKENS: 0,
   SEARCH_SELF_RAG_ENABLED: false,
 }));
@@ -90,22 +90,6 @@ describe('search/SearchIntegration', () => {
       topNames.includes('console_inject_fetch_interceptor') ||
       topNames.includes('network_enable');
     expect(hasRelevant).toBe(true);
-  });
-
-  it('trigram fuzzy: "nagivate" matches "page_navigate"', async () => {
-    const { ToolSearchEngine } = await import('@server/search/ToolSearchEngineImpl');
-    state.allTools = [
-      makeTool('page_navigate', 'Navigate to a URL'),
-      makeTool('page_click', 'Click an element'),
-      makeTool('debug_pause', 'Pause execution'),
-    ];
-    const engine = new ToolSearchEngine(state.allTools);
-
-    const results = await engine.search('nagivate page', 10);
-
-    // page_navigate should appear in results despite the typo
-    const hasNavigate = results.some((r) => r.name === 'page_navigate');
-    expect(hasNavigate).toBe(true);
   });
 
   it('parameter name search: tools with "url" parameter rank higher', async () => {

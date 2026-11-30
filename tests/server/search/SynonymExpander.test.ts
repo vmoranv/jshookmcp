@@ -115,5 +115,17 @@ describe('search/SynonymExpander', () => {
     it('returns empty array for unknown tokens', () => {
       expect(expander.expandQuery(['xyzunknownterm'])).toEqual([]);
     });
+
+    it('keeps the code-level and symbol-table senses of "function" apart', () => {
+      // Merged, `function` expanded to `symbol`/`symbols`, which answered
+      // "who called this function" with the emulator's symbol lister instead of
+      // the debugger's call-stack tools.
+      const expanded = expander.expand('function');
+      expect(expanded).toContain('method');
+      expect(expanded).not.toContain('symbol');
+      expect(expanded).not.toContain('symbols');
+      // The symbol sense still exists, just not as a synonym of `function`.
+      expect(expander.expand('symbol')).toContain('syms');
+    });
   });
 });
