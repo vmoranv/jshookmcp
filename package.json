@@ -123,6 +123,7 @@
     "audit:readme-counts": "node scripts/audit/readme-counts.mjs",
     "audit:readme-counts:selftest": "node scripts/audit/readme-counts.selftest.mjs",
     "audit:eval": "node scripts/audit/eval-consistency.mjs --check",
+    "audit:d1-schema": "node scripts/audit/d1-schema-drift.mjs",
     "audit:constant-params": "fallow dead-code --constant-parameters",
     "git:refresh-noise": "node scripts/dev/refresh-git-noise.mjs",
     "check:core": "node scripts/ci/check-parallel.mjs",
