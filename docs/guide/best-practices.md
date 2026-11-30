@@ -56,7 +56,7 @@ MCP_TOOL_PROFILE=workflow
 | 场景 | 推荐 Profile | 理由 |
 |------|-------------|------|
 | 日常逆向 | `workflow` | 浏览器、网络、调试常驻；需要时再激活 instrumentation，token 开销适中 |
-| 只做搜索/探索 | `search` | 启动时仅注册 8 个元工具，其他域按需 lazy activation，token 最省 |
+| 只做搜索/探索 | `search` | 启动时仅注册 11 个元工具，其他域按需 lazy activation，token 最省 |
 | 深度分析（WASM/进程/内存） | `full` | 全域预载，适合重型任务 |
 
 切换方式（任选一种）：

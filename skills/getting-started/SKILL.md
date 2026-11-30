@@ -51,6 +51,12 @@ Restart your MCP client and verify that the `jshook` tools are available. Send t
 
 > "Please use the `page_navigate` tool from jshook to visit `https://example.com` and parse the page title."
 
+**The `search` profile and tool discovery**
+`MCP_TOOL_PROFILE=search` loads only the meta tools (`search_tools`, `plan`, `call_tool`, ...); business tools are not in `tools/list`.
+The model describes the task first (`search_tools` or `plan`) and executes with `call_tool` — which needs no prior activation.
+Search is read-only by design: it never rewrites the tool list as a side effect, because the host's prompt cache is prefixed by `tools/list` and one rewrite invalidates all of it.
+If you want the tools visible from the start, set `MCP_TOOL_PROFILE` to `workflow` (17 common domains) or `full` (all 36).
+
 Congratulations! The configuration is complete.
 
 ---

@@ -28,6 +28,16 @@ export const en = {
             { text: 'Troubleshooting', link: '/en/guide/troubleshooting' },
           ],
         },
+        {
+          text: 'Workflows',
+          items: [
+            { text: 'Capture, Then Sign', link: '/en/guide/capture-then-sign' },
+            { text: 'Hook to Replay', link: '/en/guide/hook-to-replay' },
+            { text: 'Deobfuscation Pipeline', link: '/en/guide/deobfuscate-pipeline' },
+            { text: 'Binary to JS', link: '/en/guide/binary-to-js' },
+            { text: 'Evidence Chain', link: '/en/guide/evidence-chain' },
+          ],
+        },
       ],
       '/en/extensions/': [
         {

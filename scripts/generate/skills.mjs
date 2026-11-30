@@ -5,8 +5,8 @@
 // `skills:check` (wired into `pnpm check`). Edit the English guide, then run
 // `skills:generate` — never edit a SKILL.md by hand.
 
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scriptDirUrl = new URL('.', import.meta.url);
@@ -50,6 +50,34 @@ const GUIDES = [
     name: 'troubleshooting',
     description:
       'Troubleshooting: diagnosis and fixes for install, connection, and tool-call failures in jshookmcp',
+  },
+  // Domain WORKFLOWS, not server configuration. These answer "how do I do
+  // this task" — they are the reason an agent should reach for a skill
+  // instead of re-deriving a procedure from tool descriptions.
+  {
+    name: 'capture-then-sign',
+    description:
+      'Workflow: capture traffic, isolate the signed request, locate the signing code, and prove a rebuilt signature against the server',
+  },
+  {
+    name: 'hook-to-replay',
+    description:
+      'Workflow: arm a hook on fetch or xhr, change one value, replay the request, and read the outcome without breaking the page',
+  },
+  {
+    name: 'deobfuscate-pipeline',
+    description:
+      'Workflow: classify the protection, beautify, recover structure, and verify semantics after every deobfuscation stage',
+  },
+  {
+    name: 'binary-to-js',
+    description:
+      'Workflow: walk from an APK or native library to the JavaScript entry that drives it - WebView attach, jadx search, Frida bridges',
+  },
+  {
+    name: 'evidence-chain',
+    description:
+      'Workflow: link findings into the evidence graph and export a report whose claims are reproducible commands',
   },
 ];
 
@@ -156,7 +184,11 @@ async function writeSkills() {
   let changed = 0;
   for (const file of state) {
     if (file.actual === file.expected) continue;
-    await writeFile(join(projectRoot, file.rel), file.expected, 'utf8');
+    const target = join(projectRoot, file.rel);
+    // A new guide has no skills/<name>/ dir yet; creating it here keeps
+    // 'add a page to GUIDES, regenerate' the whole procedure.
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, file.expected, 'utf8');
     changed += 1;
   }
   console.log(`[skills] wrote ${changed} guide(s), ${state.length - changed} unchanged`);

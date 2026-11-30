@@ -27,6 +27,16 @@ export const zh = {
             { text: 'Troubleshooting', link: '/guide/troubleshooting' },
           ],
         },
+        {
+          text: '领域流程',
+          items: [
+            { text: '抓包到签名', link: '/guide/capture-then-sign' },
+            { text: 'Hook 到重放', link: '/guide/hook-to-replay' },
+            { text: '反混淆流水线', link: '/guide/deobfuscate-pipeline' },
+            { text: '从二进制到 JS', link: '/guide/binary-to-js' },
+            { text: '证据链', link: '/guide/evidence-chain' },
+          ],
+        },
       ],
       '/extensions/': [
         {

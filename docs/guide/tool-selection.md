@@ -4,6 +4,37 @@
 
 ## 核心路由协议
 
+### 元工具全貌
+
+服务器常驻 11 个元工具，在任何 profile 下都可见。业务工具的发现、激活与执行都经由这一层；下表只解决“该问哪个元工具”，完整协议见相邻小节。
+
+| 元工具              | 回答的问题                                     | 何时调用                                                                                     |
+| ------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `search_tools`      | 哪些工具匹配这组关键词？                       | 还不知道工具名，或想按关键词取候选；top_k 默认 10、上限 30；搜索只读，auto_activate 默认关闭            |
+| `route_tool`        | 这类任务该按什么顺序用哪些工具？               | 未命中缓存的任务的首个调用；需要带示例参数的推荐                                             |
+| `describe_tool`     | 这个工具要什么入参？                           | 已拿到工具名，调用前核对参数                                                                 |
+| `activate_tools`    | 这几个指定工具能进当前工具面吗？               | 已知确切工具名，且只需少量工具                                                               |
+| `activate_domain`   | 这个域到底有多少工具可用？                     | 需要一整个能力域；大域可能只部分激活，见下节                                                 |
+| `deactivate_tools`  | 哪些工具可以从上下文里撤掉？                   | 预算紧张，或切换任务时释放已激活工具                                                         |
+| `call_tool`         | 怎么直接执行一个工具？                         | 工具未激活、客户端工具列表没刷新，或只调用一两次不值得激活                                   |
+| `coverage_report`   | 本次会话调用过哪些、还有哪些没调用？           | 评估覆盖度、找出没碰过的域；会先加载全部域，并给出目录摘要供跨会话比对                       |
+| `list_skills`       | 服务器自带哪些操作指南？                       | 不确定该走哪套流程，或客户端读不了 MCP resources；可用 filter 过滤                            |
+| `get_skill`         | 某份指南的全文是什么？                         | 任务命中某份指南（工具选择、配置、遥测、排障）；path 可读技能内的附属文件                    |
+| `plan`              | 前 3 步的具体调用是什么？                      | 任务需要多个工具，且想要可以直接执行的步骤（见“一次规划”）                                   |
+
+其中 `coverage_report`、`list_skills`、`get_skill` 不解决“调哪个业务工具”，而是回答服务器的自身状态：运行覆盖度、操作指南索引，以及单份指南的全文。`list_skills` / `get_skill` 不进入可检索目录，只作引导与自检入口。
+
+### 一次规划
+
+任务需要**多个**工具时，用一次调用规划，而不是逐跳发现：
+
+```yaml
+Tool: plan
+Args: { task: '抓取登录请求并找到签名它的函数' }
+```
+
+`plan` 返回前 3 步，每步都是可直接执行的 `call_tool` 调用：种子取检索 top-12，沿策展的转移图展开两跳，再按激活预算剪枝。它**不激活任何工具**——`call_tool` 本身不需要激活。某一步失败时，带 `failure: { tool, error }` 再调一次：失败的工具被剔除，它的替代分支与前置步骤会重新进入候选池。
+
 ### 标准解析流
 
 所有非缓存命中场景的第一顺位调用必须为 `route_tool`，而非组合调用搜索协议。
@@ -15,9 +46,9 @@ Args:
   context: { autoActivate: true }
 ```
 
-> `context.autoActivate` 默认为 `false`（防提权的安全默认）：此时 route_tool 仅返回推荐结果，推荐工具**不会**被激活，调用方需再显式调用 `activate_tools`。要让推荐工具直接可用（上面的标准解析流即此语义），显式传 `context.autoActivate: true`。
+> `context.autoActivate` 默认为 `false`（防提权的安全默认）：此时 route_tool 仅返回推荐结果，推荐工具**不会**被预热或登记，调用方需再显式调用 `activate_tools`。显式传 `true` 时按推荐排名**逐工具**预热（最多 12 个，不展开整个域）：预热后可经 `call_tool` 直接派发；是否同时进入 `tools/list` 仍由 `MCP_TOOL_LIST_MUTATION_POLICY` 决定。
 
-调用侧抛出意图后，Server 将代理执行：语义匹配 → 依赖树解析 → 关联域沙箱热激活（TTL 托管）→ 下发附带最佳实践的上下文响应。
+调用侧抛出意图后，Server 将代理执行：语义匹配 → 依赖树解析 → 按排名逐工具预热（可选登记，受 `MCP_TOOL_LIST_MUTATION_POLICY` 约束）→ 下发附带最佳实践的上下文响应。
 
 ::: danger 反模式 (Anti-Pattern)
 手动链式调度 `search_tools` → `describe_tool` → `activate_tools` 是未优化的降级链路，将导致极高的 RTT (Round-Trip Time) 延迟和 Token 损耗。仅在探查模式或路由失效时使用。
@@ -33,6 +64,26 @@ Args:
 | `workflow` (推荐) | core, browser, canvas, coordination, debugger, encoding, graphql, maintenance, native-emulator, network, session, streaming, tasks, tls-inspector, v8-inspector, webgpu, workflow | 覆盖 90% Web/逆向工作流，核心套件常驻内存                          | 较低     |
 | `full`            | 全域静态预载                                                                               | 全量挂载所有工具，抹平按需加载延迟，适于重型静态分析与全栈审计     | 零       |
 
+### 域级激活的部分语义
+
+`activate_domain` 的响应里 `success` 只是个粗粒度布尔（只在 `rejected` 时为 false），真正说清“这个域你到底拿到了多少”的是 `status`：
+
+| `status`   | 含义                                       | 附带字段                                                        |
+| ---------- | ------------------------------------------ | --------------------------------------------------------------- |
+| `full`     | 域内工具全部可用，`activationRatio` 为 1   | `skipped` 为空数组；`recommendedSubset` 与 `nextAction` 不出现  |
+| `partial`  | 一部分工具落地，其余放不进预算             | `skipped`、`recommendedSubset`、`nextAction` 均在               |
+| `rejected` | 一个都没能激活                             | 同上；`success` 为 false                                        |
+
+- `success` 仍保留，但只在 `rejected` 时为 false——`partial` 同样是 `true`。
+- `activationRatio` 是“已覆盖 / 域内工具总数”，保留 4 位小数。
+- `skipped` 的每一项形如 `{ tool, reason: 'budget' }`：放不进预算的工具名，目前唯一的原因是预算。
+- `recommendedSubset` 是按清单顺序、能放进当前预算的前缀工具名列表，可直接交给 `activate_tools`。
+- `nextAction` 是一句话：跳过了多少个、为什么，以及两条出路——用 `call_tool` 直接跑被跳过的工具，或调高预算（见配置页的 `MCP_TOOL_ACTIVATION_BUDGET_TOKENS` / `MCP_TOOL_MAX_ACTIVE_TOOLS`）。
+
+默认 `search` profile 下的实测：`activate_domain("browser")` 返回 `status: partial`、`activationRatio: 0.5882`（激活 50/85）、`skipped` 35 项、`recommendedSubset` 50 个工具名。
+
+拿到 `partial` 时不要把该域当成全部可用：缺口用带工具名的 `call_tool` 补（它不需要激活），或先用 `deactivate_tools` 腾出预算、再按 `recommendedSubset` 激活。想先看代价而不改状态，传 `precheck: true`：返回 `wouldActivate` / `wouldEvict` 与预算投影。
+
 ---
 
 ## 编排与防重入规约
@@ -42,21 +93,3 @@ Args:
 - **并发读取准入**：状态无关探针（如 `page_local_storage(action=get)`, `page_cookies(action=get)`, `network_get_requests`）支持安全的大规模并行调用。
 - **副作用硬互斥**：DOM 突变（`page_click`, `page_type`）、认证状态转移（例如验证码滑动、SSO 重定向）具备强副作用，并发下发会导致竞争冒险与幽灵触发，必须同步阻塞调用。
 - **持久化上下文隔离**：优先使用 `run_extension_workflow` 调度当前可用的抓包型外部 workflow，或直接组合 `network_export_har` 与请求采集工具完成归档。目标是把 HAR 与请求上下文落盘，便于断开连接后重建 Context，而不是把某个历史 workflow ID 写死在调度侧。
-
----
-
-## 工作流与智能体委托模型 (Broker & Agents)
-
-对于包含大规模计算复杂度的分析流程，主控节点(Master) 应实施数据面解耦，剥离业务逻辑至子节点 (Sub-agents) 处理。
-
-### 必须由主控保留（时序强依赖）
-
-- Headless CDP 环境存活性与生命周期绑定
-- Auth 会话转移机制与防指纹 (Anti-fingerprint) 反制
-- CAPTCHA 与验证码挑战应对策略
-
-### 应委托至 Sub-Agent（状态无关型密集运算）
-
-- 巨型 JS Bundle 的分片定位与 AST 反混淆 (Deobfuscation) 工作
-- HAR/Pcap 会话的海量噪声清洗与端点参数建模
-- 基于 `api_probe_batch` 的全量 OpenAPI 端点黑盒模糊扫描与特征总结

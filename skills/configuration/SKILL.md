@@ -92,16 +92,34 @@ Runtime configuration is defined by `src/utils/config.ts`. The current runtime d
 
 | Variable                                  | Purpose                                                           | Default / Typical value          |
 | ----------------------------------------- | ----------------------------------------------------------------- | -------------------------------- |
-| `MCP_TOOL_PROFILE`                        | Selects the tool profile: `search`, `workflow`, or `full`. `search` starts with only 8 meta-tools registered; other domains are enabled on demand through `activate_domain` / `call_tool`. | default: `search`                |
+| `MCP_TOOL_PROFILE`                        | Selects the tool profile: `search`, `workflow`, or `full`. `search` starts with only 11 meta-tools registered; other domains are enabled on demand through `activate_domain` / `call_tool`. | default: `search`                |
+| `MCP_TOOL_ACTIVATION_BUDGET_TOKENS`       | Token budget for tool definitions dynamically activated in the `search` profile (`activate_domain` / `activate_tools`); tools that no longer fit are skipped and reported as a partial activation. Tools shipped by the base profile do not count. Raise it to activate a larger domain in one call; lower it to hit skips sooner. | `30000`                          |
+| `MCP_TOOL_MAX_ACTIVE_TOOLS`               | Maximum number of dynamically activated tools in the `search` profile. Together with the token budget it decides how many tools one `activate_domain` can activate; whichever limit is reached first truncates the rest. | `50`                             |
 | `MCP_TOOL_DOMAINS`                        | Explicit domain allowlist; overrides `MCP_TOOL_PROFILE` when set. | no default                       |
 | `SEARCH_INTENT_TOOL_BOOST_RULES_JSON`     | JSON override for explicit intent-to-tool ranking boosts.         | no default                       |
 | `MCP_DEFAULT_PLUGIN_BOOST_TIER`           | Default tier for plugin auto-registration during boost.           | `full`                           |
-| `SEARCH_AUTO_ACTIVATE_DOMAINS`            | Auto-activate a domain when its tool is searched.                 | `true`                           |
+| `SEARCH_AUTO_ACTIVATE_DOMAINS`            | Warm ranked hits after a search: only the top N tools scoring at least `SEARCH_WARM_SCORE_RATIO × top-1`, never whole domains. Off by default: a search is a read; `auto_activate: true` on a request overrides it. Still subject to `MCP_TOOL_LIST_MUTATION_POLICY`. | `false`                          |
+| `SEARCH_WARM_SCORE_RATIO`                 | Warm score floor relative to this query's top-1. 0.35 covers 86% of graded expectations over 766 labelled queries while warming 5.3 tools, not 10+. | `0.35`                           |
+| `SEARCH_WARM_MAX_TOOLS_PER_QUERY`         | Maximum tools a single `auto_activate` warms (highest ranked first). | `12`                             |
+| `SEARCH_WARM_SET_CAPACITY`                | Process-wide warm-set cap, LRU by use; an evicted warm tool loses its router handler. | `128`                            |
+| `MCP_TOOL_LIST_MUTATION_POLICY`           | Whether activation registers tools into `tools/list`: `never` / `idle-only` / `always`. Registration changes tool definitions and invalidates the host's entire prompt-cache prefix. | `idle-only` |
+| `TOOL_LIST_IDLE_WINDOW_MS`                | Cold-window threshold for `idle-only`: registration is allowed only when the gap since the last tool call exceeds this many milliseconds. | `300000` (5 minutes) |
+| `MCP_TOOL_INLINE_ADDITIONS`               | Return a full `inlineToolDefinition` in `search_tools` responses so a host supporting the Anthropic `inline-tools-2026-09-15` beta can add it via `tool_addition`. The server cannot send messages itself. | `false` |
 | `JSHOOK_OBSERVABILITY_EXPORTER`          | Telemetry backend: `none` (zero-overhead no-op) / `memory` (in-process buffer) / `otlp` (standard OTLP/HTTP export; any collector-style endpoint works). | `none` |
 | `JSHOOK_OBSERVABILITY_MAX_SPANS`         | Span window cap for the `memory` backend.                           | `500`                            |
 | `JSHOOK_OTLP_QUERY_TEXT`                 | Query-text capture policy for `search.query` spans: `off` / `truncated` (first 64 chars + overflow marker) / `full` (queries can embed sensitive reverse-engineering material — use `full` with care). | `truncated` |
 
-Search is lexical-only (ADR-0005): the `SEARCH_VECTOR_*` and `JSHOOK_EMBEDDING_*` variables were removed with the dense path.
+`SEARCH_AUTO_ACTIVATE_DOMAINS` defaults to `false`, so `search_tools` is a pure read: it returns candidate tools and their definitions without changing `tools/list`. With `auto_activate: true` it warms (or, when `MCP_TOOL_LIST_MUTATION_POLICY` allows, registers) the top `SEARCH_WARM_MAX_TOOLS_PER_QUERY` hits scoring at least `SEARCH_WARM_SCORE_RATIO × top-1` — **never whole domains**. Domain expansion spent the activation budget in catalog order and then evicted the hit that triggered the search (measured: top-1 survived 17% of queries, expectation coverage 0.20; rank-thresholded warming reaches 0.86 with roughly 1/9 the tool count). The warm set is bounded by `SEARCH_WARM_SET_CAPACITY` and evicted LRU-by-use, dropping the router handler.
+
+Search is lexical-only: the `SEARCH_VECTOR_*` and `JSHOOK_EMBEDDING_*` variables were removed with the dense path.
+
+`route_tool`'s `context.autoActivate` reuses the same warming mechanism but applies **no score floor** to its recommendations: the router has already curated and capped that list (`maxRecommendations`, default 5), and warming is per tool up to `SEARCH_WARM_MAX_TOOLS_PER_QUERY`. Measured over 766 tasks: the old domain cascade spent 38.7 tools / 6,720 tokens / 18.7 evictions per task, kept its top-1 recommendation only 63.8% of the time, and dropped at least one of its own recommendations on 53% of tasks; per-tool warming spends ~5 tools / 978 tokens and reaches 0.55 expectation coverage (domain cascade: 0.45).
+
+#### Tool-surface changes and the prompt cache
+
+The host's prompt cache is prefixed in `tools → system → messages` order: any change to a tool definition (add, remove, rename, parameter change, reorder) invalidates the **entire prefix** (writes bill at 1.25x, reads at 0.1x). Activation therefore follows `MCP_TOOL_LIST_MUTATION_POLICY`: `never` only warms the dispatch path, `idle-only` registers only inside a cold-cache window, and only `always` keeps the old behaviour. Unregistered tools remain callable through `call_tool({ name, args })`; `search_tools` / `activate_domain` responses report `registered` / `warmed` / `mutatedToolList` / `cacheCold` so the cache cost of a change is visible.
+
+Hosts supporting the Anthropic `inline-tools-2026-09-15` beta can set `MCP_TOOL_INLINE_ADDITIONS=1`: `search_tools` then returns an `inlineToolDefinition` that the host appends as a `tool_addition` block in a mid-conversation system message, leaving the `tools` array as first sent so only the appended message counts as new input. MCP has no message-level write capability — the server supplies the payload, the host performs the injection.
 
 ### 4. Transport, HTTP, and security
 
@@ -111,6 +129,8 @@ Search is lexical-only (ADR-0005): the `SEARCH_VECTOR_*` and `JSHOOK_EMBEDDING_*
 | `MCP_HOST`                        | HTTP bind host.                                         | `127.0.0.1`             |
 | `MCP_PORT`                        | HTTP bind port.                                         | `3000`                  |
 | `MCP_AUTH_TOKEN`                  | Enables Bearer token auth.                              | no default              |
+| `MCP_PROJECT_ROOT`                | Project root: the base for relative output paths (screenshots, debugger sessions, artifacts) and the output allowlist. A wrong value sends outputs elsewhere or gets them rejected by the `isInside` check. | package root; process cwd under npx |
+| `MCP_REQUEST_STATE_SECRET`        | Key material for requestState tokens (at least 16 chars, SHA-256–derived AES-256-GCM key; shorter values are treated as unset). Set the same value when several instances must share tokens or tokens must survive a restart. | no default (per-process random key) |
 | `MCP_ALLOW_INSECURE`              | Allows insecure HTTP binding behavior on non-localhost. | disabled by default     |
 | `MCP_MAX_BODY_BYTES`              | Maximum HTTP JSON request body size.                    | `10 * 1024 * 1024`      |
 | `MCP_RATE_LIMIT_WINDOW_MS`        | HTTP rate limit window size.                            | `60000`                 |
@@ -183,6 +203,8 @@ single-worker mode needs no additional setup.
 | ----------------------- | --------------------------------------------------------------------- | ------------------------------------------ |
 | `BURP_MCP_SSE_URL`      | Burp official MCP SSE bridge URL.                                     | `http://127.0.0.1:9876/sse` |
 | `GHIDRA_BRIDGE_URL`     | Ghidra REST bridge endpoint.                                          | `http://127.0.0.1:18080`   |
+| `GHIDRA_BRIDGE_TCP_PORT` | Port used to connect to the Ghidra TCP bridge (the listener from the pip ghidra_bridge package); loopback only. Change it when the bridge listens elsewhere. | `4768` |
+| `GHIDRA_BRIDGE_TCP_TIMEOUT_MS` | Timeout for a single Ghidra bridge eval/exec request. Raise it for slow operations such as decompilation, which otherwise time out before finishing. | `120000` |
 | `IDA_BRIDGE_URL`        | IDA Pro bridge endpoint.                                              | `http://127.0.0.1:18081`   |
 | `DEFAULT_DEBUG_PORT`    | Default debug port used for remote-debugging launches.                | `9222`                     |
 

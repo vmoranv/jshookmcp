@@ -75,6 +75,10 @@ const NON_TOOL_TOKENS: ReadonlyMap<string, string> = new Map<string, string>([
   ['step_1', 'macro step id in the custom-macros example, not a tool'],
   ['jshook_plugin_template', 'GitHub repository name, not a tool'],
   ['node_modules', 'directory name, not a tool'],
+  ['tool_addition', 'host-side beta capability (inline-tools-2026-09-15), not a tool we register'],
+  ['tool_list_mutations_total', 'metric name (tools/list rewrites per batch), not a tool'],
+  ['auto_activate', 'search_tools argument (rank-thresholded warming switch), not a tool'],
+  ['cache_cold', 'metric label key on the mutation counter, not a tool'],
   ['npm_config_omit', 'npm environment variable, not a tool'],
   [
     'search_feedback_used',
@@ -94,6 +98,13 @@ const NON_TOOL_TOKENS: ReadonlyMap<string, string> = new Map<string, string>([
     'descoped future capability (docs/operations/descope-spike-findings.md), not a registered tool',
   ],
   // Synthetic trace fixtures (docs/operations/trace-capture-and-calibration.md).
+  // Parameter VALUES named in the workflow guides (docs/en/guide/{hook-to-replay,evidence-chain}.md):
+  // documenting a literal enum value is not claiming it is a tool.
+  ['network_url', 'cross_domain_evidence_query queryType value, not a tool'],
+  ['heap_address', 'cross_domain_evidence_query queryType value, not a tool'],
+  ['script_id', 'cross_domain_evidence_query queryType value, not a tool'],
+  ['node_id', 'cross_domain_evidence_query queryType value, not a tool'],
+  ['node_type', 'cross_domain_evidence_query queryType value, not a tool'],
   ['tool_alpha', 'placeholder fixture tool id in trace-calibration docs, not a tool'],
   ['tool_beta', 'placeholder fixture tool id in trace-calibration docs, not a tool'],
 ]);

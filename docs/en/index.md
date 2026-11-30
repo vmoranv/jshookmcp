@@ -126,6 +126,11 @@ Read the full tool parameters in the [36 Domains Reference](/en/reference/).
 - [Getting Started](/en/guide/getting-started) — Installation, startup, and first capture
 - [Tool Selection Guide](/en/guide/tool-selection) — Navigate 735 tools by task
 - [Best Practices](/en/guide/best-practices) — Search-first patterns and token economy
+- [Capture, Then Sign](/en/guide/capture-then-sign) — Rebuild a request signature and prove it against the server
+- [Hook to Replay](/en/guide/hook-to-replay) — Change one value with a hook, then replay to verify
+- [Deobfuscation Pipeline](/en/guide/deobfuscate-pipeline) — Beautify, recover structure, verify semantics per stage
+- [Binary to JS](/en/guide/binary-to-js) — From APK or native library to the JavaScript entry
+- [Evidence Chain](/en/guide/evidence-chain) — Link findings into a graph and export a reproducible report
 - [Configuration](/en/guide/configuration) — `.env` variables and profile options
 - [Operations & Diagnostics](/en/operations/doctor-and-artifacts) — Health checks and artifacts
 - [Contributing](/en/contributing) — Development, testing, and PR guidelines

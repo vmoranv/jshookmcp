@@ -23,6 +23,7 @@ JSHOOK_OBSERVABILITY_EXPORTER=none
 | `tool.execute` span | 工具名、所属域、耗时、成功/失败 | **工具参数、响应内容一律不采集** |
 | `search.query` span | 查询文本（见下方策略）、top-K、结果数、延迟、BM25 置信分、关联 id search.id | 检索结果内容 |
 | `search_feedback_used` 指标 | 被调用工具的排名档位（top1/3/5/10）+ 工具名 + search_id（与 search.query 精确关联） | — |
+| `tool_list_mutations_total` 指标 | `tools/list` 真实重写次数（按批次，一次批量激活计 1）+ `reason` + `cache_cold`；每次重写都会使宿主 prompt cache 的整条前缀失效 | — |
 | `tool.execute` span 的参数 | **默认仅参数键名**（`shape`——键名本就公开于工具 schema，值永不采集）；显式设 `JSHOOK_OTLP_TOOL_ARGS=truncated/full` 才采集值，且凭证类键（authorization/cookie/token/secret 等）一律脱敏为 `***` 并有总量上限 | 完整参数值默认不采集 |
 | 资源标识 | `service.name=jshookmcp`、每次进程的 `service.instance.id`、匿名随机安装 UUID `install.id` | **无主机名、无用户名、无 IP、无机器指纹**——install.id 是首次运行时本地生成的随机 UUID |
 
@@ -45,3 +46,47 @@ JSHOOK_OTLP_QUERY_TEXT=full        # 完整文本（仅在私有端点下使用�
 ## 其他后端
 
 `JSHOOK_OBSERVABILITY_EXPORTER=memory` 将 span/指标保存在进程内存中（诊断用）；`none` 完全关闭导出；`otlp`（出厂默认）把信号流式发送到配置的 OTLP 端点。
+
+## 本机看 trace（生产不需要）
+
+生产只有一条路，且不需要任何本地进程：
+
+```text
+jshookmcp ──OTLP/HTTP JSON──► CF Worker ──► D1 ──► pnpm search:tune:etl
+```
+
+开发机想在本机看 trace，客户端按信号拆端点即可，零额外进程：
+
+```bash
+# 本机 Phoenix（protobuf）＋ 云端指标（JSON）
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:6006/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://<worker>/v1/metrics
+OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer <public-token>"
+```
+
+Phoenix 用 `pip install arize-phoenix && phoenix serve` 起在 `127.0.0.1:6006`（数据在 `~/.phoenix`），不需要 Docker。
+
+- 云端收到的是**指标**（指标本身不含查询文本）；本机 trace 保持原样（`JSHOOK_OTLP_QUERY_TEXT=full` 只影响本机）。
+- **编码要匹配后端**：Phoenix 的 `/v1/traces` 只接受 `application/x-protobuf`（其它类型 415），所以必须加 `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`；Jaeger 的 4318 两种编码都收，不设也能用；`grpc` 不在本导出器支持的传输里，会被忽略并保持 JSON。
+- `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` 优先于通用的 `OTEL_EXPORTER_OTLP_PROTOCOL`。
+- **云端拿不到这台机器的 span**：一条 trace 流只有一个去向，所以 `pnpm search:tune:etl` 的输入里没有它的查询。
+
+## 需要云端也保留这台机器的 span？
+
+自己起一个 [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/)，两条 trace pipeline：一条到本机 Phoenix，一条到 Worker。仓库不再提供这份配置——它是运维件而非产品面，且必须与客户端现有的脱敏口径（`JSHOOK_OTLP_QUERY_TEXT`、`JSHOOK_OTLP_TOOL_ARGS`）保持同步，漏一项就是静默泄漏。两个必须知道的事实：
+
+- Phoenix 不收 OTLP metrics（上游 issue #7212 closed as not planned），metrics 只能进 Worker。
+- 到 Phoenix 那一路用 collector 的默认 protobuf 编码即可；客户端发的 JSON 由 collector 转码。
+
+## 为什么 Phoenix 不进生产
+
+- **它不收 OTLP metrics**。三条 `search.*` 指标进来就是黑洞。
+- **单机 SQLite**。放到服务器上要自带 PostgreSQL 与鉴权（`PHOENIX_HOST` 非 loopback 时才自动开 auth），是另一套运维面。
+- **生产已有采集端**：CF Worker + D1 + `pnpm search:tune:etl`。Phoenix 是读侧工具，不参与采集，也不替代 D1。
+- **多一跳就多一个故障点**：给每个用户安装再加 collector，既无收益也无法保证可用性。
+
+## 约束
+
+- **Phoenix 默认无限保留**（`PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=0`），按需自己设；数据在 `~/.phoenix` 或 `PHOENIX_WORKING_DIR`。
+- **`pnpm search:tune:etl` 只读云端 D1**，不与 Phoenix 打通；本机 trace 用于交互排查与单机实验。

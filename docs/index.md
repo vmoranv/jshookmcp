@@ -125,6 +125,11 @@ JSHookMCP 为 AI Agent 提供了**端到端闭环的跨域因果证据图谱**�
 
 - [快速开始](/guide/getting-started) — 从安装、启动到抓取首批交互
 - [工具选择策略](/guide/tool-selection) — 按逆向任务从 735 个工具中快速定域
+- [抓包到签名](/guide/capture-then-sign) — 重建请求签名并用服务端验证
+- [Hook 到重放](/guide/hook-to-replay) — 用钩子改一处，再重放确认
+- [反混淆流水线](/guide/deobfuscate-pipeline) — 逐级转换并验证语义
+- [从二进制到 JS](/guide/binary-to-js) — 从 APK 或原生库走到 JavaScript 入口
+- [证据链](/guide/evidence-chain) — 把发现连成图并导出可复现报告
 - [最佳实践](/guide/best-practices) — 检索优先模式与 Agent 调用规范
 - [配置说明](/guide/configuration) — `.env` 变量与 Profile 梯队设置
 - [运维与诊断](/operations/doctor-and-artifacts) — 系统健康检查与产物持久化

@@ -85,17 +85,35 @@ Clone 仓库后，在项目根目录创建 `.env` 文件（参考 `.env.example`
 
 | 变量                                      | 作用                                                  | 默认值 / 典型值           |
 | ----------------------------------------- | ----------------------------------------------------- | ------------------------- |
-| `MCP_TOOL_PROFILE`                        | 选择工具档位：`search` / `workflow` / `full`。`search` 启动时只注册 8 个元工具，其余域通过 `activate_domain` / `call_tool` 按需启用。 | 默认：`search`            |
+| `MCP_TOOL_PROFILE`                        | 选择工具档位：`search` / `workflow` / `full`。`search` 启动时只注册 11 个元工具，其余域通过 `activate_domain` / `call_tool` 按需启用。 | 默认：`search`            |
+| `MCP_TOOL_ACTIVATION_BUDGET_TOKENS`       | `search` 档位下动态激活工具（`activate_domain` / `activate_tools`）的工具定义 token 总预算；超出后剩余工具被跳过并返回 partial activation 提示。基础档位自带的工具不计入。调大后一次调用可以激活更大的域，调小则更早出现跳过。 | `30000`                   |
+| `MCP_TOOL_MAX_ACTIVE_TOOLS`               | `search` 档位下动态激活工具的数量上限。与 token 预算共同决定单次 `activate_domain` 能激活多少工具；先触顶的一项会截断其余工具。 | `50`                      |
 | `MCP_TOOL_DOMAINS`                        | 手动指定启用域；设置后优先级高于 `MCP_TOOL_PROFILE`。 | 无默认值                  |
 | `SEARCH_INTENT_TOOL_BOOST_RULES_JSON`     | 用 JSON 自定义”意图 -> 工具”加权规则。                | 无默认值                  |
 | `MCP_DEFAULT_PLUGIN_BOOST_TIER`           | plugin 在 boost 时自动注册的默认档位。                | `full`                    |
 | `MCP_SKILLS_DIR`                          | Skills 扩展（SEP-2640）目录：空 = 内置 `<projectRoot>/skills` 指南 + 各插件 root 下 `skills/` 目录聚合（同名技能首定义胜出）；`off` = 禁用扩展；其他路径 = 仅服务该自定义目录（每个子目录需含带 name/description frontmatter 的 SKILL.md）。 | 默认：空（内置 + 插件聚合） |
-| `SEARCH_AUTO_ACTIVATE_DOMAINS`            | 搜索到某域的工具时自动激活该域。                      | `true`                    |
+| `SEARCH_AUTO_ACTIVATE_DOMAINS`            | 搜索后按排名预热命中：只取分数 ≥ `SEARCH_WARM_SCORE_RATIO × top-1` 的前 N 个工具，不再整域激活。默认关闭：搜索是读操作；单次请求传 `auto_activate: true` 可覆盖。仍受 `MCP_TOOL_LIST_MUTATION_POLICY` 约束。 | `false`                   |
+| `SEARCH_WARM_SCORE_RATIO`                 | 预热分数门槛，相对本次检索 top-1 的分数。0.35 在 766 条标注 query 上覆盖 86% 的期望工具，工具面仅为 top-10 的 5.3 个。 | `0.35`                    |
+| `SEARCH_WARM_MAX_TOOLS_PER_QUERY`         | 单次 `auto_activate` 最多预热的工具数（按排名取前 N）。 | `12`                      |
+| `SEARCH_WARM_SET_CAPACITY`                | 进程内 warm 集合上限，按最近使用 LRU 淘汰；被淘汰的 warm 工具卸载路由 handler。 | `128`                     |
+| `MCP_TOOL_LIST_MUTATION_POLICY`           | 运行期是否把工具注册进 `tools/list`：`never` / `idle-only` / `always`。注册会改变工具定义，使宿主 prompt cache 整条前缀失效。 | `idle-only` |
+| `TOOL_LIST_IDLE_WINDOW_MS`                | `idle-only` 的冷窗口阈值：距上次工具调用超过该毫秒数才认为缓存已冷、允许注册。 | `300000`（5 分钟） |
+| `MCP_TOOL_INLINE_ADDITIONS`               | 在 `search_tools` 响应中返回完整 `inlineToolDefinition`，供支持 Anthropic `inline-tools-2026-09-15` beta 的宿主以 `tool_addition` 追加。服务器自身无法发送消息。 | `false` |
 | `JSHOOK_OBSERVABILITY_EXPORTER`          | 遥测后端：`none`（零开销 no-op）/ `memory`（进程内缓冲）/ `otlp`（标准 OTLP/HTTP 导出，任意 collector 式端点可接）。 | `none` |
 | `JSHOOK_OBSERVABILITY_MAX_SPANS`         | `memory` 后端的 span 窗口上限。                          | `500`                   |
 | `JSHOOK_OTLP_QUERY_TEXT`                 | `search.query` span 的查询文本采集策略：`off` / `truncated`（前 64 字符+溢出标记）/ `full`（逆向查询可能内嵌敏感信息，慎用 full）。 | `truncated` |
 
-搜索为纯词法实现（ADR-0005）：`SEARCH_VECTOR_*` 与 `JSHOOK_EMBEDDING_*` 变量已随 dense 路径移除。
+`SEARCH_AUTO_ACTIVATE_DOMAINS` 默认为 `false`，因此 `search_tools` 是纯读操作：只返回候选工具与定义，不改变 `tools/list`。显式传 `auto_activate: true` 时，按排名预热（或按 `MCP_TOOL_LIST_MUTATION_POLICY` 注册）分数达到 `SEARCH_WARM_SCORE_RATIO × top-1` 的前 `SEARCH_WARM_MAX_TOOLS_PER_QUERY` 个命中，**不做域级展开**：整域激活会按目录顺序吃光预算，并驱逐触发这次检索的那条命中（实测 top-1 存活率 17%，期望覆盖率 0.20；按排名预热以约 1/9 的工具量达到 0.86）。预热集合受 `SEARCH_WARM_SET_CAPACITY` 约束，按使用情况 LRU 淘汰并卸载路由 handler。
+
+搜索为纯词法实现：`SEARCH_VECTOR_*` 与 `JSHOOK_EMBEDDING_*` 变量已随 dense 路径移除。
+
+`route_tool` 的 `context.autoActivate` 复用同一预热机制，但**不对推荐结果施加分数门槛**：推荐列表本已由 router 策展并按 `maxRecommendations` 截断（默认 5），逐工具预热最多 `SEARCH_WARM_MAX_TOOLS_PER_QUERY` 个。766 条任务实测：原域级激活每任务 38.7 个工具 / 6,720 token / 18.7 次驱逐，top-1 推荐仅存活 63.8%，53% 的任务丢掉了自己的推荐；逐工具预热为约 5 个推荐 / 978 token，期望覆盖率 0.55（域级 0.45）。
+
+#### 工具面变更与 prompt cache
+
+宿主 prompt cache 的前缀顺序是 `tools → system → messages`：任何工具定义改动（增删、改名、参数变更、重排）都会使**整条前缀**失效（写入按 1.25× 计费，读取按 0.1×）。因此激活遵循 `MCP_TOOL_LIST_MUTATION_POLICY`：`never` 只预热 dispatch 路径，`idle-only` 只在缓存冷窗口内注册，只有 `always` 维持旧行为。未注册的工具仍可经 `call_tool({ name, args })` 调用；`search_tools` / `activate_domain` 的响应回传 `registered` / `warmed` / `mutatedToolList` / `cacheCold`，便于判断这次变更是否付出了缓存代价。
+
+支持 Anthropic `inline-tools-2026-09-15` beta 的宿主可置 `MCP_TOOL_INLINE_ADDITIONS=1`：`search_tools` 会返回 `inlineToolDefinition`，由宿主以 mid-conversation system message 的 `tool_addition` 追加，`tools` 数组保持首轮原样，只有新增消息计入新输入。MCP 协议没有消息级写入能力，服务器只能提供定义载荷，注入由宿主完成。
 
 ### 4. 传输、HTTP 与安全
 
@@ -105,6 +123,8 @@ Clone 仓库后，在项目根目录创建 `.env` 文件（参考 `.env.example`
 | `MCP_HOST`                        | HTTP 模式监听地址。                                    | `127.0.0.1`        |
 | `MCP_PORT`                        | HTTP 模式监听端口。                                    | `3000`             |
 | `MCP_AUTH_TOKEN`                  | 开启 Bearer Token 认证。                               | 无默认值           |
+| `MCP_PROJECT_ROOT`                | 项目根路径：相对输出路径（截图、debugger session、artifact）与输出白名单都以它为基准。设置错误会让输出落到别处，或被 `isInside` 校验拒绝。 | 包根目录；npx 调用时为进程 cwd |
+| `MCP_REQUEST_STATE_SECRET`        | requestState token 的密钥材料（≥16 字符，经 SHA-256 派生 AES-256-GCM 密钥；更短的值按未设置处理）。多实例共享 token 或要求重启后仍有效时必须设置同一值。 | 无默认值（每进程随机密钥） |
 | `MCP_ALLOW_INSECURE`              | 当绑定非 localhost 时，是否允许无 token 的不安全模式。 | 默认关闭           |
 | `MCP_MAX_BODY_BYTES`              | HTTP JSON 请求体大小上限。                             | `10 * 1024 * 1024` |
 | `MCP_RATE_LIMIT_WINDOW_MS`        | HTTP 限流窗口时长。                                    | `60000`            |
@@ -175,6 +195,8 @@ MCP_BROWSER_FLEET_WORKERS_JSON=[{"id":"worker-a","endpoint":"http://10.0.0.11:30
 | ----------------------- | -------------------------------------- | ----------------------------------- |
 | `BURP_MCP_SSE_URL`      | Burp 官方 MCP SSE bridge 地址。        | `http://127.0.0.1:9876/sse`         |
 | `GHIDRA_BRIDGE_URL`     | Ghidra REST bridge 端点。              | `http://127.0.0.1:18080`            |
+| `GHIDRA_BRIDGE_TCP_PORT` | Ghidra TCP bridge（pip 安装的 ghidra_bridge 监听端口）连接端口，仅连回环地址。bridge 不在默认端口监听时修改。 | `4768` |
+| `GHIDRA_BRIDGE_TCP_TIMEOUT_MS` | 单条 Ghidra bridge eval/exec 请求的超时。反编译等慢操作需要调大，否则先于 Ghidra 侧完成而超时。 | `120000` |
 | `IDA_BRIDGE_URL`        | IDA Pro bridge 端点。                  | `http://127.0.0.1:18081`            |
 | `DEFAULT_DEBUG_PORT`    | 默认调试端口。                         | `9222`                              |
 

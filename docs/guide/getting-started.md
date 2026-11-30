@@ -43,6 +43,13 @@ Windows 上的进程探测和调试启动会隐藏额外的控制台窗口；图
 
 > "请使用 jshook 的 `page_navigate` 访问 `https://example.com`，告诉我网页标题"
 
+::: tip `search` 档位与工具发现
+`MCP_TOOL_PROFILE=search` 只加载元工具（`search_tools` / `plan` / `call_tool` 等），业务工具不在 `tools/list` 里。
+模型需要先用一句话描述任务（`search_tools` 或 `plan`），再用 `call_tool` 执行——`call_tool` 不需要提前激活任何东西。
+搜索本身是只读的：它不会顺手改写工具列表，因为宿主端的 prompt cache 以 `tools/list` 为前缀，改一次就整段失效。
+希望工具一开始就可见，把 `MCP_TOOL_PROFILE` 换成 `workflow`（17 个常用域）或 `full`（全部 36 个域）。
+:::
+
 恭喜！配置完成。
 
 ---
