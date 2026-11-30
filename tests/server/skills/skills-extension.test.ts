@@ -49,14 +49,19 @@ describe('loadJshookSkills', () => {
   });
 
   describe('bundled catalog', () => {
-    it('loads all six bundled guides from the repo skills/ directory', async () => {
+    it('loads every bundled guide from the repo skills/ directory', async () => {
       const catalog = await loadJshookSkills();
       expect(catalog).not.toBeNull();
       const names = catalog!.entries.map((entry) => entry.frontmatter.name).toSorted();
       expect(names).toEqual([
         'best-practices',
+        'binary-to-js',
+        'capture-then-sign',
         'configuration',
+        'deobfuscate-pipeline',
+        'evidence-chain',
         'getting-started',
+        'hook-to-replay',
         'telemetry',
         'tool-selection',
         'troubleshooting',

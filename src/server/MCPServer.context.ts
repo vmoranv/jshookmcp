@@ -38,6 +38,15 @@ import type {
 
 /** Core server infrastructure: MCP SDK instance, config, global managers. */
 export interface ServerCore {
+  /**
+   * The skills catalog and the adapter it reads through, kicked off in the
+   * constructor. `list_skills` / `get_skill` read this SAME source, so the
+   * tools and the `skill://` resources cannot disagree about what a skill
+   * contains. `undefined` only in partial test contexts.
+   */
+  skillsSourcePromise?: Promise<
+    import('@server/skills/skills-extension').LoadedJshookSkills | null
+  >;
   config: Config;
   server: McpServer;
   tokenBudget: TokenBudgetManager;

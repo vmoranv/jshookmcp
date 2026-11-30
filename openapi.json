@@ -10641,6 +10641,83 @@
         },
         "type": "object"
       },
+      "meta_get_skill": {
+        "name": {
+          "def": {
+            "type": "string"
+          },
+          "type": "string"
+        },
+        "path": {
+          "def": {
+            "innerType": {
+              "def": {
+                "type": "string"
+              },
+              "type": "string"
+            },
+            "type": "optional"
+          },
+          "type": "optional"
+        },
+        "type": "object"
+      },
+      "meta_list_skills": {
+        "filter": {
+          "def": {
+            "innerType": {
+              "def": {
+                "type": "string"
+              },
+              "type": "string"
+            },
+            "type": "optional"
+          },
+          "type": "optional"
+        },
+        "type": "object"
+      },
+      "meta_plan": {
+        "failure": {
+          "def": {
+            "innerType": {
+              "def": {
+                "shape": {
+                  "error": {
+                    "def": {
+                      "innerType": {
+                        "def": {
+                          "type": "string"
+                        },
+                        "type": "string"
+                      },
+                      "type": "optional"
+                    },
+                    "type": "optional"
+                  },
+                  "tool": {
+                    "def": {
+                      "type": "string"
+                    },
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "type": "optional"
+          },
+          "type": "optional"
+        },
+        "task": {
+          "def": {
+            "type": "string"
+          },
+          "type": "string"
+        },
+        "type": "object"
+      },
       "meta_route_tool": {
         "context": {
           "def": {
@@ -31989,7 +32066,7 @@
     },
     "/meta/activate_domain": {
       "post": {
-        "description": "Register every tool in a single domain at once. Use this when a task needs a whole capability area; prefer search_tools or activate_tools for a few tools, because activating a domain costs far more context. Domains: adb-bridge, core, binary-instrument, browser, canvas, coordination, cross-domain, dart-inspector, debugger, encoding, exploit-dev, extension-registry, graphql, instrumentation, maintenance, memory, mojo-ipc, native-bridge, native-emulator, network, platform, process, protocol-analysis, proxy, session, sourcemap, streaming, syscall-hook, tasks, tls-inspector, trace, transform, v8-inspector, wasm, webgpu, workflow. Activation draws on the session context budget: when full, least-recently-used tools are evicted and the response reports what was activated and evicted. Pass precheck: true to preview wouldActivate / wouldEvict without changing anything. Activated tools auto-deactivate after ttlMinutes (default 30; pass 0 for no expiry).",
+        "description": "Register every tool in a single domain at once. Use this when a task needs a whole capability area; prefer search_tools or activate_tools for a few tools, because activating a domain costs far more context. Domains: adb-bridge, core, binary-instrument, browser, canvas, coordination, cross-domain, dart-inspector, debugger, encoding, exploit-dev, extension-registry, graphql, instrumentation, maintenance, memory, mojo-ipc, native-bridge, native-emulator, network, platform, process, protocol-analysis, proxy, session, sourcemap, streaming, syscall-hook, tasks, tls-inspector, trace, transform, v8-inspector, wasm, webgpu, workflow. Activation draws on the session context budget: when full, least-recently-used tools are evicted. A domain larger than the budget returns status \"partial\" with skipped[] and a recommendedSubset — never a bare success. Use call_tool for the skipped tools; it does not need activation. Pass precheck: true to preview wouldActivate / wouldEvict without changing anything. Activated tools auto-deactivate after ttlMinutes (default 30; pass 0 for no expiry).",
         "operationId": "activate_domain",
         "requestBody": {
           "content": {
@@ -32167,9 +32244,99 @@
         "tags": ["meta"]
       }
     },
+    "/meta/get_skill": {
+      "post": {
+        "description": "Read one skill (operational guide) in full by name, as listed by list_skills. Use it when the task matches a guide — tool selection, configuration, telemetry, troubleshooting — instead of re-deriving the procedure from tool descriptions.",
+        "operationId": "get_skill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/meta_get_skill"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read one skill (operational guide) in full by name, as listed by list_skills.",
+        "tags": ["meta"]
+      }
+    },
+    "/meta/list_skills": {
+      "post": {
+        "description": "List the operational guides (\"skills\") this server ships: which workflow to follow, how to configure it, what to do when a tool fails. Returns names, descriptions and URIs only — call get_skill to read one. Prefer this over guessing when a client cannot read MCP resources (skill://jshook/...).",
+        "operationId": "list_skills",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/meta_list_skills"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "List the operational guides (\"skills\") this server ships: which workflow to follow, how to configure it, what to do w...",
+        "tags": ["meta"]
+      }
+    },
+    "/meta/plan": {
+      "post": {
+        "description": "Turn a task description into the first three concrete steps, each with the exact call_tool invocation. Use it instead of chaining search_tools → describe_tool → activate_tools: one call returns the ordered steps, the full candidate set it chose from, and the token budget it respected. Nothing is activated. Then run step 1; if it fails, call plan again with failure: { tool, error } to get a replanned set (the failed tool is dropped, its alternatives and predecessors are priced in).",
+        "operationId": "plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/meta_plan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Turn a task description into the first three concrete steps, each with the exact call_tool invocation.",
+        "tags": ["meta"]
+      }
+    },
     "/meta/route_tool": {
       "post": {
-        "description": "One-stop tool router: accepts a natural language task description, returns recommended tools and next actions. Automatically detects workflow patterns, recommends activation order, and provides example arguments. Use this instead of search_tools when you want guided tool discovery with actionable next steps.",
+        "description": "One-stop tool router: accepts a natural language task description, returns recommended tools and next actions. Automatically detects workflow patterns, recommends activation order, and provides example arguments. Use this instead of search_tools when you want guided tool discovery with actionable next steps. When you need the first steps as ready-to-run calls rather than guidance, use plan instead.",
         "operationId": "route_tool",
         "requestBody": {
           "content": {

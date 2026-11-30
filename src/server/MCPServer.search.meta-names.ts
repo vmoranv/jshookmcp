@@ -19,4 +19,7 @@ export const META_TOOL_NAMES: ReadonlySet<string> = new Set([
   'activate_domain',
   'call_tool',
   'coverage_report',
+  'list_skills',
+  'get_skill',
+  'plan',
 ]);

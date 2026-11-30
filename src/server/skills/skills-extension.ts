@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
-import type { SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
+import type { SkillCatalog, SkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import { runtimeProjectRoot } from '@src/config/env-bootstrap';
 import { MCP_SKILLS_DIR } from '@src/constants/server';
@@ -44,9 +44,23 @@ export function resolveSkillsDirs(configured: string = MCP_SKILLS_DIR): string[]
  * no source directory exists — skills are an optional enhancement and must
  * never block server startup.
  */
-export async function loadJshookSkills(
+/**
+ * A loaded catalog together with the adapter it reads through.
+ *
+ * The adapter is not an implementation detail here: `SkillCatalog` exposes
+ * metadata only (`entries`), so anything that needs a skill's TEXT — the
+ * `get_skill` tool — must read through the same adapter, with the same
+ * path resolution and the same multi-root ownership rules. Rebuilding a
+ * second reader over the same directories is how the two surfaces drift.
+ */
+export interface LoadedJshookSkills {
+  readonly catalog: SkillCatalog;
+  readonly files: SkillFiles;
+}
+
+export async function loadJshookSkillsWithSource(
   skillsDirs: string[] | null = resolveSkillsDirs(),
-): Promise<SkillCatalog | null> {
+): Promise<LoadedJshookSkills | null> {
   if (skillsDirs === null) {
     logger.info('[skills] extension disabled via MCP_SKILLS_DIR=off');
     return null;
@@ -66,8 +80,9 @@ export async function loadJshookSkills(
   // validation, IO errors) must not reject: the promise flows into
   // MCPServer.start(), where a rejection would abort startup entirely.
   let catalog: SkillCatalog;
+  const files = multiRootSkillFiles(existing);
   try {
-    catalog = await SkillsExtension.load(multiRootSkillFiles(existing), {
+    catalog = await SkillsExtension.load(files, {
       prefix: SKILL_URI_PREFIX,
     });
   } catch (err) {
@@ -79,7 +94,14 @@ export async function loadJshookSkills(
   logger.info(
     `[skills] loaded ${catalog.entries.length} skills from ${skillsDirs.length} source(s)`,
   );
-  return catalog;
+  return { catalog, files };
+}
+
+/** Catalog only — the shape every caller that does not serve content needs. */
+export async function loadJshookSkills(
+  skillsDirs: string[] | null = resolveSkillsDirs(),
+): Promise<SkillCatalog | null> {
+  return (await loadJshookSkillsWithSource(skillsDirs))?.catalog ?? null;
 }
 
 /**

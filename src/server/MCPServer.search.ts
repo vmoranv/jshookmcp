@@ -48,6 +48,8 @@ import {
 import { handleActivateDomain } from '@server/MCPServer.search.handlers.domain';
 import { handleRouteTool, handleDescribeTool } from '@server/MCPServer.search.handlers.route';
 import { handleCallTool } from '@server/MCPServer.search.handlers.call';
+import { handleGetSkill, handleListSkills } from '@server/MCPServer.search.handlers.skills';
+import { handlePlan } from '@server/MCPServer.search.handlers.plan';
 import { getRuntimeState } from '@server/runtime/ServerRuntimeState';
 import { runToolExecutionGate } from '@server/ToolCallContextGuard';
 import { ensureAllDomainsLoaded } from '@server/registry/index';
@@ -155,7 +157,8 @@ const META_TOOL_DEFINITIONS: MetaToolDef[] = [
       'One-stop tool router: accepts a natural language task description, returns recommended tools and next ' +
       'actions. ' +
       'Automatically detects workflow patterns, recommends activation order, and provides example arguments. ' +
-      'Use this instead of search_tools when you want guided tool discovery with actionable next steps.',
+      'Use this instead of search_tools when you want guided tool discovery with actionable next steps. ' +
+      'When you need the first steps as ready-to-run calls rather than guidance, use plan instead.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -346,6 +349,79 @@ const META_TOOL_DEFINITIONS: MetaToolDef[] = [
       properties: {},
     },
     handler: handleCoverageReport,
+  },
+  {
+    name: 'list_skills',
+    description:
+      'List the operational guides ("skills") this server ships: which workflow to follow, how to configure it, ' +
+      'what to do when a tool fails. Returns names, descriptions and URIs only — call get_skill to read one. ' +
+      'Prefer this over guessing when a client cannot read MCP resources (skill://jshook/...).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filter: {
+          type: 'string',
+          description: 'Case-insensitive substring match on a skill name or description',
+        },
+      },
+    },
+    handler: handleListSkills,
+  },
+  {
+    name: 'get_skill',
+    description:
+      'Read one skill (operational guide) in full by name, as listed by list_skills. ' +
+      'Use it when the task matches a guide — tool selection, configuration, telemetry, troubleshooting — ' +
+      'instead of re-deriving the procedure from tool descriptions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Skill name from list_skills (its frontmatter name, e.g. "tool-selection")',
+        },
+        path: {
+          type: 'string',
+          description:
+            'Optional secondary file inside the skill when it publishes more than SKILL.md ' +
+            '(e.g. "references/api.md"); omit to read SKILL.md',
+        },
+      },
+      required: ['name'],
+    },
+    handler: handleGetSkill,
+  },
+  {
+    name: 'plan',
+    description:
+      'Turn a task description into the first three concrete steps, each with the exact call_tool invocation. ' +
+      'Use it instead of chaining search_tools → describe_tool → activate_tools: one call returns the ordered ' +
+      'steps, the full candidate set it chose from, and the token budget it respected. Nothing is activated. ' +
+      'Then run step 1; if it fails, call plan again with failure: { tool, error } to get a replanned set ' +
+      '(the failed tool is dropped, its alternatives and predecessors are priced in).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: {
+          type: 'string',
+          description:
+            'What you are trying to do, in the words of the problem (2-3 sentences beat keywords here)',
+        },
+        failure: {
+          type: 'object',
+          description:
+            'Set this to replan after a step failed. The tool is excluded and its declared alternatives ' +
+            'and predecessors enter the candidate pool.',
+          properties: {
+            tool: { type: 'string', description: 'Tool whose step failed' },
+            error: { type: 'string', description: 'The error text, echoed into the replan record' },
+          },
+          required: ['tool'],
+        },
+      },
+      required: ['task'],
+    },
+    handler: handlePlan,
   },
 ];
 
