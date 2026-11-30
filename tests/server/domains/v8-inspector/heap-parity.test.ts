@@ -1,0 +1,348 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { V8InspectorHandlers } from '@server/domains/v8-inspector/index';
+import {
+  clearSnapshotCache,
+  storeSnapshot,
+} from '@server/domains/v8-inspector/handlers/heap-snapshot';
+import { parseByteSizeRange, sizeInRange } from '@server/domains/v8-inspector/handlers/heap-args';
+import { V8InspectorClient } from '@modules/v8-inspector/V8InspectorClient';
+import type { MCPServerContext } from '@server/MCPServer.context';
+import type { ToolResponse } from '@server/types';
+import { getResponseText, parseJson } from '@tests/test-utils';
+
+const SNAPSHOT_ID = 'snap-heap-parity';
+const LONG_NAME = 'A'.repeat(150);
+
+const NODE_TYPES = [
+  'hidden',
+  'array',
+  'string',
+  'object',
+  'code',
+  'closure',
+  'number',
+  'native',
+  'synthetic',
+  'concatenated string',
+  'sliced string',
+  'symbol',
+  'bigint',
+  'internal',
+];
+
+const EDGE_TYPES = ['context', 'element', 'property', 'internal', 'hidden', 'shortcut', 'weak'];
+
+interface FixtureNode {
+  id: number;
+  name: string;
+  typeIdx: number;
+  selfSize: number;
+}
+
+interface FixtureEdge {
+  from: number;
+  to: number;
+  label: string;
+}
+
+const NODES: FixtureNode[] = [
+  { id: 1, name: '(GC roots)', typeIdx: 8, selfSize: 0 },
+  { id: 2, name: 'system / Context', typeIdx: 0, selfSize: 16 },
+  { id: 3, name: 'Detached HTMLDivElement', typeIdx: 3, selfSize: 24 },
+  { id: 4, name: 'Widget', typeIdx: 3, selfSize: 40 },
+  { id: 5, name: LONG_NAME, typeIdx: 3, selfSize: 10 },
+];
+
+const EDGES: FixtureEdge[] = [
+  { from: 1, to: 2, label: 'context' },
+  { from: 1, to: 3, label: 'detached' },
+  { from: 1, to: 4, label: 'widget' },
+  { from: 3, to: 5, label: 'payload' },
+];
+
+/** Build a minimal standard-format V8 snapshot from the fixture arrays. */
+function buildSnapshot(nodes: FixtureNode[], edges: FixtureEdge[]): string {
+  const strings: string[] = [];
+  const stringIndex = (value: string): number => {
+    const existing = strings.indexOf(value);
+    if (existing >= 0) return existing;
+    strings.push(value);
+    return strings.length - 1;
+  };
+
+  const edgeCounts = new Map<number, number>();
+  for (const edge of edges) {
+    edgeCounts.set(edge.from, (edgeCounts.get(edge.from) ?? 0) + 1);
+  }
+
+  const offsetById = new Map<number, number>();
+  const flatNodes: number[] = [];
+  nodes.forEach((node, index) => {
+    offsetById.set(node.id, index * 6);
+    flatNodes.push(
+      node.typeIdx,
+      stringIndex(node.name),
+      node.id,
+      node.selfSize,
+      edgeCounts.get(node.id) ?? 0,
+      0,
+    );
+  });
+
+  const flatEdges: number[] = [];
+  for (const edge of edges) {
+    flatEdges.push(2, stringIndex(edge.label), offsetById.get(edge.to) ?? 0);
+  }
+
+  return JSON.stringify({
+    snapshot: {
+      meta: {
+        node_fields: ['type', 'name', 'id', 'self_size', 'edge_count', 'trace_node_id'],
+        node_types: [NODE_TYPES, 'hidden'],
+        edge_fields: ['type', 'name_or_index', 'to_node'],
+        edge_types: [EDGE_TYPES, 'context'],
+      },
+      node_count: nodes.length,
+      edge_count: edges.length,
+    },
+    nodes: flatNodes,
+    edges: flatEdges,
+    strings,
+  });
+}
+
+describe('heap tool argument parity', () => {
+  let handlers: V8InspectorHandlers;
+  let tempDir: string;
+
+  async function call(toolName: string, args: Record<string, unknown>) {
+    const response = (await handlers.handle(toolName, args)) as ToolResponse;
+    return parseJson<Record<string, unknown>>(getResponseText(response));
+  }
+
+  beforeEach(async () => {
+    clearSnapshotCache();
+    const mockCtx = {
+      eventBus: { emit: vi.fn() },
+    } as unknown as MCPServerContext;
+    handlers = new V8InspectorHandlers({
+      ctx: mockCtx,
+      client: new V8InspectorClient(undefined),
+    });
+    const chunk = buildSnapshot(NODES, EDGES);
+    storeSnapshot({
+      id: SNAPSHOT_ID,
+      chunks: [chunk],
+      capturedAt: new Date(1_700_000_000_000).toISOString(),
+      sizeBytes: chunk.length,
+    });
+    tempDir = await mkdtemp(join(tmpdir(), 'v8-heap-parity-'));
+  });
+
+  afterEach(async () => {
+    clearSnapshotCache();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  describe('byte-size ranges', () => {
+    it('parses minimum, inclusive, open-lower, and open-upper forms', () => {
+      expect(parseByteSizeRange('10KB')).toEqual({ min: 10 * 1024 });
+      expect(parseByteSizeRange('1MB-2MB')).toEqual({ min: 1024 * 1024, max: 2 * 1024 * 1024 });
+      expect(parseByteSizeRange('-1MB')).toEqual({ min: 0, max: 1024 * 1024 });
+      expect(parseByteSizeRange('1MB-')).toEqual({ min: 1024 * 1024 });
+      expect(parseByteSizeRange('512')).toEqual({ min: 512 });
+    });
+
+    it('rejects malformed and inverted ranges', () => {
+      expect(() => parseByteSizeRange('10XB')).toThrow();
+      expect(() => parseByteSizeRange('1-2-3')).toThrow();
+      expect(() => parseByteSizeRange('2MB-1MB')).toThrow();
+      expect(() => parseByteSizeRange('')).toThrow();
+    });
+
+    it('tests inclusivity of both bounds', () => {
+      const range = parseByteSizeRange('1KB-2KB');
+      expect(sizeInRange(1024, range)).toBe(true);
+      expect(sizeInRange(2048, range)).toBe(true);
+      expect(sizeInRange(1023, range)).toBe(false);
+      expect(sizeInRange(2049, range)).toBe(false);
+    });
+
+    it('filters query results by retainedSize and selfSize ranges', async () => {
+      const retained = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        className: '^(Widget|Detached HTMLDivElement)$',
+        retainedSize: '30-50',
+      });
+      expect((retained['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([4, 3]);
+
+      const self = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        className: '^A+$',
+        selfSize: '-20',
+      });
+      expect((self['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([5]);
+    });
+  });
+
+  describe('maxNameLength', () => {
+    it('truncates names in class and query responses', async () => {
+      const query = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        className: '^A+$',
+        maxNameLength: 10,
+      });
+      expect((query['nodes'] as Array<{ name: string }>)[0]?.name).toBe(`${'A'.repeat(10)}…`);
+
+      const classes = await call('v8_heap_class_nodes', {
+        snapshotId: SNAPSHOT_ID,
+        className: LONG_NAME,
+        maxNameLength: 5,
+      });
+      expect((classes['nodes'] as Array<{ name: string }>)[0]?.name).toBe('AAAAA…');
+    });
+
+    it('rejects a non-positive maxNameLength', async () => {
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        maxNameLength: 0,
+      });
+      expect(body['success']).toBe(false);
+      expect(body['code']).toBe('VALIDATION');
+    });
+  });
+
+  describe('filterName', () => {
+    it('keeps objects retained behind detached DOM nodes', async () => {
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        filterName: 'objectsRetainedByDetachedDomNodes',
+      });
+      expect(body['filterName']).toBe('objectsRetainedByDetachedDomNodes');
+      expect((body['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([3, 5]);
+      expect(body['limitations']).toBeInstanceOf(Array);
+    });
+
+    it('applies filterName together with the class selector', async () => {
+      const body = await call('v8_heap_class_nodes', {
+        snapshotId: SNAPSHOT_ID,
+        className: 'Detached HTMLDivElement',
+        filterName: 'objectsRetainedByDetachedDomNodes',
+      });
+      expect(body['total']).toBe(1);
+      expect((body['nodes'] as Array<{ id: number }>)[0]?.id).toBe(3);
+    });
+
+    it('keeps context-retained objects for the contexts filter', async () => {
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        filterName: 'objectsRetainedByContexts',
+      });
+      expect((body['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([2]);
+      expect(body).not.toHaveProperty('limitations');
+    });
+
+    it('reports native-context filters as unsupported without fabricating matches', async () => {
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        filterName: 'sharedNativeContext',
+      });
+      expect(body['success']).toBe(true);
+      expect(body['total']).toBe(0);
+      expect(body['nodes']).toEqual([]);
+      expect((body['limitations'] as string[])[0]).toMatch(/Native-context attribution/);
+
+      const attributed = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        filterName: 'attributedToSpecificNativeContext',
+        objectId: 4,
+      });
+      expect(attributed['total']).toBe(0);
+      expect(attributed['limitations']).toBeInstanceOf(Array);
+
+      const missingObjectId = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        filterName: 'attributedToSpecificNativeContext',
+      });
+      expect(missingObjectId['success']).toBe(false);
+      expect(missingObjectId['code']).toBe('VALIDATION');
+    });
+  });
+
+  describe('filePath snapshot source', () => {
+    it('loads and caches a .heapsnapshot file and returns its generated id', async () => {
+      const filePath = join(tempDir, 'parity.heapsnapshot');
+      await writeFile(filePath, buildSnapshot(NODES, EDGES), 'utf8');
+
+      const first = await call('v8_heap_query_objects', {
+        filePath,
+        className: '^Widget$',
+      });
+      expect(first['success']).toBe(true);
+      expect(first['snapshotId']).toMatch(/^heap-file-\d+$/);
+      expect((first['nodes'] as Array<{ id: number }>)[0]?.id).toBe(4);
+
+      const second = await call('v8_heap_query_objects', { filePath, className: '^Widget$' });
+      expect(second['snapshotId']).toBe(first['snapshotId']);
+    });
+
+    it('prefers snapshotId when both snapshotId and filePath are supplied', async () => {
+      const otherPath = join(tempDir, 'other.heapsnapshot');
+      await writeFile(
+        otherPath,
+        buildSnapshot([{ id: 1, name: '(GC roots)', typeIdx: 8, selfSize: 0 }], []),
+        'utf8',
+      );
+
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        filePath: otherPath,
+        className: '^Widget$',
+      });
+      expect(body['snapshotId']).toBe(SNAPSHOT_ID);
+      expect(body['total']).toBe(1);
+    });
+
+    it('fails with NOT_FOUND for a missing file', async () => {
+      const body = await call('v8_heap_query_objects', {
+        filePath: join(tempDir, 'missing.heapsnapshot'),
+      });
+      expect(body['success']).toBe(false);
+      expect(body['code']).toBe('NOT_FOUND');
+    });
+
+    it('requires one of snapshotId or filePath', async () => {
+      const body = await call('v8_heap_query_objects', {});
+      expect(body['success']).toBe(false);
+      expect(body['code']).toBe('VALIDATION');
+    });
+  });
+
+  describe('pagination aliases and sortBy id', () => {
+    it('pages with pageIdx/pageSize and sorts by id', async () => {
+      const page = await call('v8_heap_query_objects', {
+        snapshotId: SNAPSHOT_ID,
+        sortBy: 'id',
+        pageIdx: 1,
+        pageSize: 2,
+      });
+      expect(page['sortBy']).toBe('id');
+      expect(page['pageIdx']).toBe(1);
+      expect(page['pageSize']).toBe(2);
+      expect((page['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([3, 4]);
+    });
+
+    it('accepts sortBy id on class nodes', async () => {
+      const body = await call('v8_heap_class_nodes', {
+        snapshotId: SNAPSHOT_ID,
+        className: 'Widget',
+        sortBy: 'id',
+      });
+      expect(body['sortBy']).toBe('id');
+      expect((body['nodes'] as Array<{ id: number }>)[0]?.id).toBe(4);
+    });
+  });
+});

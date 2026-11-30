@@ -3989,9 +3989,17 @@
             "type": "number"
           },
           "isolatedContext": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "minLength": 1,
+                "type": "string"
+              }
+            ],
             "default": false,
-            "description": "Open the tab in a separate browser context (action=open)",
-            "type": "boolean"
+            "description": "Open the tab in a separate browser context (action=open). true creates a fresh anonymous context, a non-empty string names a context that is shared by every tab opened with the same name (cookies/storage shared), false uses the default context. Named contexts require the Chrome driver."
           },
           "key": {
             "description": "Context key",
@@ -6652,6 +6660,237 @@
         "required": ["action"],
         "type": "object"
       },
+      "devtools_devtools_animation": {
+        "properties": {
+          "action": {
+            "description": "Animation operation to perform",
+            "enum": ["seek", "pause", "play", "replay", "set_playback_rate", "release", "list"],
+            "type": "string"
+          },
+          "animationIds": {
+            "description": "Animation ids to operate on",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "currentTime": {
+            "description": "Seek target in seconds",
+            "minimum": 0,
+            "type": "number"
+          },
+          "durationMs": {
+            "default": 100,
+            "description": "Observation window in milliseconds when collecting animations",
+            "maximum": 200,
+            "minimum": 50,
+            "type": "number"
+          },
+          "playbackRate": {
+            "description": "Playback rate multiplier (0 pauses playback)",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
+      "devtools_devtools_bluetooth": {
+        "properties": {
+          "action": {
+            "description": "Bluetooth emulation operation",
+            "enum": [
+              "enable",
+              "disable",
+              "simulate_central",
+              "simulate_peripheral",
+              "advertisement",
+              "gatt_service",
+              "gatt_characteristic",
+              "gatt_operation"
+            ],
+            "type": "string"
+          },
+          "address": {
+            "description": "Peripheral device address, e.g. \"09:09:09:09:09:09\".",
+            "type": "string"
+          },
+          "characteristicId": {
+            "description": "Characteristic id for remove, descriptor add, or characteristic operation.",
+            "type": "string"
+          },
+          "characteristicUuid": {
+            "description": "Characteristic UUID to add (gatt_characteristic).",
+            "type": "string"
+          },
+          "code": {
+            "description": "HCI or GATT error code, 0 for success (gatt_operation, default 0).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "data": {
+            "description": "Operation payload, base64-encoded (gatt_operation read/write).",
+            "type": "string"
+          },
+          "descriptorId": {
+            "description": "Descriptor id for remove or descriptor operation.",
+            "type": "string"
+          },
+          "descriptorUuid": {
+            "description": "Descriptor UUID to add (gatt_characteristic).",
+            "type": "string"
+          },
+          "entry": {
+            "description": "Scan entry reported by advertisement.",
+            "properties": {
+              "deviceAddress": {
+                "description": "Address of the advertising device.",
+                "type": "string"
+              },
+              "rssi": {
+                "description": "Received signal strength in dBm.",
+                "type": "integer"
+              },
+              "scanRecord": {
+                "description": "Scan record: optional name, uuids, appearance, txPower and manufacturerData.",
+                "properties": {
+                  "appearance": {
+                    "description": "Device appearance code.",
+                    "type": "integer"
+                  },
+                  "manufacturerData": {
+                    "description": "Manufacturer data entries.",
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "description": "Advertised device name.",
+                    "type": "string"
+                  },
+                  "txPower": {
+                    "description": "Transmission power.",
+                    "type": "integer"
+                  },
+                  "uuids": {
+                    "description": "Service UUIDs.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": ["deviceAddress", "rssi"],
+            "type": "object"
+          },
+          "knownServiceUuids": {
+            "description": "Service UUIDs the preconnected peripheral exposes (simulate_peripheral).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "leSupported": {
+            "description": "Simulated central supports low-energy (enable, default true).",
+            "type": "boolean"
+          },
+          "manufacturerData": {
+            "description": "Manufacturer data entries (simulate_peripheral).",
+            "items": {
+              "properties": {
+                "data": {
+                  "description": "Manufacturer-specific bytes, base64-encoded.",
+                  "type": "string"
+                },
+                "key": {
+                  "description": "Bluetooth company identifier.",
+                  "type": "integer"
+                }
+              },
+              "required": ["key", "data"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Peripheral display name (simulate_peripheral).",
+            "type": "string"
+          },
+          "properties": {
+            "description": "Characteristic properties (gatt_characteristic add).",
+            "properties": {
+              "authenticatedSignedWrites": {
+                "description": "Supports signed writes.",
+                "type": "boolean"
+              },
+              "broadcast": {
+                "description": "Supports broadcast.",
+                "type": "boolean"
+              },
+              "extendedProperties": {
+                "description": "Supports extended properties.",
+                "type": "boolean"
+              },
+              "indicate": {
+                "description": "Supports indications.",
+                "type": "boolean"
+              },
+              "notify": {
+                "description": "Supports notifications.",
+                "type": "boolean"
+              },
+              "read": {
+                "description": "Supports reads.",
+                "type": "boolean"
+              },
+              "write": {
+                "description": "Supports writes with response.",
+                "type": "boolean"
+              },
+              "writeWithoutResponse": {
+                "description": "Supports writes without response.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "remove": {
+            "description": "Remove instead of add (gatt_service, gatt_characteristic).",
+            "type": "boolean"
+          },
+          "serviceId": {
+            "description": "Service id returned by an earlier add (gatt_service remove).",
+            "type": "string"
+          },
+          "serviceUuid": {
+            "description": "Service UUID to add (gatt_service).",
+            "type": "string"
+          },
+          "state": {
+            "description": "Simulated central state.",
+            "enum": ["absent", "powered-off", "powered-on"],
+            "type": "string"
+          },
+          "type": {
+            "description": "GATT/characteristic/descriptor operation type (gatt_operation).",
+            "enum": [
+              "connection",
+              "discovery",
+              "read",
+              "write",
+              "subscribe-to-notifications",
+              "unsubscribe-from-notifications"
+            ],
+            "type": "string"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
       "devtools_devtools_cdp_send": {
         "properties": {
           "allowDestructive": {
@@ -6715,6 +6954,25 @@
             "type": "number"
           }
         },
+        "type": "object"
+      },
+      "devtools_devtools_device_access": {
+        "properties": {
+          "action": {
+            "description": "Device access operation",
+            "enum": ["enable", "disable", "select_prompt", "cancel_prompt", "set_preference"],
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "Device id chosen from the prompted device list (select_prompt).",
+            "type": "string"
+          },
+          "id": {
+            "description": "Prompt request id from DeviceAccess.deviceRequestPrompted.",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
         "type": "object"
       },
       "devtools_devtools_drag": {
@@ -6853,6 +7111,58 @@
         },
         "type": "object"
       },
+      "devtools_devtools_emulation_sensors": {
+        "properties": {
+          "action": {
+            "description": "Sensor operation to perform",
+            "enum": ["orientation", "clear_orientation", "sensor", "clear_sensor"],
+            "type": "string"
+          },
+          "alpha": {
+            "description": "Orientation alpha in degrees (0-360)",
+            "type": "number"
+          },
+          "beta": {
+            "description": "Orientation beta in degrees (-180..180)",
+            "type": "number"
+          },
+          "gamma": {
+            "description": "Orientation gamma in degrees (-90..90)",
+            "type": "number"
+          },
+          "type": {
+            "description": "Sensor type to enable or clear",
+            "enum": [
+              "absolute-orientation",
+              "accelerometer",
+              "linear-acceleration",
+              "gyroscope",
+              "magnetometer",
+              "ambient-light-sensor",
+              "proximity"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "description": "Single-value sensor reading (ambient light or proximity)",
+            "type": "number"
+          },
+          "x": {
+            "description": "Sensor reading on the x axis",
+            "type": "number"
+          },
+          "y": {
+            "description": "Sensor reading on the y axis",
+            "type": "number"
+          },
+          "z": {
+            "description": "Sensor reading on the z axis",
+            "type": "number"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
       "devtools_devtools_evaluate_script": {
         "properties": {
           "args": {
@@ -6881,6 +7191,10 @@
             "description": "Inline JavaScript source. Provide either this or sourcePath, but not both. The source is interpreted according to format, e.g. \"() => document.title\" or \"(el) => el.innerText\".",
             "type": "string"
           },
+          "serviceWorkerId": {
+            "description": "Stable service-worker id from devtools_service_workers action \"list\" (for example \"sw-1\"). When set, the source runs in that worker instead of the page; \"args\" is rejected and \"dialogAction\"/\"waitForStableDom\" are ignored.",
+            "type": "string"
+          },
           "sourcePath": {
             "description": "Absolute or relative path to a JavaScript file on the MCP server. Relative paths resolve from the current working directory. Provide either this or function, not both.",
             "type": "string"
@@ -6891,6 +7205,26 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "devtools_devtools_event_breakpoints": {
+        "properties": {
+          "action": {
+            "description": "Event-breakpoint operation to perform",
+            "enum": ["set", "remove", "list"],
+            "type": "string"
+          },
+          "breakpointId": {
+            "description": "Breakpoint id returned by a previous set call",
+            "type": "string"
+          },
+          "eventName": {
+            "description": "Instrumentation event to pause on",
+            "enum": ["beforeScriptExecution", "beforeScriptWithSourceMapExecution"],
+            "type": "string"
+          }
+        },
+        "required": ["action"],
         "type": "object"
       },
       "devtools_devtools_execute_3p_tool": {
@@ -6950,6 +7284,34 @@
           }
         },
         "required": ["id"],
+        "type": "object"
+      },
+      "devtools_devtools_fedcm": {
+        "properties": {
+          "action": {
+            "description": "FedCM operation",
+            "enum": ["enable", "disable", "dialog", "reset"],
+            "type": "string"
+          },
+          "button": {
+            "description": "Dialog button to activate: confirm/continue accept, cancel dismisses (dialog).",
+            "enum": ["confirm", "continue", "cancel"],
+            "type": "string"
+          },
+          "dialogId": {
+            "description": "Dialog id reported by FedCm.dialogShown (dialog).",
+            "type": "string"
+          },
+          "disableRejectionDelay": {
+            "description": "Resolve FedCM promise rejections immediately instead of after the browser delay (enable).",
+            "type": "boolean"
+          },
+          "triggerCooldown": {
+            "description": "Start the FedCM cooldown when dismissing (dialog, cancel).",
+            "type": "boolean"
+          }
+        },
+        "required": ["action"],
         "type": "object"
       },
       "devtools_devtools_fill": {
@@ -7108,6 +7470,98 @@
         "properties": {},
         "type": "object"
       },
+      "devtools_devtools_media_monitor": {
+        "properties": {
+          "durationMs": {
+            "default": 300,
+            "description": "Observation window in milliseconds",
+            "maximum": 3000,
+            "minimum": 50,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_overlay": {
+        "properties": {
+          "action": {
+            "description": "Overlay operation to perform",
+            "enum": [
+              "enable",
+              "disable",
+              "highlight",
+              "hide",
+              "inspect_mode",
+              "grid",
+              "flex",
+              "scroll_bottlenecks",
+              "source_order"
+            ],
+            "type": "string"
+          },
+          "backendNodeId": {
+            "description": "Backend node id of the node to highlight",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Enable (true) or disable (false) inspect mode / source-order highlighting",
+            "type": "boolean"
+          },
+          "mode": {
+            "description": "Inspect mode used when enabled is true",
+            "enum": ["searchForNode", "searchForUAShadowDOM", "none"],
+            "type": "string"
+          },
+          "nodeIds": {
+            "description": "DOM node ids for grid or flex overlays",
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "rects": {
+            "description": "Scroll-bottleneck rectangles; omit or pass an empty array to clear them",
+            "items": {
+              "properties": {
+                "height": {
+                  "description": "Rect height in CSS pixels",
+                  "type": "number"
+                },
+                "width": {
+                  "description": "Rect width in CSS pixels",
+                  "type": "number"
+                },
+                "x": {
+                  "description": "Left edge in CSS pixels",
+                  "type": "number"
+                },
+                "y": {
+                  "description": "Top edge in CSS pixels",
+                  "type": "number"
+                }
+              },
+              "required": ["x", "y", "width", "height"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "uid": {
+            "description": "Accessibility uid of the node to highlight",
+            "type": "string"
+          },
+          "uids": {
+            "description": "Accessibility uids for grid or flex overlays",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
       "devtools_devtools_performance_insight": {
         "properties": {
           "insights": {
@@ -7136,6 +7590,35 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "devtools_devtools_preload": {
+        "properties": {
+          "action": {
+            "description": "Preload operation",
+            "enum": ["set_rules", "clear", "enable", "disable"],
+            "type": "string"
+          },
+          "rules": {
+            "description": "Speculation rules installed by set_rules (at least one required).",
+            "items": {
+              "properties": {
+                "ruleType": {
+                  "description": "Optional rule type forwarded to the browser, e.g. prefetch or prerender.",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "Target URL of the speculation rule.",
+                  "type": "string"
+                }
+              },
+              "required": ["url"],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["action"],
         "type": "object"
       },
       "devtools_devtools_pwa_install": {
@@ -7189,6 +7672,30 @@
           }
         },
         "required": ["manifestId"],
+        "type": "object"
+      },
+      "devtools_devtools_resize_page": {
+        "properties": {
+          "height": {
+            "description": "Window height in pixels (1-10000).",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "width": {
+            "description": "Window width in pixels (1-10000).",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "windowState": {
+            "default": "normal",
+            "description": "Window state to apply along with the size.",
+            "enum": ["normal", "maximized", "fullscreen"],
+            "type": "string"
+          }
+        },
+        "required": ["width", "height"],
         "type": "object"
       },
       "devtools_devtools_screencast_start": {
@@ -7266,10 +7773,14 @@
       },
       "devtools_devtools_screenshot": {
         "properties": {
+          "filePath": {
+            "description": "Write the encoded image to this path instead of an artifact (project root or temp dir).",
+            "type": "string"
+          },
           "format": {
             "default": "png",
             "description": "Image format",
-            "enum": ["png", "jpeg"],
+            "enum": ["png", "jpeg", "webp"],
             "type": "string"
           },
           "fullPage": {
@@ -7277,8 +7788,13 @@
             "description": "Capture the full scrollable page instead of the viewport.",
             "type": "boolean"
           },
+          "omitBackground": {
+            "default": false,
+            "description": "Capture with a transparent background where supported. Ignored for JPEG.",
+            "type": "boolean"
+          },
           "quality": {
-            "description": "JPEG quality (0-100). Ignored for PNG.",
+            "description": "JPEG/WebP quality (0-100). Ignored for PNG.",
             "maximum": 100,
             "minimum": 0,
             "type": "number"
@@ -7288,6 +7804,132 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "devtools_devtools_security": {
+        "properties": {
+          "action": {
+            "description": "Security operation",
+            "enum": ["ignore_cert_errors", "override_cert_errors", "handle_cert_error"],
+            "type": "string"
+          },
+          "certificateAction": {
+            "description": "Action for the certificate error (handle_cert_error).",
+            "enum": ["continue", "cancel"],
+            "type": "string"
+          },
+          "eventId": {
+            "description": "Certificate error event id from a Security.certificateError event (handle_cert_error).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ignore": {
+            "description": "Ignore every certificate error (ignore_cert_errors).",
+            "type": "boolean"
+          },
+          "override": {
+            "description": "Override certificate errors so the client handles them (override).",
+            "type": "boolean"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
+      "devtools_devtools_service_worker_lifecycle": {
+        "properties": {
+          "action": {
+            "description": "Lifecycle operation",
+            "enum": ["start", "stop", "skip_waiting", "deliver_push", "dispatch_sync"],
+            "type": "string"
+          },
+          "data": {
+            "description": "Push message payload, base64-encoded (deliver_push).",
+            "type": "string"
+          },
+          "lastChance": {
+            "description": "Mark the sync event as the last chance (dispatch_sync, default false).",
+            "type": "boolean"
+          },
+          "origin": {
+            "description": "Registration origin (deliver_push, dispatch_sync); defaults to the page.",
+            "type": "string"
+          },
+          "registrationId": {
+            "description": "Service worker registration id (deliver_push, dispatch_sync).",
+            "type": "string"
+          },
+          "scopeURL": {
+            "description": "Service worker registration scope URL (start, skip_waiting).",
+            "type": "string"
+          },
+          "tag": {
+            "description": "Sync event tag (dispatch_sync).",
+            "type": "string"
+          },
+          "versionId": {
+            "description": "Service worker version id to stop (stop).",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
+      "devtools_devtools_service_workers": {
+        "properties": {
+          "action": {
+            "description": "Operation to perform. \"list\" needs no other arguments; all other actions require \"serviceWorkerId\".",
+            "enum": ["list", "console", "network", "evaluate", "attach", "detach"],
+            "type": "string"
+          },
+          "expression": {
+            "description": "Expression evaluated in the worker global scope. Provide exactly one of \"expression\", \"function\", or \"sourcePath\".",
+            "type": "string"
+          },
+          "filePath": {
+            "description": "Path to write the JSON evaluation result to. When omitted the result is returned inline. Used by action \"evaluate\".",
+            "type": "string"
+          },
+          "function": {
+            "description": "JavaScript function expression invoked with no arguments in the worker, e.g. \"() => self.location.href\". Provide exactly one of \"expression\", \"function\", or \"sourcePath\".",
+            "type": "string"
+          },
+          "includeWorkers": {
+            "default": false,
+            "description": "Also list dedicated workers, not only service workers. Only used by action \"list\".",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "Maximum number of buffered entries to return, newest last. Defaults to 100 and is capped at 500. Used by \"console\" and \"network\".",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "number"
+          },
+          "serviceWorkerId": {
+            "description": "Stable worker id from action \"list\", for example \"sw-1\". Required for every action except \"list\".",
+            "type": "string"
+          },
+          "sourcePath": {
+            "description": "Path to a JavaScript file on the MCP server holding a function expression invoked with no arguments in the worker (max 2 MiB). Relative paths resolve from the current working directory.",
+            "type": "string"
+          },
+          "timeoutMs": {
+            "description": "Maximum time to wait for the evaluated promise, in milliseconds. Only used by action \"evaluate\".",
+            "minimum": 1,
+            "type": "number"
+          },
+          "types": {
+            "description": "Only return console entries whose type is one of these values, e.g. \"log\", \"error\", \"exception\". Used by action \"console\".",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "Only return network entries whose URL contains this substring. Used by action \"network\".",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
         "type": "object"
       },
       "devtools_devtools_set_logpoints": {
@@ -7326,8 +7968,55 @@
         "required": ["logpoints"],
         "type": "object"
       },
+      "devtools_devtools_smart_card": {
+        "properties": {
+          "action": {
+            "description": "Smart card emulation operation",
+            "enum": [
+              "enable",
+              "disable",
+              "establish",
+              "connect",
+              "transmit",
+              "disconnect",
+              "cancel",
+              "release"
+            ],
+            "type": "string"
+          },
+          "activeProtocol": {
+            "description": "Active protocol (connect).",
+            "enum": ["t0", "t1", "raw"],
+            "type": "string"
+          },
+          "contextId": {
+            "description": "PC/SC context id returned by SCardEstablishContext (establish).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "data": {
+            "description": "APDU response bytes, base64-encoded (transmit).",
+            "type": "string"
+          },
+          "handle": {
+            "description": "Card handle returned by SCardConnect (connect).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requestId": {
+            "description": "Request id from a SmartCardEmulation event.",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
       "devtools_devtools_snapshot": {
         "properties": {
+          "filePath": {
+            "description": "Also write the snapshot as text to this path (project root or temp dir). The inline nodes are still returned; filePath and sizeBytes are added.",
+            "type": "string"
+          },
           "includeBox": {
             "default": false,
             "description": "Attach layout boxes from DOM.getBoxModel (one CDP call per node, capped at 100).",
@@ -7350,6 +8039,56 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "devtools_devtools_storage": {
+        "properties": {
+          "action": {
+            "description": "Storage operation",
+            "enum": [
+              "usage",
+              "clear",
+              "shared_list",
+              "shared_set",
+              "shared_clear",
+              "trust_tokens",
+              "clear_trust_tokens"
+            ],
+            "type": "string"
+          },
+          "ignoreIfPresent": {
+            "description": "Do not overwrite an existing Shared Storage entry (shared_set, default false).",
+            "type": "boolean"
+          },
+          "issuer": {
+            "description": "Trust Token issuer origin for clear_trust_tokens. Omit to clear every issuer that currently has tokens.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Shared Storage entry key (shared_set).",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Security origin (scheme://host[:port]) to operate on. Defaults to the active page origin. Ignored by trust_tokens and by shared_* when storageKey is set.",
+            "type": "string"
+          },
+          "storageKey": {
+            "description": "Shared Storage storage key for shared_* actions; when set it is forwarded instead of the owner origin.",
+            "type": "string"
+          },
+          "storageTypes": {
+            "description": "Storage types cleared by action=clear (default [\"all\"]). Valid: cookies, file_systems, indexeddb, local_storage, shader_cache, websql, service_workers, cache_storage, storage_buckets, all, other.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "value": {
+            "description": "Shared Storage entry value, possibly empty (shared_set).",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
         "type": "object"
       },
       "devtools_devtools_type_text": {
@@ -14327,7 +15066,7 @@
         "properties": {
           "bodyMaxSize": {
             "default": 100000,
-            "description": "Maximum response body size in bytes",
+            "description": "Maximum request/response body size in bytes",
             "maximum": 20000000,
             "minimum": 1,
             "type": "number"
@@ -14337,12 +15076,19 @@
             "description": "Include the response body (bounded by bodyMaxSize)",
             "type": "boolean"
           },
+          "requestFilePath": {
+            "description": "Write the captured request body (postData) to this file instead of returning it inline. Returns {filePath,sizeBytes}.",
+            "type": "string"
+          },
           "requestId": {
-            "description": "Request ID (from network_get_requests)",
+            "description": "Request ID (from network_get_requests). Omit to get the latest captured request.",
+            "type": "string"
+          },
+          "responseFilePath": {
+            "description": "Write the response body to this file. Returns {filePath,sizeBytes}. Binary (non-UTF-8) bodies are rejected.",
             "type": "string"
           }
         },
-        "required": ["requestId"],
         "type": "object"
       },
       "network_network_get_requests": {
@@ -14368,6 +15114,11 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "includePreservedRequests": {
+            "default": false,
+            "description": "Also return requests preserved from the last 3 main-frame navigations (oldest first, before live requests).",
+            "type": "boolean"
           },
           "includeStatic": {
             "default": true,
@@ -19334,6 +20085,16 @@
       },
       "v8_inspector_v8_function_retained": {
         "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "maxResults": {
             "default": 50,
             "description": "Maximum results to return (default: 50)",
@@ -19353,7 +20114,7 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId", "pattern"],
+        "required": ["pattern"],
         "type": "object"
       },
       "v8_inspector_v8_heap_analyze_contexts": {
@@ -19363,8 +20124,8 @@
             "type": "string"
           },
           "maxNameLength": {
-            "default": 50,
-            "description": "Truncate names longer than this (default: 50)",
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
             "minimum": 1,
             "type": "number"
           },
@@ -19390,7 +20151,7 @@
             "type": "number"
           },
           "snapshotId": {
-            "description": "Cached imported/captured snapshot ID (alternative to filePath; provide exactly one)",
+            "description": "Cached imported/captured snapshot ID (alternative to filePath; wins when both are supplied)",
             "type": "string"
           }
         },
@@ -19402,10 +20163,33 @@
             "description": "Exact class/constructor name, e.g. \"Array\" or \"Detached HTMLDivElement\"",
             "type": "string"
           },
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "filterName": {
+            "description": "DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.",
+            "enum": [
+              "objectsRetainedByDetachedDomNodes",
+              "objectsRetainedByConsole",
+              "objectsRetainedByEventHandlers",
+              "objectsRetainedByContexts",
+              "sharedNativeContext",
+              "noNativeContext",
+              "attributedToSpecificNativeContext"
+            ],
+            "type": "string"
+          },
           "limit": {
             "default": 100,
             "description": "Maximum nodes to return (default 100, max 1000)",
             "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
             "minimum": 1,
             "type": "number"
           },
@@ -19415,40 +20199,93 @@
             "minimum": 0,
             "type": "number"
           },
+          "objectId": {
+            "description": "Native-context node id; required when filterName is attributedToSpecificNativeContext",
+            "type": "number"
+          },
           "offset": {
             "default": 0,
             "description": "Number of matching nodes to skip (default: 0)",
             "minimum": 0,
             "type": "number"
           },
+          "pageIdx": {
+            "default": 0,
+            "description": "Zero-based page index, where a page holds `limit` rows (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "pageSize": {
+            "description": "Rows per page; alias of `limit` (default 100, max 1000)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "retainedSize": {
+            "description": "Inclusive retained-size range: \"10KB\" (minimum), \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
+            "type": "string"
+          },
+          "selfSize": {
+            "description": "Inclusive self-size range: \"10KB\", \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
+            "type": "string"
+          },
           "snapshotId": {
             "description": "Snapshot ID from v8_heap_snapshot_capture",
             "type": "string"
+          },
+          "sortBy": {
+            "default": "retainedSize",
+            "description": "Sort field (default: retainedSize descending)",
+            "enum": ["retainedSize", "selfSize", "name", "id"],
+            "type": "string"
           }
         },
-        "required": ["snapshotId", "className"],
+        "required": ["className"],
         "type": "object"
       },
       "v8_inspector_v8_heap_diff": {
         "properties": {
+          "afterFilePath": {
+            "description": "Updated .heapsnapshot path (alternative to afterSnapshotId)",
+            "type": "string"
+          },
           "afterSnapshotId": {
             "description": "Updated snapshot ID",
+            "type": "string"
+          },
+          "beforeFilePath": {
+            "description": "Baseline .heapsnapshot path (alternative to beforeSnapshotId)",
             "type": "string"
           },
           "beforeSnapshotId": {
             "description": "Baseline snapshot ID",
             "type": "string"
           },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "topN": {
             "description": "Number of top added/removed nodes to return (default: 50)",
             "type": "number"
           }
         },
-        "required": ["beforeSnapshotId", "afterSnapshotId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_dominators": {
         "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "nodeId": {
             "description": "Node ID to trace",
             "type": "number"
@@ -19458,15 +20295,25 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId", "nodeId"],
+        "required": ["nodeId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_duplicate_strings": {
         "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
           "limit": {
             "default": 50,
             "description": "Maximum groups to return (default 50, max 500)",
             "maximum": 500,
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
             "minimum": 1,
             "type": "number"
           },
@@ -19495,16 +20342,37 @@
             "minimum": 0,
             "type": "number"
           },
+          "pageIdx": {
+            "default": 0,
+            "description": "Zero-based page index, where a page holds `limit` groups (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "pageSize": {
+            "description": "Groups per page; alias of `limit` (default 50, max 500)",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "number"
+          },
           "snapshotId": {
             "description": "Snapshot ID from v8_heap_snapshot_capture",
             "type": "string"
           }
         },
-        "required": ["snapshotId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_find_leaks": {
         "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "maxResults": {
             "description": "Maximum number of leak candidates to return (default: 20)",
             "type": "number"
@@ -19513,18 +20381,38 @@
             "description": "Minimum retained size in bytes to consider (default: 1MB)",
             "type": "number"
           },
+          "retainedSize": {
+            "description": "Inclusive retained-size range: \"10KB\" (minimum), \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
+            "type": "string"
+          },
           "snapshotId": {
             "description": "Snapshot ID to analyze",
             "type": "string"
           }
         },
-        "required": ["snapshotId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_query_objects": {
         "properties": {
           "className": {
             "description": "Case-insensitive regex matched against the node class/name",
+            "type": "string"
+          },
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "filterName": {
+            "description": "DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.",
+            "enum": [
+              "objectsRetainedByDetachedDomNodes",
+              "objectsRetainedByConsole",
+              "objectsRetainedByEventHandlers",
+              "objectsRetainedByContexts",
+              "sharedNativeContext",
+              "noNativeContext",
+              "attributedToSpecificNativeContext"
+            ],
             "type": "string"
           },
           "isDetached": {
@@ -19538,6 +20426,12 @@
             "minimum": 1,
             "type": "number"
           },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "minRetainedSize": {
             "default": 0,
             "description": "Minimum retained size in bytes (default: 0)",
@@ -19548,14 +20442,38 @@
             "description": "Case-insensitive substring matched against the node name",
             "type": "string"
           },
+          "objectId": {
+            "description": "Native-context node id; required when filterName is attributedToSpecificNativeContext",
+            "type": "number"
+          },
           "offset": {
             "default": 0,
             "description": "Number of matching nodes to skip (default: 0)",
             "minimum": 0,
             "type": "number"
           },
+          "pageIdx": {
+            "default": 0,
+            "description": "Zero-based page index, where a page holds `limit` rows (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "pageSize": {
+            "description": "Rows per page; alias of `limit` (default 50, max 1000)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
           "propertyName": {
             "description": "Case-insensitive substring matched against outgoing edge labels (property names)",
+            "type": "string"
+          },
+          "retainedSize": {
+            "description": "Inclusive retained-size range: \"10KB\" (minimum), \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
+            "type": "string"
+          },
+          "selfSize": {
+            "description": "Inclusive self-size range: \"10KB\", \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
             "type": "string"
           },
           "snapshotId": {
@@ -19564,8 +20482,8 @@
           },
           "sortBy": {
             "default": "retainedSize",
-            "description": "Sort field: retainedSize or selfSize descending, name ascending (default: retainedSize)",
-            "enum": ["retainedSize", "selfSize", "name"],
+            "description": "Sort field: retainedSize or selfSize descending, name/id ascending (default: retainedSize)",
+            "enum": ["retainedSize", "selfSize", "name", "id"],
             "type": "string"
           },
           "type": {
@@ -19573,11 +20491,20 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_retainers": {
         "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "maxSteps": {
             "description": "Maximum steps per chain (default: 50)",
             "type": "number"
@@ -19594,14 +20521,24 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId", "nodeIds"],
+        "required": ["nodeIds"],
         "type": "object"
       },
       "v8_inspector_v8_heap_retaining_paths": {
         "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
           "maxDepth": {
             "default": 10,
             "description": "Maximum reference hops per path (default 10)",
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
             "minimum": 1,
             "type": "number"
           },
@@ -19620,7 +20557,7 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId", "nodeId"],
+        "required": ["nodeId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_sampling": {
@@ -19651,6 +20588,23 @@
             "description": "Dominator tree depth limit (default: 3)",
             "type": "number"
           },
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "filterName": {
+            "description": "DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.",
+            "enum": [
+              "objectsRetainedByDetachedDomNodes",
+              "objectsRetainedByConsole",
+              "objectsRetainedByEventHandlers",
+              "objectsRetainedByContexts",
+              "sharedNativeContext",
+              "noNativeContext",
+              "attributedToSpecificNativeContext"
+            ],
+            "type": "string"
+          },
           "includeDominatorTree": {
             "description": "Include dominator tree in analysis (default: false)",
             "type": "boolean"
@@ -19659,12 +20613,22 @@
             "description": "Include memory leak detection (default: false)",
             "type": "boolean"
           },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "minLeakSize": {
             "description": "Minimum leak size in bytes (default: 1MB)",
             "type": "number"
           },
+          "objectId": {
+            "description": "Native-context node id; required when filterName is attributedToSpecificNativeContext",
+            "type": "number"
+          },
           "snapshotId": {
-            "description": "Snapshot ID",
+            "description": "Snapshot ID from v8_heap_snapshot_capture, import, or filePath",
             "type": "string"
           },
           "topN": {
@@ -19672,7 +20636,6 @@
             "type": "number"
           }
         },
-        "required": ["snapshotId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_snapshot_capture": {
@@ -19710,10 +20673,20 @@
             "description": "Exclude edges whose neighbor is a primitive value node (string/number/bigint/…) (default: false)",
             "type": "boolean"
           },
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
           "limit": {
             "default": 100,
             "description": "Maximum edges to return (default 100, max 1000)",
             "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
             "minimum": 1,
             "type": "number"
           },
@@ -19732,6 +20705,20 @@
             "minimum": 0,
             "type": "number"
           },
+          "pageSize": {
+            "description": "Rows per page; alias of `limit` (default 100, max 1000)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "retainedSize": {
+            "description": "Inclusive neighbor retained-size range: \"10KB\", \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
+            "type": "string"
+          },
+          "selfSize": {
+            "description": "Inclusive neighbor self-size range: \"10KB\", \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
+            "type": "string"
+          },
           "snapshotId": {
             "description": "Snapshot ID from v8_heap_snapshot_capture",
             "type": "string"
@@ -19742,7 +20729,7 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId", "nodeId"],
+        "required": ["nodeId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_snapshot_export": {
@@ -19784,6 +20771,16 @@
       },
       "v8_inspector_v8_heap_snapshot_node": {
         "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
+          },
           "nodeId": {
             "description": "Node ID to inspect",
             "type": "number"
@@ -19793,7 +20790,7 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId", "nodeId"],
+        "required": ["nodeId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_snapshot_release": {
@@ -19812,6 +20809,10 @@
       },
       "v8_inspector_v8_object_compare": {
         "properties": {
+          "anotherFilePath": {
+            "description": "Optional: second .heapsnapshot path (alternative to anotherSnapshotId)",
+            "type": "string"
+          },
           "anotherObjectIds": {
             "description": "Optional: matching nodeIds from the second snapshot (must match objectIds length)",
             "items": {
@@ -19822,6 +20823,16 @@
           "anotherSnapshotId": {
             "description": "Optional: second snapshot ID for cross-snapshot comparison (requires anotherObjectIds)",
             "type": "string"
+          },
+          "filePath": {
+            "description": "Primary .heapsnapshot path (alternative to snapshotId)",
+            "type": "string"
+          },
+          "maxNameLength": {
+            "default": 100,
+            "description": "Truncate names longer than this (default: 100)",
+            "minimum": 1,
+            "type": "number"
           },
           "minDeltaBytes": {
             "default": 1024,
@@ -19840,7 +20851,7 @@
             "type": "string"
           }
         },
-        "required": ["snapshotId", "objectIds"],
+        "required": ["objectIds"],
         "type": "object"
       },
       "v8_inspector_v8_object_inspect": {
@@ -25868,7 +26879,7 @@
     },
     "/browser/tab_workflow": {
       "post": {
-        "description": "Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action=\"open\" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context).",
+        "description": "Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action=\"open\" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context; pass a name to share that context between tabs).",
         "operationId": "tab_workflow",
         "requestBody": {
           "content": {
@@ -28868,6 +29879,68 @@
         "x-domain": "debugger"
       }
     },
+    "/devtools/devtools_animation": {
+      "post": {
+        "description": "Inspect and control CSS/Web Animations on the active page. Target running animations explicitly with animationIds or omit them to observe animationStarted events for durationMs first. list observes for durationMs and reports each animation with its current time. Playback rate applies globally. The animation CDP session stays attached so playback state is not reverted between calls.",
+        "operationId": "devtools_animation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_animation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect and control CSS/Web Animations on the active page.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_bluetooth": {
+      "post": {
+        "description": "Emulate the Web Bluetooth environment through BluetoothEmulation. enable takes the simulated central state and LE support; simulate_central changes the central state; simulate_peripheral registers a preconnected peripheral; advertisement injects a scan entry; gatt_service adds/removes a service (remove=true selects removeService); gatt_characteristic adds/removes a characteristic or descriptor; gatt_operation simulates the response for a GATT, characteristic or descriptor operation. Every response names the CDP method used; unsupported builds fail with PREREQUISITE.",
+        "operationId": "devtools_bluetooth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_bluetooth"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Emulate the Web Bluetooth environment through BluetoothEmulation.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_cdp_send": {
       "post": {
         "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
@@ -28961,6 +30034,37 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_device_access": {
+      "post": {
+        "description": "Handle DeviceAccess permission prompts. enable/disable toggle the domain, select_prompt answers a DeviceAccess.deviceRequestPrompted event with a chosen device id, and cancel_prompt dismisses it. set_preference is rejected with PREREQUISITE because this protocol version exposes no preference setter.",
+        "operationId": "devtools_device_access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_device_access"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Handle DeviceAccess permission prompts.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_drag": {
       "post": {
         "description": "Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.",
@@ -29023,9 +30127,40 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_emulation_sensors": {
+      "post": {
+        "description": "Override device orientation and hardware sensors on the active page. Orientation needs alpha, beta and gamma in degrees; clear_orientation restores browser defaults. sensor enables a typed sensor reading with x/y/z axes or a single value (ambient light, proximity); clear_sensor disables that sensor type. Overrides live on the persistent emulation session so they survive later calls.",
+        "operationId": "devtools_emulation_sensors",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_emulation_sensors"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Override device orientation and hardware sensors on the active page.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_evaluate_script": {
       "post": {
-        "description": "Evaluate JavaScript in the active page. Provide exactly one source: the inline \"function\" body or \"sourcePath\" (a local file, max 2 MiB). With format \"function\" (default) the source is called as a function and \"args\" may pass accessible element uids as arguments; with format \"script\" the source is evaluated as a classic script and \"args\" is rejected. The returned value must be JSON-serializable; it is returned inline unless \"filePath\" is given, in which case the JSON result is written there. Dialogs opened by the page are handled according to \"dialogAction\" (\"accept\", \"dismiss\", or the text to type into window.prompt). After the action the tool waits for DOM mutations to settle when \"waitForStableDom\" is true.",
+        "description": "Evaluate JavaScript in the active page. Provide exactly one source: the inline \"function\" body or \"sourcePath\" (a local file, max 2 MiB). With format \"function\" (default) the source is called as a function and \"args\" may pass accessible element uids as arguments; with format \"script\" the source is evaluated as a classic script and \"args\" is rejected. The returned value must be JSON-serializable; it is returned inline unless \"filePath\" is given, in which case the JSON result is written there. Dialogs opened by the page are handled according to \"dialogAction\" (\"accept\", \"dismiss\", or the text to type into window.prompt). After the action the tool waits for DOM mutations to settle when \"waitForStableDom\" is true. Set \"serviceWorkerId\" to evaluate inside a service worker instead; \"args\" is then rejected and the page-only dialog and DOM options are ignored.",
         "operationId": "devtools_evaluate_script",
         "requestBody": {
           "content": {
@@ -29050,6 +30185,37 @@
           }
         },
         "summary": "Evaluate JavaScript in the active page.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_event_breakpoints": {
+      "post": {
+        "description": "Manage DevTools instrumentation breakpoints. set installs a breakpoint that pauses before script execution (or before scripts with source maps) and returns its breakpointId. remove accepts either that breakpointId or the eventName. list reports the breakpoints installed on the persistent event-breakpoint session.",
+        "operationId": "devtools_event_breakpoints",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_event_breakpoints"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Manage DevTools instrumentation breakpoints.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -29236,6 +30402,37 @@
           }
         },
         "summary": "Uninstall a loaded unpacked extension by id.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_fedcm": {
+      "post": {
+        "description": "Control the FedCM (Federated Credentials Management) browser UI. enable/disable keep the emulation state on a persistent session; dialog resolves a dialog raised by FedCm.dialogShown, where button=confirm or continue accepts the IDP login dialog and button=cancel dismisses it (optionally triggering the cooldown); reset clears any FedCM cooldown so the next sign-in attempt can prompt again.",
+        "operationId": "devtools_fedcm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_fedcm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Control the FedCM (Federated Credentials Management) browser UI.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -29457,6 +30654,68 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_media_monitor": {
+      "post": {
+        "description": "Observe HTML media player activity for durationMs (default 300). Enables the Media CDP domain, captures player property changes, events, messages, errors and new players, then disables the domain. Events are returned in arrival order.",
+        "operationId": "devtools_media_monitor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_media_monitor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Observe HTML media player activity for durationMs (default 300).",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_overlay": {
+      "post": {
+        "description": "Control the DevTools overlay on the active page. Address a node by accessibility uid (from devtools_snapshot) or numeric backendNodeId for highlight; grid and flex overlays accept uid and DOM node id arrays. Inspect mode arms the element picker or disables it. Source order and scroll-bottleneck rects toggle their respective visualizations. The underlying CDP session survives across calls so the overlay state stays applied.",
+        "operationId": "devtools_overlay",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_overlay"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Control the DevTools overlay on the active page.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_performance_insight": {
       "post": {
         "description": "Summarize a saved Chrome trace into deterministic insights: long tasks, layout shifts, render-blocking and third-party resources, cache hit ratio, LCP phases, and DOM size. Pass traceEvents inline, or tracePath for a JSON trace under the project root or system temp directory; tracePath takes precedence when both are present.",
@@ -29484,6 +30743,37 @@
           }
         },
         "summary": "Summarize a saved Chrome trace into deterministic insights: long tasks, layout shifts, render-blocking and third-part...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_preload": {
+      "post": {
+        "description": "Manage speculation rules and the Preload domain. set_rules installs a rule set built from url/ruleType entries, clear removes every installed rule, and enable/disable toggle Preload. Requires a browser build that exposes Preload.setRuleSet; otherwise the call fails with PREREQUISITE. State is kept on a persistent session.",
+        "operationId": "devtools_preload",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_preload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Manage speculation rules and the Preload domain.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -29612,6 +30902,37 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_resize_page": {
+      "post": {
+        "description": "Resize the real Chrome browser window via the browser target (Browser.setWindowBounds), then read back the window bounds and layout viewport. This is not viewport emulation: the OS window actually changes size. Width/height are ignored by Chrome when windowState is maximized or fullscreen.",
+        "operationId": "devtools_resize_page",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_resize_page"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Resize the real Chrome browser window via the browser target (Browser.setWindowBounds), then read back the window bou...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_screencast_start": {
       "post": {
         "description": "Start a screencast over a persistent CDP session. With captureFormat \"frames\" (default) page frames are buffered in memory and persisted as a JSON artifact by devtools_screencast_stop; frames mode stops automatically after maxFrames or durationMs. With captureFormat \"mp4\" Chrome records a video (Chrome 137+) and stop writes the MP4 to filePath, defaulting to artifacts/videos/screencast-<recordingId>.mp4. Requires an active page.",
@@ -29676,7 +30997,7 @@
     },
     "/devtools/devtools_screenshot": {
       "post": {
-        "description": "Capture the active page as a PNG or JPEG image artifact. Target an accessibility node by uid, the full scrollable page, or the current viewport (default). Returns the artifact path plus the captured pixel dimensions. Requires an active page.",
+        "description": "Capture the active page as a PNG, JPEG, or WebP image. Target an accessibility node by uid, the full scrollable page, or the current viewport (default). Without `filePath` the image is saved as an artifact and the artifact path is returned; with `filePath` the encoded image is written there (must be inside the project root or temp dir) and `filePath` plus `sizeBytes` are returned. Requires an active page.",
         "operationId": "devtools_screenshot",
         "requestBody": {
           "content": {
@@ -29700,7 +31021,100 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Capture the active page as a PNG or JPEG image artifact.",
+        "summary": "Capture the active page as a PNG, JPEG, or WebP image.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_security": {
+      "post": {
+        "description": "Adjust certificate error policy through the Security domain. ignore_cert_errors toggles Security.setIgnoreCertificateErrors; override_cert_errors toggles client-side handling of certificate error events; handle_cert_error answers one certificateError event with certificateAction=continue or cancel. State is kept on a persistent session.",
+        "operationId": "devtools_security",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_security"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Adjust certificate error policy through the Security domain.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_service_worker_lifecycle": {
+      "post": {
+        "description": "Drive ServiceWorker lifecycle events through the ServiceWorker domain. start/skip_waiting address a registration by scopeURL, stop addresses a running worker by versionId, and deliver_push/dispatch_sync inject a push message or sync event into a registration identified by origin and registrationId. Push data is base64-encoded.",
+        "operationId": "devtools_service_worker_lifecycle",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_service_worker_lifecycle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Drive ServiceWorker lifecycle events through the ServiceWorker domain.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_service_workers": {
+      "post": {
+        "description": "Inspect extension and page service workers (and, with \"includeWorkers\", dedicated workers) as independent CDP targets. Action \"list\" returns stable ids (\"sw-1\", \"sw-2\", …) with target id, type, url and title. \"attach\" opens the worker session and starts buffering console and network activity (up to 500 entries each); \"console\" and \"network\" read those buffers; \"evaluate\" runs an expression in the worker global scope; \"detach\" stops buffering while keeping the id and history. A worker id is required for every action except \"list\".",
+        "operationId": "devtools_service_workers",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_service_workers"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect extension and page service workers (and, with \"includeWorkers\", dedicated workers) as independent CDP targets.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -29736,6 +31150,37 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_smart_card": {
+      "post": {
+        "description": "Answer SmartCardEmulation requests from the browser. enable/disable toggle the domain; establish/connect/transmit/disconnect/cancel/release report the result of the matching PC/SC call (SCardEstablishContext, SCardConnect, SCardTransmit, SCardDisconnect, SCardCancel, SCardReleaseContext) for a requestId. Transmit data is base64-encoded. Requires a Chrome build with the experimental SmartCardEmulation domain.",
+        "operationId": "devtools_smart_card",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_smart_card"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Answer SmartCardEmulation requests from the browser.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_snapshot": {
       "post": {
         "description": "Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.",
@@ -29763,6 +31208,37 @@
           }
         },
         "summary": "Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_storage": {
+      "post": {
+        "description": "Inspect and mutate origin-scoped browser storage through the Storage domain. action=usage reports quota and the per-type breakdown; action=clear wipes the listed storageTypes for an origin; shared_list/shared_set/shared_clear operate on Shared Storage entries; trust_tokens lists stored Trust Tokens and clear_trust_tokens removes them for one issuer or for every issuer that currently has tokens. The origin defaults to the active page origin.",
+        "operationId": "devtools_storage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_storage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect and mutate origin-scoped browser storage through the Storage domain.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -34756,7 +36232,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 789 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 804 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -34780,7 +36256,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 789 tools across 37 capability domains.",
+        "summary": "Search 804 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -37669,7 +39145,7 @@
     },
     "/network/network_get_request": {
       "post": {
-        "description": "Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body.",
+        "description": "Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body. When requestId is omitted, returns the latest captured request (there is no DevTools panel-selection concept). Set requestFilePath/responseFilePath to write the request body and response body to files instead of returning the response body inline.",
         "operationId": "network_get_request",
         "requestBody": {
           "content": {
@@ -43590,7 +45066,7 @@
     },
     "/v8-inspector/v8_function_retained": {
       "post": {
-        "description": "Find all heap objects retained by functions matching a name pattern. Walks the dominator tree to find objects whose constructor/class name matches the given pattern, then returns each with its retainer chain. Useful for understanding which objects a specific function/class is holding alive.",
+        "description": "Find all heap objects retained by functions matching a name pattern. Walks the dominator tree to find objects whose constructor/class name matches the given pattern, then returns each with its retainer chain. Useful for understanding which objects a specific function/class is holding alive. Accepts a cached snapshotId or a .heapsnapshot filePath.",
         "operationId": "v8_function_retained",
         "requestBody": {
           "content": {
@@ -43621,7 +45097,7 @@
     },
     "/v8-inspector/v8_heap_analyze_contexts": {
       "post": {
-        "description": "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB) or a cached imported/captured snapshot. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
+        "description": "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB, loaded and cached on first use) or a cached imported/captured snapshot; snapshotId wins when both are supplied. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
         "operationId": "v8_heap_analyze_contexts",
         "requestBody": {
           "content": {
@@ -43652,7 +45128,7 @@
     },
     "/v8-inspector/v8_heap_class_nodes": {
       "post": {
-        "description": "List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size (descending). Each row carries id, name, type, shallow size, retained size, and outgoing edge count. Match is exact; use v8_heap_query_objects for pattern matching. Reads the in-memory snapshot cache only.",
+        "description": "List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size (descending). Each row carries id, name, type, shallow size, retained size, and outgoing edge count. Optional sortBy/retainedSize/selfSize/filterName refine the set and pageIdx/pageSize paginate it. Match is exact; use v8_heap_query_objects for pattern matching. Reads a cached snapshot or a .heapsnapshot filePath.",
         "operationId": "v8_heap_class_nodes",
         "requestBody": {
           "content": {
@@ -43683,7 +45159,7 @@
     },
     "/v8-inspector/v8_heap_diff": {
       "post": {
-        "description": "Compare two heap snapshots to find allocation changes.",
+        "description": "Compare two heap snapshots to find allocation changes. Each side accepts a cached snapshot id or a .heapsnapshot filePath (the id wins when both are supplied).",
         "operationId": "v8_heap_diff",
         "requestBody": {
           "content": {
@@ -43714,7 +45190,7 @@
     },
     "/v8-inspector/v8_heap_dominators": {
       "post": {
-        "description": "Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one below it, with shallow/retained size and chainDepth (0 for the queried node). The chain ends at the dominator-tree root and reveals which single owner retains the queried object. Reads the in-memory snapshot cache only.",
+        "description": "Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one below it, with shallow/retained size and chainDepth (0 for the queried node). The chain ends at the dominator-tree root and reveals which single owner retains the queried object. Reads a cached snapshot or a .heapsnapshot filePath.",
         "operationId": "v8_heap_dominators",
         "requestBody": {
           "content": {
@@ -43745,7 +45221,7 @@
     },
     "/v8-inspector/v8_heap_duplicate_strings": {
       "post": {
-        "description": "Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Set maxNodeIds>0 to include that many node ids per group; offset pages through the ranked groups. Reads the in-memory snapshot cache only.",
+        "description": "Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than maxNameLength are returned as a truncated prefix plus their real length. Set maxNodeIds>0 to include that many node ids per group; offset/pageIdx pages through the ranked groups. Reads a cached snapshot or a .heapsnapshot filePath.",
         "operationId": "v8_heap_duplicate_strings",
         "requestBody": {
           "content": {
@@ -43776,7 +45252,7 @@
     },
     "/v8-inspector/v8_heap_find_leaks": {
       "post": {
-        "description": "Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects.",
+        "description": "Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects. Accepts a cached snapshotId or a .heapsnapshot filePath; snapshotId wins when both are supplied.",
         "operationId": "v8_heap_find_leaks",
         "requestBody": {
           "content": {
@@ -43807,7 +45283,7 @@
     },
     "/v8-inspector/v8_heap_query_objects": {
       "post": {
-        "description": "Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (case-insensitive substring), type, minRetainedSize, propertyName (substring matched against outgoing edge labels), and isDetached. Results are paginated and sorted by retainedSize (default), selfSize, or name. Reads the in-memory snapshot cache only.",
+        "description": "Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (case-insensitive substring), type, minRetainedSize, retainedSize/selfSize ranges, propertyName (substring matched against outgoing edge labels), isDetached, and the DevTools filterName categories. Results are paginated (limit/offset or pageIdx/pageSize) and sorted by retainedSize (default), selfSize, name, or id. Reads a cached snapshot or a .heapsnapshot filePath.",
         "operationId": "v8_heap_query_objects",
         "requestBody": {
           "content": {
@@ -43869,7 +45345,7 @@
     },
     "/v8-inspector/v8_heap_retaining_paths": {
       "post": {
-        "description": "Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at a root; each later entry carries the edge label on the retainer that points at the previous entry. Bounded by maxDepth hops and maxPaths results. Reads the in-memory snapshot cache only.",
+        "description": "Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at a root; each later entry carries the edge label on the retainer that points at the previous entry. Bounded by maxDepth hops and maxPaths results. Reads a cached snapshot or a .heapsnapshot filePath.",
         "operationId": "v8_heap_retaining_paths",
         "requestBody": {
           "content": {
@@ -43931,7 +45407,7 @@
     },
     "/v8-inspector/v8_heap_snapshot_analyze": {
       "post": {
-        "description": "Analyze a heap snapshot: class histogram (object count/sizes by constructor), statistics (total objects, detached DOM nodes), optional dominator tree, and leak detection.",
+        "description": "Analyze a heap snapshot: class histogram (object count/sizes by constructor), statistics (total objects, detached DOM nodes), optional dominator tree, and leak detection. Accepts a cached snapshotId or a .heapsnapshot filePath; snapshotId wins when both are supplied. filterName applies the DevTools named filters to the histogram.",
         "operationId": "v8_heap_snapshot_analyze",
         "requestBody": {
           "content": {
@@ -44024,7 +45500,7 @@
     },
     "/v8-inspector/v8_heap_snapshot_edges": {
       "post": {
-        "description": "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/pageIdx refine large edge sets; retained-size work is only performed when requested. Reads the in-memory snapshot cache only — capture or import a snapshot in this session first.",
+        "description": "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/retainedSize/selfSize refine large edge sets; pageIdx/pageSize (or limit) paginate them. Reads a cached snapshot or a .heapsnapshot filePath.",
         "operationId": "v8_heap_snapshot_edges",
         "requestBody": {
           "content": {
@@ -44148,7 +45624,7 @@
     },
     "/v8-inspector/v8_heap_snapshot_node": {
       "post": {
-        "description": "Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the \"(Detached …)\" name marker. Reads the in-memory snapshot cache only — capture a snapshot in this session first.",
+        "description": "Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the \"(Detached …)\" name marker. Reads a cached snapshot or a .heapsnapshot filePath.",
         "operationId": "v8_heap_snapshot_node",
         "requestBody": {
           "content": {
@@ -44241,7 +45717,7 @@
     },
     "/v8-inspector/v8_object_compare": {
       "post": {
-        "description": "Compare heap objects by shallow/retained size, class name, and property count. Same-snapshot mode (objectIds only) does all-pairs comparison (n-choose-2). Cross-snapshot mode (anotherSnapshotId + anotherObjectIds) does pairwise A[i]↔B[i] comparison. Use to track object growth over time, find memory regression candidates, or compare leaked vs healthy objects of the same class.",
+        "description": "Compare heap objects by shallow/retained size, class name, and property count. Same-snapshot mode (objectIds only) does all-pairs comparison (n-choose-2). Cross-snapshot mode (anotherSnapshotId + anotherObjectIds) does pairwise A[i]↔B[i] comparison. Use to track object growth over time, find memory regression candidates, or compare leaked vs healthy objects of the same class. Both sides accept a .heapsnapshot filePath instead of an id.",
         "operationId": "v8_object_compare",
         "requestBody": {
           "content": {

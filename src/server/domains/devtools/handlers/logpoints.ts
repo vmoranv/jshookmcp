@@ -11,13 +11,15 @@
 
 import { ToolError } from '@errors/ToolError';
 import { resolveArtifactPath, writeArtifactContent } from '@utils/artifacts';
+import { getSafeOutputRoots } from '@utils/outputPaths';
+import { writeOutputFile } from '@utils/safeOutput';
 import { argBool, argEnum, argNumber, argString } from '@server/domains/shared/parse-args';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import type { ToolArgs, ToolResponse } from '@server/types';
 import type { DevtoolsCdpSession, DevtoolsContext, DevtoolsDeps, DevtoolsPage } from '../cdp';
 import { asArray, asRecord, cdpError, readNumber, readString, withSession } from '../cdp';
 
-const SCREENSHOT_FORMATS = new Set(['png', 'jpeg'] as const);
+const SCREENSHOT_FORMATS = new Set(['png', 'jpeg', 'webp'] as const);
 const SCREENSHOT_DIR = 'artifacts/devtools-screenshots/captures';
 
 /** Sessions on which `Debugger.enable` already ran; re-enabling is redundant. */
@@ -274,8 +276,12 @@ export async function handleDevtoolsScreenshot(
   return handleSafe(async () => {
     const format = argEnum(args, 'format', SCREENSHOT_FORMATS, 'png');
     const fullPage = argBool(args, 'fullPage', false);
+    const omitBackground = argBool(args, 'omitBackground', false);
     const requestedUid = argString(args, 'uid')?.trim();
     const uid = requestedUid !== undefined && requestedUid !== '' ? requestedUid : undefined;
+    const requestedPath = argString(args, 'filePath')?.trim();
+    const filePath =
+      requestedPath === undefined || requestedPath === '' ? undefined : requestedPath;
 
     const quality = argNumber(args, 'quality');
     if (quality !== undefined && (!Number.isFinite(quality) || quality < 0 || quality > 100)) {
@@ -331,13 +337,36 @@ export async function handleDevtoolsScreenshot(
       }
 
       const params: Record<string, unknown> = { format };
-      if (format === 'jpeg' && quality !== undefined) params.quality = quality;
+      // PNG is lossless; jpeg and webp honour the quality knob.
+      if (format !== 'png' && quality !== undefined) params.quality = quality;
       if (clip !== undefined) params.clip = clip;
       if (fullPage) params.captureBeyondViewport = true;
+      // JPEG has no alpha channel, so Chrome/Puppeteer ignore transparency there.
+      if (omitBackground && format !== 'jpeg') params.omitBackground = true;
 
       const data = readString(await sendCdp(session, 'Page.captureScreenshot', params), 'data');
       if (data === undefined || data === '') {
         throw new ToolError('RUNTIME', 'CDP returned an empty screenshot payload.');
+      }
+
+      const bytes = Buffer.from(data, 'base64');
+      if (filePath !== undefined) {
+        let absolutePath: string;
+        try {
+          absolutePath = await writeOutputFile(filePath, bytes, {
+            allowedRoots: getSafeOutputRoots(),
+            allowedRootsDescription: 'project root or system temp directory',
+          });
+        } catch (error) {
+          throw new ToolError(
+            'RUNTIME',
+            `Failed to write screenshot to "${filePath}": ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            { cause: error instanceof Error ? error : undefined },
+          );
+        }
+        return { filePath: absolutePath, sizeBytes: bytes.byteLength, format, mode, width, height };
       }
 
       const { absolutePath, displayPath } = await resolveArtifactPath({
@@ -346,7 +375,7 @@ export async function handleDevtoolsScreenshot(
         customDir: SCREENSHOT_DIR,
         ext: format,
       });
-      await writeArtifactContent(absolutePath, Buffer.from(data, 'base64'), {
+      await writeArtifactContent(absolutePath, bytes, {
         encrypt: false,
         category: 'captures',
       });

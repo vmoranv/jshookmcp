@@ -96,13 +96,14 @@ describe('v8_function_retained (Route A prime)', () => {
     expect(def?.name).toBe('v8_function_retained');
   });
 
-  it('definition requires snapshotId and pattern', async () => {
+  it('definition accepts snapshotId or filePath and requires pattern', async () => {
     const { v8InspectorTools } = await import('@server/domains/v8-inspector/definitions');
     const def = v8InspectorTools.find((t) => t.name === 'v8_function_retained')!;
     const schema = def.inputSchema as any;
     const required: string[] = schema.required ?? [];
-    expect(required).toContain('snapshotId');
     expect(required).toContain('pattern');
+    expect(schema.properties.snapshotId).toBeTruthy();
+    expect(schema.properties.filePath).toBeTruthy();
   });
 
   it('definition accepts maxResults parameter', async () => {

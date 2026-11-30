@@ -15,6 +15,7 @@ import { argBool, argEnum, argString } from '@server/domains/shared/parse-args';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import { getSafeOutputRoots } from '@utils/outputPaths';
 import { writeOutputFile } from '@utils/safeOutput';
+import { getServiceWorkerMonitor } from '@modules/monitor/ServiceWorkerMonitor';
 import type { ToolArgs, ToolResponse } from '@server/types';
 import type { DevtoolsCdpSession, DevtoolsContext, DevtoolsPage } from '../cdp';
 import { asRecord, cdpError, readString, withSession } from '../cdp';
@@ -298,6 +299,28 @@ async function waitForStableDom(session: DevtoolsCdpSession): Promise<void> {
   }
 }
 
+async function writeScriptResult(
+  requestedPath: string,
+  value: unknown,
+): Promise<{ filePath: string; sizeBytes: number }> {
+  const json = JSON.stringify(value, null, 2);
+  try {
+    const filePath = await writeOutputFile(requestedPath, json, {
+      allowedRoots: getSafeOutputRoots(),
+      allowedRootsDescription: 'project root or system temp directory',
+    });
+    return { filePath, sizeBytes: Buffer.byteLength(json, 'utf8') };
+  } catch (error) {
+    throw new ToolError(
+      'VALIDATION',
+      `Failed to write the script result: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { cause: error instanceof Error ? error : undefined },
+    );
+  }
+}
+
 export async function handleDevtoolsEvaluateScript(
   ctx: DevtoolsContext,
   args: ToolArgs,
@@ -314,6 +337,24 @@ export async function handleDevtoolsEvaluateScript(
     const dialogAction = rawAction === '' ? 'accept' : rawAction;
     const waitForDom = argBool(args, 'waitForStableDom', true);
     const requestedPath = argString(args, 'filePath')?.trim();
+    const serviceWorkerId = argString(args, 'serviceWorkerId')?.trim();
+
+    if (serviceWorkerId !== undefined && serviceWorkerId !== '') {
+      if (uidArgs.length > 0) {
+        throw invalid('"args" cannot be used when "serviceWorkerId" is set.');
+      }
+      return withSession(ctx.deps, async (_session, page) => {
+        const monitor = getServiceWorkerMonitor(page);
+        const expression =
+          format === 'function' ? `(${source.trim().replace(/;+\s*$/, '')})()` : source;
+        const value = await monitor.evaluate(serviceWorkerId, expression);
+        const result = value === undefined ? null : value;
+        if (requestedPath === undefined || requestedPath === '') {
+          return { serviceWorkerId, result };
+        }
+        return { serviceWorkerId, ...(await writeScriptResult(requestedPath, result)) };
+      });
+    }
 
     return withSession(ctx.deps, async (session, page) => {
       let dialogFailure: unknown;
@@ -355,24 +396,7 @@ export async function handleDevtoolsEvaluateScript(
         if (requestedPath === undefined || requestedPath === '') {
           return { result };
         }
-
-        const json = JSON.stringify(result, null, 2);
-        let filePath: string;
-        try {
-          filePath = await writeOutputFile(requestedPath, json, {
-            allowedRoots: getSafeOutputRoots(),
-            allowedRootsDescription: 'project root or system temp directory',
-          });
-        } catch (error) {
-          throw new ToolError(
-            'VALIDATION',
-            `Failed to write the script result: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-            { cause: error instanceof Error ? error : undefined },
-          );
-        }
-        return { filePath, sizeBytes: Buffer.byteLength(json, 'utf8') };
+        return writeScriptResult(requestedPath, result);
       } finally {
         dialog.detach();
       }

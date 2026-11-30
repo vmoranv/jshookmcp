@@ -90,8 +90,8 @@ describe('NetworkMonitor impl', () => {
 
     expect(monitor.isEnabled()).toBe(true);
     expect(loggerState.warn).toHaveBeenCalledWith('Network monitoring already enabled');
-    // send was only called once
-    expect(session.send).toHaveBeenCalledTimes(1);
+    // send was only called once per domain enable (Network.enable + Page.enable)
+    expect(session.send).toHaveBeenCalledTimes(2);
   });
 
   it('disable when already disabled is a no-op', async () => {
@@ -109,7 +109,7 @@ describe('NetworkMonitor impl', () => {
     await monitor.enable();
     await monitor.disable();
 
-    expect(session.off).toHaveBeenCalledTimes(3);
+    expect(session.off).toHaveBeenCalledTimes(4);
     expect(session.send).toHaveBeenCalledWith('Network.disable', undefined);
     expect(monitor.isEnabled()).toBe(false);
   });
@@ -1540,7 +1540,7 @@ describe('NetworkMonitor impl', () => {
     expect(enabledStatus.enabled).toBe(true);
     expect(enabledStatus.requestCount).toBe(1);
     expect(enabledStatus.responseCount).toBe(1);
-    expect(enabledStatus.listenerCount).toBe(3);
+    expect(enabledStatus.listenerCount).toBe(4);
   });
 
   // -------------------------------------------------------------------------

@@ -93,6 +93,8 @@ export interface RequestFilterOptions {
   resourceTypes?: string[];
   /** When false, drop every static resource type regardless of other filters. */
   includeStatic?: boolean;
+  /** When true, the request list already includes preserved-navigation records. */
+  includePreservedRequests?: boolean;
 }
 
 function hasAnyRequestFilter(filters: RequestFilterOptions): boolean {
@@ -327,6 +329,7 @@ export function applyRequestFilters(
         offset,
         ...(resourceTypes && resourceTypes.length > 0 ? { resourceTypes } : {}),
         ...(includeStatic === false ? { includeStatic } : {}),
+        ...(filters.includePreservedRequests ? { includePreservedRequests: true } : {}),
       },
       monitoring: {
         autoEnabled,
@@ -361,12 +364,16 @@ export function applyRequestFilters(
   };
 }
 
-function buildEmptyRequestsResponse(autoEnabled: boolean): ToolResponse {
+function buildEmptyRequestsResponse(
+  autoEnabled: boolean,
+  preservedNavigationCount = 0,
+): ToolResponse {
   return R.ok()
     .merge({
       message: 'No network requests captured yet',
       requests: [],
       total: 0,
+      preservedNavigationCount,
       hint: 'Network monitoring is enabled, but no requests have been captured',
       possibleReasons: [
         "1. You haven't navigated to any page yet (use page_navigate)",
@@ -387,7 +394,9 @@ function buildEmptyRequestsResponse(autoEnabled: boolean): ToolResponse {
 }
 
 export async function handleNetworkGetRequests(
-  getMergedRequests: () => Promise<NetworkRequestPayload[]>,
+  getMergedRequests: (options?: {
+    includePreservedRequests?: boolean;
+  }) => Promise<NetworkRequestPayload[]>,
   ensureNetworkEnabled: (options: { autoEnable: boolean; enableExceptions: boolean }) => Promise<{
     enabled: boolean;
     autoEnabled: boolean;
@@ -396,10 +405,12 @@ export async function handleNetworkGetRequests(
   buildNotEnabledResponse: (autoEnable: boolean, error?: string) => ToolResponse,
   detailedDataManager: { smartHandle: (data: unknown, threshold: number) => unknown },
   args: Record<string, unknown>,
+  getPreservedNavigationCount?: () => number,
 ): Promise<ToolResponse> {
   try {
     const autoEnable = parseBooleanArg(args.autoEnable, true);
     const enableExceptions = parseBooleanArg(args.enableExceptions, true);
+    const includePreservedRequests = parseBooleanArg(args.includePreservedRequests, false);
     const networkState = await ensureNetworkEnabled({
       autoEnable,
       enableExceptions,
@@ -450,10 +461,11 @@ export async function handleNetworkGetRequests(
             integer: true,
           });
 
-    const requests = await getMergedRequests();
+    const requests = await getMergedRequests({ includePreservedRequests });
+    const preservedNavigationCount = getPreservedNavigationCount?.() ?? 0;
 
     if (requests.length === 0) {
-      return buildEmptyRequestsResponse(networkState.autoEnabled);
+      return buildEmptyRequestsResponse(networkState.autoEnabled, preservedNavigationCount);
     }
 
     const result = applyRequestFilters(requests as NetworkRequestPayload[], {
@@ -471,10 +483,11 @@ export async function handleNetworkGetRequests(
       deduplicateUrls,
       resourceTypes,
       includeStatic,
+      includePreservedRequests,
     });
 
     const processedResult = await detailedDataManager.smartHandle(
-      result.finalPayload,
+      { ...result.finalPayload, preservedNavigationCount },
       NETWORK_SMART_HANDLE_THRESHOLD_BYTES,
     );
     return R.ok()

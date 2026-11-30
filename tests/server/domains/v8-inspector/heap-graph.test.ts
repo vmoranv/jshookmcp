@@ -387,7 +387,7 @@ describe('v8 heap graph tools', () => {
       }>;
       expect(groups).toHaveLength(2);
       expect(groups[0]).toEqual({
-        value: `${'L'.repeat(200)}… (220 chars)`,
+        value: `${'L'.repeat(100)}… (220 chars)`,
         count: 2,
         totalSize: 600,
       });
@@ -483,9 +483,9 @@ describe('v8 heap graph tools', () => {
       }
 
       const edgesTool = v8InspectorTools.find((tool) => tool.name === 'v8_heap_snapshot_edges');
-      expect(edgesTool?.inputSchema.required).toEqual(
-        expect.arrayContaining(['snapshotId', 'nodeId']),
-      );
+      expect(edgesTool?.inputSchema.required).toEqual(expect.arrayContaining(['nodeId']));
+      expect(edgesTool?.inputSchema.properties).toHaveProperty('filePath');
+      expect(edgesTool?.inputSchema.properties).toHaveProperty('maxNameLength');
       expect(edgesTool?.inputSchema.properties).toHaveProperty('direction');
       expect(edgesTool?.inputSchema.properties).toHaveProperty('limit');
     });

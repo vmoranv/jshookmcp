@@ -304,20 +304,26 @@ Actions:
 - evaluate_all: Evaluate all enabled watches (optional callFrameId)
 - clear_all: Clear all watches
 
-## devtools (35)
+## devtools (50)
 
+- devtools_animation: Inspect and control CSS/Web Animations: seek, pause, play, replay, set playback rate, release, or list running animations. Playback state persists on a dedicated CDP session.
+- devtools_bluetooth: Emulate Web Bluetooth through BluetoothEmulation: enable, central/peripheral simulation, advertisements, GATT services/characteristics and operation responses.
 - devtools_cdp_send: Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.
 - devtools_click: Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events.
 - devtools_close_page: Close the active page, or one page target by its 0-based index in Target.getTargets order. Closing the active page ends the current tab and invalidates its snapshot uids.
+- devtools_device_access: Handle DeviceAccess permission prompts: enable/disable the domain, select or cancel a prompted device request. Preference setting is unsupported by this protocol version.
 - devtools_drag: Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.
 - devtools_emulate: Replace the active page emulation overrides: color scheme, forced colors, CPU throttling, geolocation, extra HTTP headers, timezone, locale, vision deficiency, touch and script execution. Every call resets all unspecified settings to browser defaults, so one call fully defines the emulated environment. Requires an active page.
+- devtools_emulation_sensors: Override device orientation and hardware sensors (accelerometer, gyroscope, magnetometer, ambient light, proximity) on a persistent emulation session.
 - devtools_evaluate_script: Execute JavaScript in the active page. Source comes inline or from a local file; function format supports element-uid arguments, dialogAction handles alert/confirm/prompt, waitForStableDom waits for DOM mutations to settle, and the JSON result can be written to a file.
+- devtools_event_breakpoints: Set, list and remove DevTools instrumentation breakpoints that pause before script execution, on a persistent session.
 - devtools_execute_3p_tool: Execute a third-party developer tool discovered through 'devtoolstooldiscovery' and return its serialized result. Non-serializable results fall back to a string representation. Fails with NOT_FOUND when the page does not expose the tool.
 - devtools_extensions_install: Install an unpacked Chrome extension from an absolute local directory and return its id. The extension stays loaded until it is uninstalled or the browser closes.
 - devtools_extensions_list: List unpacked extensions loaded in the browser with id, name, version, path and enabled state. Uses the experimental Extensions CDP domain; extensions installed from the Web Store are not included.
 - devtools_extensions_reload: Reload an unpacked extension by id: look up its load path, uninstall it, then install it again. Fails with NOT_FOUND when the id is not currently loaded.
 - devtools_extensions_trigger_action: Trigger the default toolbar action of an extension by id, as if the user clicked its action button.
 - devtools_extensions_uninstall: Uninstall a loaded unpacked extension by id. Unloading changes browser state; the extension's files on disk are left untouched.
+- devtools_fedcm: Control the FedCM sign-in UI: enable/disable emulation, answer or dismiss dialogs, and reset the cooldown.
 - devtools_fill: Set the value of an input, textarea, or select (option matched by value or text) or replace contenteditable text, addressed by uid. Dispatches input and change events; unsupported elements return ok=false instead of failing.
 - devtools_fill_form: Fill several elements in one call, each addressed by an accessibility uid. Returns per-element results; a failing field does not abort the remaining fields.
 - devtools_get_console_message: Fetch one captured console message by id. Ids come from console_get_logs and are assigned when a message is captured; console monitoring must have been enabled with console_monitor first.
@@ -325,16 +331,25 @@ Actions:
 - devtools_hover: Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI. Requires a uid from the latest snapshot.
 - devtools_lighthouse_audit: Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under artifacts/reports. Requires the optional lighthouse and chrome-launcher packages; the audit does not touch the active browser page.
 - devtools_list_3p_tools: List third-party developer tools registered on the page through the 'devtoolstooldiscovery' DOM event. Runs an in-page script and returns tool groups with JSON input schemas (functions stripped).
+- devtools_media_monitor: Observe HTML media player activity for a bounded window, collecting player properties, events, messages and errors.
+- devtools_overlay: Control the DevTools overlay: highlight nodes by uid/backendNodeId, grid/flex overlays, inspect mode, source order and scroll-bottleneck rects.
 - devtools_performance_insight: Summarize a saved Chrome trace into deterministic insights: long tasks, layout shifts, render-blocking and third-party resources, cache hit ratio, LCP phases, and DOM size. Pass traceEvents inline, or tracePath for a JSON trace under the project root or system temp directory; tracePath takes precedence when both are present.
+- devtools_preload: Manage speculation rules and the Preload domain: set/clear rule sets and enable/disable preloading.
 - devtools_pwa_install: Install a Progressive Web App by manifest id through the experimental PWA CDP domain, without an install prompt. An optional display mode is applied after install; CDP installs otherwise default to browser mode.
 - devtools_pwa_launch: Launch an installed PWA by manifest id using its saved display mode and return the created target id. Optionally opens a specific URL inside the app.
 - devtools_pwa_os_app_state: Read the OS integration state of an installed PWA: badge count and registered file handlers, identified by manifest id.
 - devtools_pwa_uninstall: Uninstall a PWA by manifest id and close any open app windows. Fails when the app is not installed.
+- devtools_resize_page: Resize the real Chrome window through Browser.setWindowBounds, then read back window bounds and layout viewport. Not viewport emulation.
 - devtools_screencast_start: Start capturing page frames over a persistent CDP session and buffer them in memory. Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to persist the frames as a JSON artifact. Requires an active page.
 - devtools_screencast_stop: Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures. Without recordingId every active recording is stopped. Unknown recording ids are rejected.
 - devtools_screenshot: Capture the active page as a PNG or JPEG artifact. Target an accessibility uid, the full scrollable page, or the current viewport (default); returns the artifact path and pixel dimensions.
+- devtools_security: Adjust certificate error policy: ignore certificate errors, override certificate-error handling, or answer a certificate error event.
+- devtools_service_worker_lifecycle: Drive ServiceWorker lifecycle: start, stop, skip waiting, deliver push messages and dispatch sync events.
+- devtools_service_workers: List service/dedicated workers as CDP targets, attach flat sessions, buffer their console and network activity, evaluate expressions, and detach.
 - devtools_set_logpoints: Install non-pausing console logpoints on the active page via Debugger breakpoint conditions that always resume. Replaces every logpoint previously installed by this tool on the page; an empty array clears them. Failed entries are reported individually.
+- devtools_smart_card: Answer SmartCardEmulation PC/SC requests: establish, connect, transmit, disconnect, cancel and release, keyed by requestId.
 - devtools_snapshot: Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.
+- devtools_storage: Inspect and mutate origin storage through the Storage domain: quota/usage, clear origin data, Shared Storage entries and Trust Tokens.
 - devtools_type_text: Insert text into the currently focused element via CDP Input.insertText, so input events fire and framework state updates; optionally press Enter, Tab, or Escape afterwards. Fails with PREREQUISITE when nothing editable is focused.
 - devtools_upload_files: Attach browser-local file paths to a file input addressed by an accessibility uid via CDP DOM.setFileInputFiles. Paths are resolved by the browser, not the server; non-file-input nodes return a soft failure.
 - devtools_wait_for: Poll the page until one of the given texts matches an element accessible name exactly or appears in the body text. Set visible to also require layout; the call fails with TIMEOUT when the deadline passes.
@@ -893,5 +908,4 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 789 tools in 37 domains
-
+TOTAL: 804 tools in 37 domains

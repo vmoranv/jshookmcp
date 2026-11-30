@@ -556,6 +556,7 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
     let requestCount = 0;
     let responseCount = 0;
     let listenerCount = this.targetListenersBound ? 3 : 0;
+    let preservedNavigationCount = 0;
 
     for (const entry of this.registry.all()) {
       if (!entry.networkMonitor) {
@@ -565,6 +566,10 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       requestCount += status.requestCount;
       responseCount += status.responseCount;
       listenerCount += status.listenerCount;
+      preservedNavigationCount = Math.max(
+        preservedNavigationCount,
+        status.preservedNavigationCount ?? 0,
+      );
     }
 
     return {
@@ -573,12 +578,22 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       responseCount,
       listenerCount,
       cdpSessionActive: this.browserSession !== null,
+      ...(preservedNavigationCount > 0 ? { preservedNavigationCount } : {}),
     };
   }
 
-  getRequests(filter?: { url?: string; method?: string; limit?: number }): NetworkRequest[] {
+  getRequests(filter?: {
+    url?: string;
+    method?: string;
+    limit?: number;
+    includePreservedRequests?: boolean;
+  }): NetworkRequest[] {
+    const preservedFilter =
+      filter?.includePreservedRequests === undefined
+        ? undefined
+        : { includePreservedRequests: filter.includePreservedRequests };
     let requests = Array.from(this.registry.all()).flatMap(
-      (entry) => entry.networkMonitor?.getRequests() ?? [],
+      (entry) => entry.networkMonitor?.getRequests(preservedFilter) ?? [],
     );
     requests.sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0));
 

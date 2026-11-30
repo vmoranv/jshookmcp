@@ -3,11 +3,26 @@ import type { MCPServerContext } from '@server/MCPServer.context';
 import type { DomainManifest, ToolRegistration } from '@server/registry/contracts';
 import type { ToolArgs } from '@server/types';
 import type { ObjectPropertyInfo } from '@modules/debugger/DebuggerManager.impl.core.class';
+import type { DominatorNode } from '@modules/v8-inspector/DominatorTreeBuilder';
+import type {
+  HeapAnalysisResult,
+  HeapSnapshotParser as HeapSnapshotParserType,
+  ParsedNode,
+} from '@modules/v8-inspector/HeapSnapshotParser';
 import { V8InspectorClient } from '@modules/v8-inspector/V8InspectorClient';
 import { bindByDepKey } from '@server/registry/bind-helpers';
 import { handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
 import { argStringRequired } from '@server/domains/shared/parse-args';
 import { v8InspectorTools } from '../definitions';
+import {
+  readByteSizeRange,
+  readMaxNameLength,
+  resolveHeapFilter,
+  resolveHeapSnapshotId,
+  resolveSnapshotRef,
+  sizeInRange,
+  truncateName,
+} from './heap-args';
 import { getSnapshotCache, handleHeapSnapshotCapture } from './heap-snapshot';
 import {
   attachSessionAsPage,
@@ -82,6 +97,75 @@ function createTargetSessionResolver(ctx: MCPServerContext): TargetSessionResolv
     };
   }
   return resolver;
+}
+
+/** Truncate every name in a dominator tree without rebuilding its layout. */
+function truncateDominatorTree(tree: DominatorNode, maxLength: number): DominatorNode {
+  return {
+    ...tree,
+    name: truncateName(tree.name, maxLength),
+    children: tree.children.map((child) => truncateDominatorTree(child, maxLength)),
+  };
+}
+
+interface AnalyzeHistogramInput {
+  readonly parser: HeapSnapshotParserType;
+  readonly nodes: ParsedNode[];
+  readonly analysis: HeapAnalysisResult;
+  readonly filter: ReturnType<typeof resolveHeapFilter>;
+  readonly maxNameLength: number;
+  readonly topN: number;
+  readonly needsRetained: boolean;
+}
+
+function buildAnalyzeHistogram(input: AnalyzeHistogramInput): {
+  totalObjects: number;
+  classHistogram: HeapAnalysisResult['classHistogram'];
+} {
+  const { parser, nodes, analysis, filter, maxNameLength, topN } = input;
+  const classHistogram = analysis.classHistogram.map((entry) => ({
+    ...entry,
+    className: truncateName(entry.className, maxNameLength),
+  }));
+  if (filter.filterName === undefined) {
+    return {
+      totalObjects: analysis.statistics.totalObjects,
+      classHistogram: classHistogram.slice(0, topN),
+    };
+  }
+
+  // Rebuild the histogram over the filtered node set, mirroring analyzeHeap's
+  // class key and retained-size rules.
+  let retainedSizes: Map<number, number> | undefined;
+  if (input.needsRetained) {
+    try {
+      retainedSizes = parser.computeRetainedSizes();
+    } catch {
+      retainedSizes = undefined;
+    }
+  }
+  const histogram = new Map<string, { count: number; shallowSize: number; retainedSize: number }>();
+  let matched = 0;
+  for (const node of nodes) {
+    if (filter.matchedIds === undefined || !filter.matchedIds.has(node.id)) continue;
+    matched += 1;
+    const key = node.name || `(${node.type})`;
+    const entry = histogram.get(key) ?? { count: 0, shallowSize: 0, retainedSize: 0 };
+    entry.count += 1;
+    entry.shallowSize += node.selfSize;
+    entry.retainedSize += retainedSizes?.get(node.id) ?? node.selfSize;
+    histogram.set(key, entry);
+  }
+  return {
+    totalObjects: matched,
+    classHistogram: [...histogram.entries()]
+      .map(([className, entry]) => ({
+        className: truncateName(className, maxNameLength),
+        ...entry,
+      }))
+      .toSorted((left, right) => right.retainedSize - left.retainedSize)
+      .slice(0, topN),
+  };
 }
 
 export class V8InspectorHandlers {
@@ -200,7 +284,7 @@ export class V8InspectorHandlers {
 
   async v8_function_retained(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const snapshotId = argStringRequired(args, 'snapshotId');
+      const snapshotId = await resolveHeapSnapshotId(args);
       const pattern = argStringRequired(args, 'pattern');
       const maxResults = typeof args.maxResults === 'number' ? args.maxResults : 50;
       // Schema (definitions.ts) advertises a minRetainedSize filter (default 0);
@@ -211,6 +295,7 @@ export class V8InspectorHandlers {
         typeof args.minRetainedSize === 'number' && args.minRetainedSize >= 0
           ? args.minRetainedSize
           : 0;
+      const maxNameLength = readMaxNameLength(args);
       const snapshot = getSnapshot(snapshotId);
       if (!snapshot) {
         throw new Error(`Snapshot ${snapshotId} not found`);
@@ -222,6 +307,13 @@ export class V8InspectorHandlers {
       const builder = new DominatorTreeBuilder();
       const tree = builder.buildDominatorTree(parser.parseNodes(), parser.parseEdges());
       const objects = builder.getRetainedByFunctionName(pattern, tree, maxResults, minRetainedSize);
+      for (const object of objects) {
+        object.name = truncateName(object.name, maxNameLength);
+        for (const step of object.retainerChain) {
+          step.name = truncateName(step.name, maxNameLength);
+          step.className = truncateName(step.className, maxNameLength);
+        }
+      }
       return {
         snapshotId,
         pattern,
@@ -522,7 +614,14 @@ export class V8InspectorHandlers {
 
   async v8_heap_snapshot_analyze(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const snapshotId = argStringRequired(args, 'snapshotId');
+      // Preserve the historical missing-argument message for callers that only
+      // used snapshotId; filePath is the new alternative source.
+      const snapshotIdArg = args['snapshotId'];
+      const filePathArg = args['filePath'];
+      if (snapshotIdArg === undefined && filePathArg === undefined) {
+        throw new Error('Missing required string argument: "snapshotId"');
+      }
+      const snapshotId = await resolveHeapSnapshotId(args);
       const snapshot = getSnapshot(snapshotId);
       if (!snapshot) {
         throw new Error(`Snapshot ${snapshotId} not found`);
@@ -538,6 +637,7 @@ export class V8InspectorHandlers {
         typeof args.minLeakSize === 'number' && args.minLeakSize > 0
           ? args.minLeakSize
           : 1024 * 1024;
+      const maxNameLength = readMaxNameLength(args);
 
       // Lazy-load parser
       const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
@@ -545,6 +645,10 @@ export class V8InspectorHandlers {
 
       // Feed chunks to parser
       parser.feedChunk(snapshot.chunks);
+
+      const nodes = parser.parseNodes();
+      const edges = parser.parseEdges();
+      const filter = resolveHeapFilter(args, nodes, edges);
 
       // Analyze heap with options
       const analysis = await parser.analyzeHeap(snapshotId, {
@@ -556,6 +660,18 @@ export class V8InspectorHandlers {
 
       // Return top N entries (default 50)
       const topN = typeof args.topN === 'number' && args.topN > 0 ? args.topN : 50;
+
+      const histogram = buildAnalyzeHistogram({
+        parser,
+        nodes,
+        analysis,
+        filter,
+        maxNameLength,
+        topN,
+        needsRetained: includeDominatorTree || includeLeakDetection,
+      });
+      const totalObjects = histogram.totalObjects;
+      const classHistogram = histogram.classHistogram;
 
       const result: {
         snapshotId: string;
@@ -574,24 +690,43 @@ export class V8InspectorHandlers {
         dominatorTree?: typeof analysis.dominatorTree;
         suspectedLeaks?: typeof analysis.suspectedLeaks;
         parseTimeMs: number;
+        filterName?: string;
+        filter?: { filterName: string; matchedObjects: number; supported: boolean };
+        limitations?: string[];
       } = {
         snapshotId,
         summary: {
           chunkCount: snapshot.chunks.length,
           sizeBytes: snapshot.sizeBytes,
-          totalObjects: analysis.statistics.totalObjects,
+          totalObjects,
           detachedDOMNodes: analysis.statistics.detachedDOMNodes,
         },
-        classHistogram: analysis.classHistogram.slice(0, topN),
+        classHistogram,
         parseTimeMs: analysis.metadata.parseTimeMs,
       };
 
       if (analysis.dominatorTree) {
-        result.dominatorTree = analysis.dominatorTree;
+        result.dominatorTree = truncateDominatorTree(analysis.dominatorTree, maxNameLength);
       }
 
       if (analysis.suspectedLeaks) {
-        result.suspectedLeaks = analysis.suspectedLeaks;
+        result.suspectedLeaks = analysis.suspectedLeaks.map((leak) => ({
+          ...leak,
+          name: truncateName(leak.name, maxNameLength),
+          path: leak.path.map((entry) => truncateName(entry, maxNameLength)),
+        }));
+      }
+
+      if (filter.filterName !== undefined) {
+        result.filterName = filter.filterName;
+        result.filter = {
+          filterName: filter.filterName,
+          matchedObjects: totalObjects,
+          supported: filter.supported,
+        };
+      }
+      if (filter.limitations.length > 0) {
+        result.limitations = filter.limitations;
       }
 
       return result;
@@ -600,14 +735,18 @@ export class V8InspectorHandlers {
 
   async v8_heap_diff(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const beforeSnapshotId =
-        typeof args.beforeSnapshotId === 'string' ? args.beforeSnapshotId : undefined;
-      const afterSnapshotId =
-        typeof args.afterSnapshotId === 'string' ? args.afterSnapshotId : undefined;
-
-      if (!beforeSnapshotId || !afterSnapshotId) {
+      const hasBefore =
+        (typeof args.beforeSnapshotId === 'string' && args.beforeSnapshotId.trim().length > 0) ||
+        (typeof args.beforeFilePath === 'string' && args.beforeFilePath.trim().length > 0);
+      const hasAfter =
+        (typeof args.afterSnapshotId === 'string' && args.afterSnapshotId.trim().length > 0) ||
+        (typeof args.afterFilePath === 'string' && args.afterFilePath.trim().length > 0);
+      if (!hasBefore || !hasAfter) {
         throw new Error('Both beforeSnapshotId and afterSnapshotId are required');
       }
+      const beforeSnapshotId = await resolveSnapshotRef(args, 'beforeSnapshotId', 'beforeFilePath');
+      const afterSnapshotId = await resolveSnapshotRef(args, 'afterSnapshotId', 'afterFilePath');
+      const maxNameLength = readMaxNameLength(args);
 
       const beforeSnapshot = getSnapshot(beforeSnapshotId);
       if (!beforeSnapshot) {
@@ -647,13 +786,13 @@ export class V8InspectorHandlers {
         removedCount: diffResult.removed.length,
         added: addedSorted.slice(0, topN).map((n) => ({
           id: n.id,
-          name: n.name,
+          name: truncateName(n.name, maxNameLength),
           selfSize: n.selfSize,
           type: n.type,
         })),
         removed: removedSorted.slice(0, topN).map((n) => ({
           id: n.id,
-          name: n.name,
+          name: truncateName(n.name, maxNameLength),
           selfSize: n.selfSize,
           type: n.type,
         })),
@@ -740,18 +879,22 @@ export class V8InspectorHandlers {
 
   async v8_heap_find_leaks(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const snapshotId = argStringRequired(args, 'snapshotId');
+      const snapshotId = await resolveHeapSnapshotId(args);
       const snapshot = getSnapshot(snapshotId);
       if (!snapshot) {
         throw new Error(`Snapshot ${snapshotId} not found`);
       }
 
+      const retainedRange = readByteSizeRange(args, 'retainedSize');
       const minRetainedSize =
-        typeof args.minRetainedSize === 'number' && args.minRetainedSize > 0
-          ? args.minRetainedSize
-          : 1024 * 1024;
+        retainedRange !== undefined
+          ? retainedRange.min
+          : typeof args.minRetainedSize === 'number' && args.minRetainedSize > 0
+            ? args.minRetainedSize
+            : 1024 * 1024;
       const maxResults =
         typeof args.maxResults === 'number' && args.maxResults > 0 ? args.maxResults : 20;
+      const maxNameLength = readMaxNameLength(args);
 
       // Lazy-load parser and builder
       const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
@@ -766,32 +909,37 @@ export class V8InspectorHandlers {
       const builder = new DominatorTreeBuilder();
       const tree = builder.buildDominatorTree(nodes, edges);
       const allLeaks = builder.findLeakCandidates(tree, minRetainedSize);
+      const applicable =
+        retainedRange === undefined
+          ? allLeaks
+          : allLeaks.filter((leak) => sizeInRange(leak.retainedSize, retainedRange));
 
-      const leakCandidates = allLeaks.slice(0, maxResults).map((leak) => ({
+      const leakCandidates = applicable.slice(0, maxResults).map((leak) => ({
         nodeId: leak.nodeId,
-        name: leak.name,
+        name: truncateName(leak.name, maxNameLength),
         reason: leak.reason,
         confidence: leak.confidence,
         retainedSize: leak.retainedSize,
         shallowSize: leak.shallowSize,
-        path: leak.path,
+        path: leak.path.map((entry) => truncateName(entry, maxNameLength)),
       }));
 
       return {
         snapshotId,
         leakCandidates,
-        totalCandidates: allLeaks.length,
+        totalCandidates: applicable.length,
       };
     });
   }
 
   async v8_heap_retainers(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const snapshotId = argStringRequired(args, 'snapshotId');
+      const snapshotId = await resolveHeapSnapshotId(args);
       const snapshot = getSnapshot(snapshotId);
       if (!snapshot) {
         throw new Error(`Snapshot ${snapshotId} not found`);
       }
+      const maxNameLength = readMaxNameLength(args);
 
       const nodeIds = Array.isArray(args.nodeIds)
         ? (args.nodeIds.filter(
@@ -825,6 +973,12 @@ export class V8InspectorHandlers {
       builder.buildDominatorTree(nodes, edges);
 
       const chains = builder.getRetainerChains(nodeIds, maxSteps);
+      for (const chain of Object.values(chains)) {
+        for (const step of chain) {
+          step.name = truncateName(step.name, maxNameLength);
+          step.className = truncateName(step.className, maxNameLength);
+        }
+      }
 
       let totalSteps = 0;
       for (const chain of Object.values(chains)) {
@@ -901,9 +1055,13 @@ export class V8InspectorHandlers {
 
   async v8_object_compare(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const { objectIds, anotherSnapshotId, anotherObjectIds, minDeltaBytes } =
+      const { objectIds, hasAnotherSnapshot, anotherObjectIds, minDeltaBytes } =
         parseObjectCompareArgs(args);
-      const snapshotId = argStringRequired(args, 'snapshotId');
+      const snapshotId = await resolveHeapSnapshotId(args);
+      const maxNameLength = readMaxNameLength(args);
+      const anotherSnapshotId = hasAnotherSnapshot
+        ? await resolveSnapshotRef(args, 'anotherSnapshotId', 'anotherFilePath')
+        : undefined;
       const snapshot = getSnapshot(snapshotId);
       if (!snapshot) {
         throw new Error(`Snapshot ${snapshotId} not found`);
@@ -913,112 +1071,26 @@ export class V8InspectorHandlers {
       }
 
       const primary = await parseSnapshotMaps(snapshot.chunks);
-      const priMap = primary.map;
-      const priRetained = primary.retained;
-      const priProps = primary.props;
 
       // ── Secondary snapshot ──
       const secondary = anotherSnapshotId
         ? await parseSnapshotMaps(getSnapshot(anotherSnapshotId)!.chunks)
         : undefined;
-      const secNodes = secondary?.nodes;
-      const secRetained = secondary?.retained;
-      const secProps = secondary?.props;
-      const secMap = secondary?.map;
 
       // ── Resolve + compare ──
-      interface SnapObject {
-        nodeId: number;
-        name: string;
-        shallowSize: number;
-        retainedSize: number;
-        propertyCount: number;
-      }
-      const skipped: number[] = [];
-
-      function resolve(
-        id: number,
-        map: Map<number, { name: string; selfSize: number }>,
-        ret: Map<number, number>,
-        prop: Map<number, number>,
-      ): SnapObject | null {
-        const e = map.get(id);
-        if (!e) {
-          skipped.push(id);
-          return null;
-        }
-        return {
-          nodeId: id,
-          name: e.name,
-          shallowSize: e.selfSize,
-          retainedSize: ret.get(id) ?? e.selfSize,
-          propertyCount: prop.get(id) ?? 0,
-        };
-      }
-
-      interface Pair {
-        objectA: SnapObject;
-        objectB: SnapObject;
-        delta: { shallowSize: number; retainedSize: number; propertyCount: number };
-        sameClass: boolean;
-        classMatch: boolean; // alias of sameClass (kept for response back-compat)
-        interesting: boolean;
-      }
-      const pairs: Pair[] = [];
-
-      if (anotherObjectIds && secNodes && secRetained && secProps && secMap) {
-        for (let i = 0; i < objectIds.length; i++) {
-          const a = resolve(objectIds[i]!, priMap, priRetained, priProps);
-          const b = resolve(anotherObjectIds[i]!, secMap, secRetained, secProps);
-          if (!a || !b) continue;
-          const sc = a.name === b.name;
-          pairs.push({
-            objectA: a,
-            objectB: b,
-            delta: {
-              shallowSize: b.shallowSize - a.shallowSize,
-              retainedSize: b.retainedSize - a.retainedSize,
-              propertyCount: b.propertyCount - a.propertyCount,
-            },
-            classMatch: sc,
-            sameClass: sc,
-            interesting:
-              Math.abs(b.shallowSize - a.shallowSize) >= minDeltaBytes ||
-              Math.abs(b.retainedSize - a.retainedSize) >= minDeltaBytes ||
-              !sc,
-          });
-        }
-      } else {
-        const resolved: SnapObject[] = [];
-        for (const id of objectIds) {
-          const o = resolve(id, priMap, priRetained, priProps);
-          if (o) resolved.push(o);
-        }
-        const includeSelf = resolved.length === 1;
-        for (let i = 0; i < resolved.length; i++) {
-          for (let j = includeSelf ? i : i + 1; j < resolved.length; j++) {
-            const a = resolved[i]!,
-              b = resolved[j]!;
-            const sc = a.name === b.name;
-            const dS = b.shallowSize - a.shallowSize,
-              dR = b.retainedSize - a.retainedSize;
-            pairs.push({
-              objectA: a,
-              objectB: b,
-              delta: {
-                shallowSize: dS,
-                retainedSize: dR,
-                propertyCount: b.propertyCount - a.propertyCount,
-              },
-              classMatch: sc,
-              sameClass: sc,
-              interesting: Math.abs(dS) >= minDeltaBytes || Math.abs(dR) >= minDeltaBytes || !sc,
-            });
-          }
-        }
-      }
+      const { pairs, skipped } = buildComparePairs({
+        primary,
+        secondary,
+        objectIds,
+        anotherObjectIds,
+        minDeltaBytes,
+      });
 
       pairs.sort((a, b) => Math.abs(b.delta.retainedSize) - Math.abs(a.delta.retainedSize));
+      for (const pair of pairs) {
+        pair.objectA.name = truncateName(pair.objectA.name, maxNameLength);
+        pair.objectB.name = truncateName(pair.objectB.name, maxNameLength);
+      }
 
       return {
         snapshotId,
@@ -1202,6 +1274,105 @@ const manifest: DomainManifest<'v8InspectorHandlers', V8InspectorHandlers, 'v8-i
 
 export default manifest;
 
+interface SnapObject {
+  nodeId: number;
+  name: string;
+  shallowSize: number;
+  retainedSize: number;
+  propertyCount: number;
+}
+
+interface ObjectPair {
+  objectA: SnapObject;
+  objectB: SnapObject;
+  delta: { shallowSize: number; retainedSize: number; propertyCount: number };
+  sameClass: boolean;
+  classMatch: boolean;
+  interesting: boolean;
+}
+
+interface ComparePairInput {
+  primary: SnapshotMaps;
+  secondary: SnapshotMaps | undefined;
+  objectIds: number[];
+  anotherObjectIds: number[] | undefined;
+  minDeltaBytes: number;
+}
+
+function resolveSnapObject(
+  id: number,
+  map: Map<number, { name: string; selfSize: number }>,
+  retained: Map<number, number>,
+  props: Map<number, number>,
+  skipped: number[],
+): SnapObject | null {
+  const entry = map.get(id);
+  if (!entry) {
+    skipped.push(id);
+    return null;
+  }
+  return {
+    nodeId: id,
+    name: entry.name,
+    shallowSize: entry.selfSize,
+    retainedSize: retained.get(id) ?? entry.selfSize,
+    propertyCount: props.get(id) ?? 0,
+  };
+}
+
+function makeObjectPair(a: SnapObject, b: SnapObject, minDeltaBytes: number): ObjectPair {
+  const sameClass = a.name === b.name;
+  const shallowDelta = b.shallowSize - a.shallowSize;
+  const retainedDelta = b.retainedSize - a.retainedSize;
+  return {
+    objectA: a,
+    objectB: b,
+    delta: {
+      shallowSize: shallowDelta,
+      retainedSize: retainedDelta,
+      propertyCount: b.propertyCount - a.propertyCount,
+    },
+    classMatch: sameClass,
+    sameClass,
+    interesting:
+      Math.abs(shallowDelta) >= minDeltaBytes ||
+      Math.abs(retainedDelta) >= minDeltaBytes ||
+      !sameClass,
+  };
+}
+
+function buildComparePairs(input: ComparePairInput): { pairs: ObjectPair[]; skipped: number[] } {
+  const { primary, secondary, objectIds, anotherObjectIds, minDeltaBytes } = input;
+  const skipped: number[] = [];
+  const pairs: ObjectPair[] = [];
+  const resolve = (id: number, maps: SnapshotMaps): SnapObject | null =>
+    resolveSnapObject(id, maps.map, maps.retained, maps.props, skipped);
+
+  if (secondary !== undefined && anotherObjectIds !== undefined) {
+    for (let index = 0; index < objectIds.length; index += 1) {
+      const left = resolve(objectIds[index]!, primary);
+      const right = resolve(anotherObjectIds[index]!, secondary);
+      if (left !== null && right !== null) pairs.push(makeObjectPair(left, right, minDeltaBytes));
+    }
+    return { pairs, skipped };
+  }
+
+  const resolved = objectIds
+    .map((id) => resolve(id, primary))
+    .filter((object): object is SnapObject => object !== null);
+  const includeSelf = resolved.length === 1;
+  for (let leftIndex = 0; leftIndex < resolved.length; leftIndex += 1) {
+    for (
+      let rightIndex = includeSelf ? leftIndex : leftIndex + 1;
+      rightIndex < resolved.length;
+      rightIndex += 1
+    ) {
+      pairs.push(makeObjectPair(resolved[leftIndex]!, resolved[rightIndex]!, minDeltaBytes));
+    }
+  }
+  return { pairs, skipped };
+}
+
 /** Parsed snapshot lookup maps (nodes/retained/property-counts/name map). */
 interface SnapshotMaps {
   nodes: Array<{ id: number; name: string; selfSize: number }>;
@@ -1216,8 +1387,6 @@ interface SnapshotMaps {
 async function parseSnapshotMaps(chunks: string[]): Promise<SnapshotMaps> {
   const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
   const { DominatorTreeBuilder } = await import('@modules/v8-inspector/DominatorTreeBuilder');
-  type DominatorNode = import('@modules/v8-inspector/DominatorTreeBuilder').DominatorNode;
-
   const parser = new HeapSnapshotParser();
   parser.feedChunk(chunks);
   const nodes = parser.parseNodes();
@@ -1246,7 +1415,7 @@ async function parseSnapshotMaps(chunks: string[]): Promise<SnapshotMaps> {
 /** Validated v8_object_compare arguments. */
 function parseObjectCompareArgs(args: ToolArgs): {
   objectIds: number[];
-  anotherSnapshotId: string | undefined;
+  hasAnotherSnapshot: boolean;
   anotherObjectIds: number[] | undefined;
   minDeltaBytes: number;
 } {
@@ -1266,8 +1435,13 @@ function parseObjectCompareArgs(args: ToolArgs): {
     typeof args.anotherSnapshotId === 'string' && args.anotherSnapshotId.length > 0
       ? args.anotherSnapshotId
       : undefined;
+  const anotherFilePath: string | undefined =
+    typeof args.anotherFilePath === 'string' && args.anotherFilePath.length > 0
+      ? args.anotherFilePath
+      : undefined;
+  const hasAnotherSnapshot = anotherSnapshotId !== undefined || anotherFilePath !== undefined;
 
-  const anotherObjectIds: number[] | undefined = anotherSnapshotId
+  const anotherObjectIds: number[] | undefined = hasAnotherSnapshot
     ? Array.isArray(args.anotherObjectIds)
       ? (args.anotherObjectIds.filter(
           (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0,
@@ -1275,7 +1449,7 @@ function parseObjectCompareArgs(args: ToolArgs): {
       : undefined
     : undefined;
 
-  if (anotherSnapshotId && !anotherObjectIds) {
+  if (hasAnotherSnapshot && !anotherObjectIds) {
     throw new Error('anotherObjectIds is required when anotherSnapshotId is provided');
   }
   if (anotherObjectIds && anotherObjectIds.length !== objectIds.length) {
@@ -1287,5 +1461,5 @@ function parseObjectCompareArgs(args: ToolArgs): {
   const minDeltaBytes =
     typeof args.minDeltaBytes === 'number' && args.minDeltaBytes >= 0 ? args.minDeltaBytes : 1024;
 
-  return { objectIds, anotherSnapshotId, anotherObjectIds, minDeltaBytes };
+  return { objectIds, hasAnotherSnapshot, anotherObjectIds, minDeltaBytes };
 }

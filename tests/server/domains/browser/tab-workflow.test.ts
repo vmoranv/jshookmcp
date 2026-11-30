@@ -428,6 +428,121 @@ describe('TabWorkflowHandlers — action=open without alias', () => {
     expect(body.pageId).toBe('tab-iso');
   });
 
+  it('reuses a named isolated context for tabs opened with the same name', async () => {
+    const firstPage = createPage();
+    const secondPage = createPage();
+    const context = {
+      newPage: vi.fn().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(secondPage),
+    };
+    const browser = {
+      newPage: vi.fn(),
+      pages: vi.fn(async () => [firstPage, secondPage]),
+      createBrowserContext: vi.fn(async () => context),
+    };
+    pageController.getBrowser.mockResolvedValue(browser);
+    registry.registerPage.mockReturnValueOnce('tab-named-1').mockReturnValueOnce('tab-named-2');
+
+    const first = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        url: buildTestUrl('named-one', { suffix: 'test', path: '/' }),
+        isolatedContext: 'tab-workflow-shared',
+        background: true,
+      }),
+    );
+    const second = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        url: buildTestUrl('named-two', { suffix: 'test', path: '/' }),
+        isolatedContext: 'tab-workflow-shared',
+        background: true,
+      }),
+    );
+
+    expect(browser.createBrowserContext).toHaveBeenCalledOnce();
+    expect(context.newPage).toHaveBeenCalledTimes(2);
+    expect(browser.newPage).not.toHaveBeenCalled();
+    expect(first).toMatchObject({
+      success: true,
+      isolatedContext: true,
+      isolatedContextName: 'tab-workflow-shared',
+      isolatedContextReused: false,
+    });
+    expect(second).toMatchObject({
+      success: true,
+      isolatedContext: true,
+      isolatedContextName: 'tab-workflow-shared',
+      isolatedContextReused: true,
+    });
+  });
+
+  it('creates a fresh anonymous context for each isolatedContext=true call', async () => {
+    const firstPage = createPage();
+    const secondPage = createPage();
+    const firstContext = { newPage: vi.fn(async () => firstPage) };
+    const secondContext = { newPage: vi.fn(async () => secondPage) };
+    const browser = {
+      newPage: vi.fn(),
+      pages: vi.fn(async () => [firstPage, secondPage]),
+      createBrowserContext: vi
+        .fn()
+        .mockResolvedValueOnce(firstContext)
+        .mockResolvedValueOnce(secondContext),
+    };
+    pageController.getBrowser.mockResolvedValue(browser);
+    registry.registerPage.mockReturnValueOnce('tab-fresh-1').mockReturnValueOnce('tab-fresh-2');
+
+    const first = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        isolatedContext: true,
+        background: true,
+      }),
+    );
+    const second = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        isolatedContext: true,
+        background: true,
+      }),
+    );
+
+    expect(browser.createBrowserContext).toHaveBeenCalledTimes(2);
+    expect(first.isolatedContextName).toBeUndefined();
+    expect(second.isolatedContextName).toBeUndefined();
+    expect(first.isolatedContextReused).toBe(false);
+    expect(second.isolatedContextReused).toBe(false);
+  });
+
+  it('rejects named isolated contexts on the camoufox driver', async () => {
+    activeDriver = 'camoufox';
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        isolatedContext: 'shared-on-camoufox',
+      }),
+    );
+
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('Named isolatedContext "shared-on-camoufox"');
+    expect(body.error).toContain('Camoufox');
+  });
+
+  it('rejects an empty or non-boolean isolatedContext', async () => {
+    const empty = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({ action: 'open', isolatedContext: '   ' }),
+    );
+    const numeric = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({ action: 'open', isolatedContext: 7 }),
+    );
+
+    expect(empty.success).toBe(false);
+    expect(empty.error).toContain('boolean or a non-empty context name');
+    expect(numeric.success).toBe(false);
+    expect(numeric.error).toContain('boolean or a non-empty context name');
+  });
+
   it('opens a camoufox tab without aliasing it', async () => {
     activeDriver = 'camoufox';
     const newPage = createPage({

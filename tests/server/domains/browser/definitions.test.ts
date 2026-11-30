@@ -632,7 +632,10 @@ describe('browser tool definitions', () => {
       expect(background.type).toBe('boolean');
       expect(background.default).toBe(false);
       const isolatedContext = getSchemaProperty<Record<string, unknown>>(tool, 'isolatedContext');
-      expect(isolatedContext.type).toBe('boolean');
+      expect(isolatedContext.anyOf).toEqual([
+        { type: 'boolean' },
+        { type: 'string', minLength: 1 },
+      ]);
       expect(isolatedContext.default).toBe(false);
       const timeout = getSchemaProperty<Record<string, unknown>>(tool, 'timeout');
       expect(timeout.type).toBe('number');

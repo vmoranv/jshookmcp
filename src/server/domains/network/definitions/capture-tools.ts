@@ -81,23 +81,38 @@ export const captureTools: Tool[] = [
         'includeStatic',
         'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)',
         { default: true },
+      )
+      .boolean(
+        'includePreservedRequests',
+        'Also return requests preserved from the last 3 main-frame navigations (oldest first, before live requests).',
+        { default: false },
       ),
   ),
   tool('network_get_request', (t) =>
     t
       .desc(
-        'Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body.',
+        'Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body. When requestId is omitted, returns the latest captured request (there is no DevTools panel-selection concept). Set requestFilePath/responseFilePath to write the request body and response body to files instead of returning the response body inline.',
       )
-      .string('requestId', 'Request ID (from network_get_requests)')
+      .string(
+        'requestId',
+        'Request ID (from network_get_requests). Omit to get the latest captured request.',
+      )
       .boolean('includeBody', 'Include the response body (bounded by bodyMaxSize)', {
         default: true,
       })
-      .number('bodyMaxSize', 'Maximum response body size in bytes', {
+      .number('bodyMaxSize', 'Maximum request/response body size in bytes', {
         default: 100000,
         minimum: 1,
         maximum: 20000000,
       })
-      .required('requestId'),
+      .string(
+        'requestFilePath',
+        'Write the captured request body (postData) to this file instead of returning it inline. Returns {filePath,sizeBytes}.',
+      )
+      .string(
+        'responseFilePath',
+        'Write the response body to this file. Returns {filePath,sizeBytes}. Binary (non-UTF-8) bodies are rejected.',
+      ),
   ),
   tool('network_get_response_body', (t) =>
     t

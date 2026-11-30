@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { a11yToolDefinitions } from '@server/domains/devtools/definitions.a11y';
@@ -45,6 +48,8 @@ interface Payload {
   count?: number;
   truncated?: boolean;
   nodes?: SnapshotNodePayload[];
+  filePath?: string;
+  sizeBytes?: number;
   clicked?: boolean;
   x?: number;
   y?: number;
@@ -212,6 +217,44 @@ describe('devtools_snapshot', () => {
     expect(uidMap?.get('ax-0')).toBe(101);
     expect(uidMap?.get('ax-1')).toBe(102);
     expect(uidMap?.size).toBe(2);
+  });
+
+  it('writes the text snapshot to filePath while keeping the inline nodes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'jshook-snapshot-'));
+    const filePath = join(dir, 'snapshot.txt');
+    try {
+      const axNodes = [
+        axNode({
+          role: 'button',
+          name: 'Submit',
+          backendNodeId: 101,
+          properties: [{ name: 'focusable', value: { type: 'boolean', value: true } }],
+        }),
+        axNode({ role: 'heading', name: 'Title', backendNodeId: 102 }),
+      ];
+      const { ctx } = setup((method) => {
+        if (method === 'Accessibility.enable') return {};
+        if (method === 'Accessibility.getFullAXTree') return { nodes: axNodes };
+        throw new Error(`unexpected CDP method ${method}`);
+      });
+
+      const payload = await readPayload(handleDevtoolsSnapshot(ctx, { filePath }));
+
+      expect(payload.success).toBe(true);
+      expect(payload.nodes).toHaveLength(2);
+      expect(payload.filePath).toBe(filePath);
+
+      const text = await readFile(filePath, 'utf8');
+      expect(payload.sizeBytes).toBe(Buffer.byteLength(text, 'utf8'));
+      expect(text).toContain(`url: ${TEST_URLS.root}`);
+      expect(text).toContain('count: 2');
+      expect(text).toContain('truncated: false');
+      expect(text).toContain('- ax-0 button "Submit"');
+      expect(text).toContain('backendNodeId: 101');
+      expect(text).toContain('focusable: true');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('filters interactive roles and attaches layout boxes', async () => {

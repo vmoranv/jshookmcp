@@ -16,6 +16,15 @@ import type {
 } from '@modules/v8-inspector/HeapSnapshotParser';
 import { argBool, argEnum, argNumber, argStringRequired } from '@server/domains/shared/parse-args';
 import type { ToolArgs } from '@server/types';
+import {
+  readByteSizeRange,
+  readMaxNameLength,
+  readPageWindow,
+  resolveHeapFilter,
+  resolveHeapSnapshotId,
+  sizeInRange,
+  truncateName,
+} from './heap-args';
 import { getSnapshot } from './heap-snapshot';
 
 const DEFAULT_CLASS_NODE_LIMIT = 100;
@@ -27,8 +36,8 @@ const DEFAULT_MAX_PATHS = 10;
 /** Hard cap on BFS expansions so a densely connected heap cannot stall the call. */
 const MAX_PATH_EXPANSIONS = 50_000;
 
-const SORT_FIELDS = new Set(['retainedSize', 'selfSize', 'name'] as const);
-type SortField = 'retainedSize' | 'selfSize' | 'name';
+const SORT_FIELDS = new Set(['retainedSize', 'selfSize', 'name', 'id'] as const);
+type SortField = 'retainedSize' | 'selfSize' | 'name' | 'id';
 
 interface LoadedSnapshot {
   parser: HeapSnapshotParserType;
@@ -85,22 +94,6 @@ function readNodeId(args: ToolArgs): number {
     });
   }
   return value;
-}
-
-function readLimit(args: ToolArgs, fallback: number, max: number): number {
-  const value = argNumber(args, 'limit', fallback);
-  if (!Number.isFinite(value) || value < 1) {
-    return fallback;
-  }
-  return Math.min(Math.trunc(value), max);
-}
-
-function readOffset(args: ToolArgs): number {
-  const value = argNumber(args, 'offset', 0);
-  if (!Number.isFinite(value) || value < 0) {
-    return 0;
-  }
-  return Math.trunc(value);
 }
 
 /** Clamp a positive-integer arg, falling back on absent/invalid input. */
@@ -168,13 +161,21 @@ function compareBySizeAndId(
  * matching across classes.
  */
 export async function handleHeapClassNodes(args: ToolArgs): Promise<Record<string, unknown>> {
-  const snapshotId = argStringRequired(args, 'snapshotId');
+  const snapshotId = await resolveHeapSnapshotId(args);
   const className = argStringRequired(args, 'className');
   const minRetainedSize = argNumber(args, 'minRetainedSize', 0);
-  const limit = readLimit(args, DEFAULT_CLASS_NODE_LIMIT, MAX_CLASS_NODE_LIMIT);
-  const offset = readOffset(args);
+  const retainedRange = readByteSizeRange(args, 'retainedSize');
+  const selfRange = readByteSizeRange(args, 'selfSize');
+  const sortBy: SortField = argEnum(args, 'sortBy', SORT_FIELDS, 'retainedSize') ?? 'retainedSize';
+  const maxNameLength = readMaxNameLength(args);
+  const { limit, offset, pageIdx, pageSize } = readPageWindow(
+    args,
+    DEFAULT_CLASS_NODE_LIMIT,
+    MAX_CLASS_NODE_LIMIT,
+  );
 
-  const { parser, edges } = await loadSnapshot(snapshotId);
+  const { parser, nodes, edges } = await loadSnapshot(snapshotId);
+  const filter = resolveHeapFilter(args, nodes, edges);
   const matched = parser.getNodesByClassName(className);
   const retainedSizes = parser.computeRetainedSizes();
   const edgeCounts = countOutgoingEdges(edges);
@@ -182,8 +183,14 @@ export async function handleHeapClassNodes(args: ToolArgs): Promise<Record<strin
 
   const rows = matched
     .map((node) => toNodeRow(node, retainedSizes, edgeCounts))
-    .filter((row) => row.retainedSize >= floor)
-    .toSorted((left, right) => compareBySizeAndId(left, right, 'retainedSize'));
+    .filter(
+      (row) =>
+        row.retainedSize >= floor &&
+        (retainedRange === undefined || sizeInRange(row.retainedSize, retainedRange)) &&
+        (selfRange === undefined || sizeInRange(row.selfSize, selfRange)) &&
+        (filter.matchedIds === undefined || filter.matchedIds.has(row.id)),
+    )
+    .toSorted((left, right) => compareNodeRows(left, right, sortBy));
 
   return {
     snapshotId,
@@ -191,7 +198,13 @@ export async function handleHeapClassNodes(args: ToolArgs): Promise<Record<strin
     total: rows.length,
     offset,
     limit,
-    nodes: rows.slice(offset, offset + limit),
+    ...(pageIdx > 0 ? { pageIdx, pageSize } : {}),
+    sortBy,
+    nodes: rows
+      .slice(offset, offset + limit)
+      .map((row) => ({ ...row, name: truncateName(row.name, maxNameLength) })),
+    ...(filter.filterName !== undefined ? { filterName: filter.filterName } : {}),
+    ...(filter.limitations.length > 0 ? { limitations: filter.limitations } : {}),
   };
 }
 
@@ -201,8 +214,9 @@ export async function handleHeapClassNodes(args: ToolArgs): Promise<Record<strin
  * queried node.
  */
 export async function handleHeapDominators(args: ToolArgs): Promise<Record<string, unknown>> {
-  const snapshotId = argStringRequired(args, 'snapshotId');
+  const snapshotId = await resolveHeapSnapshotId(args);
   const nodeId = readNodeId(args);
+  const maxNameLength = readMaxNameLength(args);
 
   const { nodes, edges } = await loadSnapshot(snapshotId);
   const byId = buildById(nodes);
@@ -241,7 +255,7 @@ export async function handleHeapDominators(args: ToolArgs): Promise<Record<strin
     if (!current) break;
     chain.push({
       id: current.id,
-      name: current.name,
+      name: truncateName(current.name, maxNameLength),
       selfSize: current.selfSize,
       retainedSize: retainedSizes.get(current.id) ?? current.selfSize,
       chainDepth: chain.length,
@@ -252,11 +266,11 @@ export async function handleHeapDominators(args: ToolArgs): Promise<Record<strin
   return { snapshotId, nodeId: node.id, chain };
 }
 
-function toPathEntry(candidate: ParsedNode, edgeName: string): PathEntry {
+function toPathEntry(candidate: ParsedNode, edgeName: string, maxNameLength: number): PathEntry {
   return {
     id: candidate.id,
-    name: candidate.name,
-    className: candidate.name,
+    name: truncateName(candidate.name, maxNameLength),
+    className: truncateName(candidate.name, maxNameLength),
     edgeName,
   };
 }
@@ -268,10 +282,11 @@ function toPathEntry(candidate: ParsedNode, edgeName: string): PathEntry {
  * previous entry.
  */
 export async function handleHeapRetainingPaths(args: ToolArgs): Promise<Record<string, unknown>> {
-  const snapshotId = argStringRequired(args, 'snapshotId');
+  const snapshotId = await resolveHeapSnapshotId(args);
   const nodeId = readNodeId(args);
   const maxDepth = readPositiveInt(args, 'maxDepth', DEFAULT_MAX_DEPTH);
   const maxPaths = readPositiveInt(args, 'maxPaths', DEFAULT_MAX_PATHS);
+  const maxNameLength = readMaxNameLength(args);
 
   const { nodes, edges } = await loadSnapshot(snapshotId);
   const byId = buildById(nodes);
@@ -301,7 +316,7 @@ export async function handleHeapRetainingPaths(args: ToolArgs): Promise<Record<s
   const queue: PathQueueItem[] = [
     {
       id: node.id,
-      path: [toPathEntry(node, '')],
+      path: [toPathEntry(node, '', maxNameLength)],
       visited: new Set([node.id]),
     },
   ];
@@ -331,7 +346,7 @@ export async function handleHeapRetainingPaths(args: ToolArgs): Promise<Record<s
       if (current.visited.has(retainer.fromId)) continue;
       const retainerNode = byId.get(retainer.fromId);
       if (!retainerNode) continue;
-      const nextPath = [...current.path, toPathEntry(retainerNode, retainer.label)];
+      const nextPath = [...current.path, toPathEntry(retainerNode, retainer.label, maxNameLength)];
       const nextVisited = new Set(current.visited);
       nextVisited.add(retainer.fromId);
       queue.push({ id: retainer.fromId, path: nextPath, visited: nextVisited });
@@ -384,12 +399,84 @@ function matchesNodeQuery(node: ParsedNode, filters: NodeQueryFilters): boolean 
 }
 
 function compareNodeRows(left: HeapNodeRow, right: HeapNodeRow, sortBy: SortField): number {
+  if (sortBy === 'id') {
+    return left.id - right.id;
+  }
   if (sortBy === 'name') {
     return (
       left.name.localeCompare(right.name, undefined, { sensitivity: 'base' }) || left.id - right.id
     );
   }
   return compareBySizeAndId(left, right, sortBy);
+}
+
+interface QueryInputs {
+  readonly classNamePattern: RegExp | undefined;
+  readonly nameNeedle: string | undefined;
+  readonly typeFilter: string | undefined;
+  readonly propertyNeedle: string | undefined;
+  readonly isDetached: boolean | undefined;
+  readonly floor: number;
+}
+
+function readQueryInputs(args: ToolArgs): QueryInputs {
+  const classNameArg = args['className'];
+  if (classNameArg !== undefined && typeof classNameArg !== 'string') {
+    throw new ToolError('VALIDATION', 'className must be a string', {
+      details: { className: classNameArg ?? null },
+    });
+  }
+  const nameIncludes = args['nameIncludes'];
+  const typeArg = args['type'];
+  const propertyNameArg = args['propertyName'];
+  const minRetainedSize = argNumber(args, 'minRetainedSize', 0);
+  return {
+    classNamePattern:
+      typeof classNameArg === 'string' ? compileClassNamePattern(classNameArg) : undefined,
+    nameNeedle: typeof nameIncludes === 'string' ? nameIncludes.toLowerCase() : undefined,
+    typeFilter: typeof typeArg === 'string' ? typeArg : undefined,
+    propertyNeedle: typeof propertyNameArg === 'string' ? propertyNameArg.toLowerCase() : undefined,
+    isDetached: argBool(args, 'isDetached'),
+    floor: Number.isFinite(minRetainedSize) ? minRetainedSize : 0,
+  };
+}
+
+function buildPropertyMatches(
+  edges: ParsedEdge[],
+  needle: string | undefined,
+): Map<number, boolean> | undefined {
+  if (needle === undefined) return undefined;
+  const matches = new Map<number, boolean>();
+  for (const edge of edges) {
+    if (matches.get(edge.fromId) === true) continue;
+    if (String(edge.nameOrIndex).toLowerCase().includes(needle)) {
+      matches.set(edge.fromId, true);
+    }
+  }
+  return matches;
+}
+
+function filterQueryRows(
+  nodes: ParsedNode[],
+  filters: NodeQueryFilters,
+  filter: ReturnType<typeof resolveHeapFilter>,
+  retainedSizes: Map<number, number>,
+  edgeCounts: Map<number, number>,
+  inputs: QueryInputs,
+  retainedRange: ReturnType<typeof readByteSizeRange>,
+  selfRange: ReturnType<typeof readByteSizeRange>,
+): HeapNodeRow[] {
+  const rows: HeapNodeRow[] = [];
+  for (const node of nodes) {
+    if (!matchesNodeQuery(node, filters)) continue;
+    if (filter.matchedIds !== undefined && !filter.matchedIds.has(node.id)) continue;
+    const row = toNodeRow(node, retainedSizes, edgeCounts);
+    if (row.retainedSize < inputs.floor) continue;
+    if (retainedRange !== undefined && !sizeInRange(row.retainedSize, retainedRange)) continue;
+    if (selfRange !== undefined && !sizeInRange(row.selfSize, selfRange)) continue;
+    rows.push(row);
+  }
+  return rows;
 }
 
 /**
@@ -400,61 +487,41 @@ function compareNodeRows(left: HeapNodeRow, right: HeapNodeRow, sortBy: SortFiel
  * outgoing edges.
  */
 export async function handleHeapQueryObjects(args: ToolArgs): Promise<Record<string, unknown>> {
-  const snapshotId = argStringRequired(args, 'snapshotId');
-  const classNameArg = args['className'];
-  const nameIncludes = args['nameIncludes'];
-  const typeArg = args['type'];
-  const propertyNameArg = args['propertyName'];
-  const isDetached = argBool(args, 'isDetached');
-  const minRetainedSize = argNumber(args, 'minRetainedSize', 0);
+  const snapshotId = await resolveHeapSnapshotId(args);
+  const inputs = readQueryInputs(args);
+  const retainedRange = readByteSizeRange(args, 'retainedSize');
+  const selfRange = readByteSizeRange(args, 'selfSize');
   const sortBy: SortField = argEnum(args, 'sortBy', SORT_FIELDS, 'retainedSize') ?? 'retainedSize';
-  const limit = readLimit(args, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT);
-  const offset = readOffset(args);
-
-  if (classNameArg !== undefined && typeof classNameArg !== 'string') {
-    throw new ToolError('VALIDATION', 'className must be a string', {
-      details: { className: classNameArg ?? null },
-    });
-  }
-  const classNamePattern =
-    typeof classNameArg === 'string' ? compileClassNamePattern(classNameArg) : undefined;
-  const nameNeedle = typeof nameIncludes === 'string' ? nameIncludes.toLowerCase() : undefined;
-  const typeFilter = typeof typeArg === 'string' ? typeArg : undefined;
-  const propertyNeedle =
-    typeof propertyNameArg === 'string' ? propertyNameArg.toLowerCase() : undefined;
-  const floor = Number.isFinite(minRetainedSize) ? minRetainedSize : 0;
+  const maxNameLength = readMaxNameLength(args);
+  const { limit, offset, pageIdx, pageSize } = readPageWindow(
+    args,
+    DEFAULT_QUERY_LIMIT,
+    MAX_QUERY_LIMIT,
+  );
 
   const { parser, nodes, edges } = await loadSnapshot(snapshotId);
-
-  let propertyMatches: Map<number, boolean> | undefined;
-  if (propertyNeedle !== undefined) {
-    propertyMatches = new Map<number, boolean>();
-    for (const edge of edges) {
-      if (propertyMatches.get(edge.fromId) === true) continue;
-      if (String(edge.nameOrIndex).toLowerCase().includes(propertyNeedle)) {
-        propertyMatches.set(edge.fromId, true);
-      }
-    }
-  }
-
+  const filter = resolveHeapFilter(args, nodes, edges);
+  const propertyMatches = buildPropertyMatches(edges, inputs.propertyNeedle);
   const retainedSizes = parser.computeRetainedSizes();
   const edgeCounts = countOutgoingEdges(edges);
   const filters: NodeQueryFilters = {
-    classNamePattern,
-    nameNeedle,
-    typeFilter,
-    isDetached,
+    classNamePattern: inputs.classNamePattern,
+    nameNeedle: inputs.nameNeedle,
+    typeFilter: inputs.typeFilter,
+    isDetached: inputs.isDetached,
     propertyMatches,
   };
 
-  const rows: HeapNodeRow[] = [];
-  for (const node of nodes) {
-    if (!matchesNodeQuery(node, filters)) continue;
-    const row = toNodeRow(node, retainedSizes, edgeCounts);
-    if (row.retainedSize < floor) continue;
-    rows.push(row);
-  }
-
+  const rows = filterQueryRows(
+    nodes,
+    filters,
+    filter,
+    retainedSizes,
+    edgeCounts,
+    inputs,
+    retainedRange,
+    selfRange,
+  );
   rows.sort((left, right) => compareNodeRows(left, right, sortBy));
 
   return {
@@ -462,7 +529,12 @@ export async function handleHeapQueryObjects(args: ToolArgs): Promise<Record<str
     total: rows.length,
     offset,
     limit,
+    ...(pageIdx > 0 ? { pageIdx, pageSize } : {}),
     sortBy,
-    nodes: rows.slice(offset, offset + limit),
+    nodes: rows
+      .slice(offset, offset + limit)
+      .map((row) => ({ ...row, name: truncateName(row.name, maxNameLength) })),
+    ...(filter.filterName !== undefined ? { filterName: filter.filterName } : {}),
+    ...(filter.limitations.length > 0 ? { limitations: filter.limitations } : {}),
   };
 }

@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDevtoolsState } from '@server/domains/devtools/cdp';
 import type {
@@ -6,6 +9,7 @@ import type {
   DevtoolsPage,
 } from '@server/domains/devtools/cdp';
 import { handleDevtoolsScreenshot } from '@server/domains/devtools/handlers/logpoints';
+import { getProjectRoot } from '@utils/outputPaths';
 import { getResponseText, parseJson } from '@tests/test-utils';
 import { TEST_URLS } from '@tests/shared/test-urls';
 
@@ -66,6 +70,8 @@ interface ScreenshotPayload {
   mode?: string;
   width?: number;
   height?: number;
+  filePath?: string;
+  sizeBytes?: number;
 }
 
 function captureParams(fake: FakeSession): Record<string, unknown> | undefined {
@@ -183,6 +189,85 @@ describe('devtools_screenshot', () => {
       customDir: 'artifacts/devtools-screenshots/captures',
       ext: 'jpeg',
     });
+  });
+
+  it('writes a webp capture with quality and transparent background to filePath', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'jshook-shot-'));
+    const filePath = join(dir, 'capture.webp');
+    try {
+      const fake = createFakeSession(async (method) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssLayoutViewport: { clientWidth: 640, clientHeight: 480 } };
+        }
+        if (method === 'Page.captureScreenshot') return { data: SCREENSHOT_BASE64 };
+        return {};
+      });
+      const { ctx } = createContext(fake.session);
+
+      const payload = await call(ctx, {
+        format: 'webp',
+        quality: 90,
+        omitBackground: true,
+        filePath,
+      });
+
+      expect(payload).toEqual({
+        success: true,
+        filePath,
+        sizeBytes: Buffer.from(SCREENSHOT_BASE64, 'base64').byteLength,
+        format: 'webp',
+        mode: 'viewport',
+        width: 640,
+        height: 480,
+      });
+      expect(captureParams(fake)).toEqual({
+        format: 'webp',
+        quality: 90,
+        omitBackground: true,
+      });
+      expect(await readFile(filePath)).toEqual(Buffer.from(SCREENSHOT_BASE64, 'base64'));
+      expect(writeArtifactContent).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not forward omitBackground for jpeg captures', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssLayoutViewport: { clientWidth: 320, clientHeight: 200 } };
+      }
+      if (method === 'Page.captureScreenshot') return { data: SCREENSHOT_BASE64 };
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call(ctx, { format: 'jpeg', omitBackground: true });
+
+    expect(payload.success).toBe(true);
+    expect(payload.format).toBe('jpeg');
+    expect(captureParams(fake)).toEqual({ format: 'jpeg' });
+    // Artifact mode still writes through the capture artifact helper.
+    expect(writeArtifactContent).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a filePath outside the allowed output roots', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssLayoutViewport: { clientWidth: 320, clientHeight: 200 } };
+      }
+      if (method === 'Page.captureScreenshot') return { data: SCREENSHOT_BASE64 };
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call(ctx, {
+      filePath: resolve(getProjectRoot(), '..', 'jshook-outside-shot.png'),
+    });
+
+    expect(payload.success).toBe(false);
+    expect(payload.error).toContain('Failed to write screenshot');
+    expect(writeArtifactContent).not.toHaveBeenCalled();
   });
 
   it('fails softly with NOT_FOUND for an unknown uid', async () => {

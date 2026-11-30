@@ -65,6 +65,8 @@ export interface NetworkStatus {
   responseCount: number;
   listenerCount: number;
   cdpSessionActive: boolean;
+  /** Main-frame navigations whose records are still preserved (0-3). */
+  preservedNavigationCount?: number;
 }
 
 export interface NetworkActivity {
@@ -90,7 +92,20 @@ export interface NetworkMonitorLike {
   disable(): Promise<void>;
   isEnabled(): boolean;
   getStatus(): NetworkStatus;
-  getRequests(filter?: { url?: string; method?: string; limit?: number }): NetworkRequest[];
+  getRequests(filter?: {
+    url?: string;
+    method?: string;
+    limit?: number;
+    includePreservedRequests?: boolean;
+  }): NetworkRequest[];
+  getRequest?(
+    requestId: string,
+    options?: { includePreservedRequests?: boolean },
+  ): NetworkRequest | undefined;
+  getPreservedNavigationInfo?(): {
+    preservedNavigationCount: number;
+    navigationArchived: boolean;
+  };
   getResponses(filter?: { url?: string; status?: number; limit?: number }): NetworkResponse[];
   getActivity(requestId: string): NetworkActivity;
   getResponseBody(requestId: string): Promise<NetworkResponseBody | null>;

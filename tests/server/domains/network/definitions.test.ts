@@ -243,6 +243,18 @@ describe('network tool definitions', () => {
     expect(props.offset).toBeDefined();
     expect(props.autoEnable).toBeDefined();
     expect(props.enableExceptions).toBeDefined();
+    expect(props.includePreservedRequests).toBeDefined();
+    expect(props.includePreservedRequests?.type).toBe('boolean');
+  });
+
+  it('network_get_request accepts optional requestId and body file paths', async () => {
+    const tool = findTool('network_get_request');
+    const props = getProperties(tool);
+
+    expect(tool.inputSchema.required ?? []).not.toContain('requestId');
+    expect(props.requestId).toBeDefined();
+    expect(props.requestFilePath).toBeDefined();
+    expect(props.responseFilePath).toBeDefined();
   });
 
   it('performance_trace has action, categories, screenshots, artifactPath', async () => {

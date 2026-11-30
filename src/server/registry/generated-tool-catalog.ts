@@ -7961,6 +7961,267 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_animation',
+      description:
+        'Inspect and control CSS/Web Animations on the active page. Target running animations explicitly with animationIds or omit them to observe animationStarted events for durationMs first. list observes for durationMs and reports each animation with its current time. Playback rate applies globally. The animation CDP session stays attached so playback state is not reverted between calls.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['seek', 'pause', 'play', 'replay', 'set_playback_rate', 'release', 'list'],
+            description: 'Animation operation to perform',
+          },
+          animationIds: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description: 'Animation ids to operate on',
+          },
+          currentTime: {
+            type: 'number',
+            description: 'Seek target in seconds',
+            minimum: 0,
+          },
+          playbackRate: {
+            type: 'number',
+            description: 'Playback rate multiplier (0 pauses playback)',
+            minimum: 0,
+          },
+          durationMs: {
+            type: 'number',
+            description: 'Observation window in milliseconds when collecting animations',
+            default: 100,
+            minimum: 50,
+            maximum: 200,
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_bluetooth',
+      description:
+        'Emulate the Web Bluetooth environment through BluetoothEmulation. enable takes the simulated central state and LE support; simulate_central changes the central state; simulate_peripheral registers a preconnected peripheral; advertisement injects a scan entry; gatt_service adds/removes a service (remove=true selects removeService); gatt_characteristic adds/removes a characteristic or descriptor; gatt_operation simulates the response for a GATT, characteristic or descriptor operation. Every response names the CDP method used; unsupported builds fail with PREREQUISITE.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'enable',
+              'disable',
+              'simulate_central',
+              'simulate_peripheral',
+              'advertisement',
+              'gatt_service',
+              'gatt_characteristic',
+              'gatt_operation',
+            ],
+            description: 'Bluetooth emulation operation',
+          },
+          state: {
+            type: 'string',
+            enum: ['absent', 'powered-off', 'powered-on'],
+            description: 'Simulated central state.',
+          },
+          leSupported: {
+            type: 'boolean',
+            description: 'Simulated central supports low-energy (enable, default true).',
+          },
+          address: {
+            type: 'string',
+            description: 'Peripheral device address, e.g. "09:09:09:09:09:09".',
+          },
+          name: {
+            type: 'string',
+            description: 'Peripheral display name (simulate_peripheral).',
+          },
+          manufacturerData: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                key: {
+                  type: 'integer',
+                  description: 'Bluetooth company identifier.',
+                },
+                data: {
+                  type: 'string',
+                  description: 'Manufacturer-specific bytes, base64-encoded.',
+                },
+              },
+              required: ['key', 'data'],
+            },
+            description: 'Manufacturer data entries (simulate_peripheral).',
+          },
+          knownServiceUuids: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description: 'Service UUIDs the preconnected peripheral exposes (simulate_peripheral).',
+          },
+          entry: {
+            type: 'object',
+            properties: {
+              deviceAddress: {
+                type: 'string',
+                description: 'Address of the advertising device.',
+              },
+              rssi: {
+                type: 'integer',
+                description: 'Received signal strength in dBm.',
+              },
+              scanRecord: {
+                type: 'object',
+                description:
+                  'Scan record: optional name, uuids, appearance, txPower and manufacturerData.',
+                properties: {
+                  name: {
+                    type: 'string',
+                    description: 'Advertised device name.',
+                  },
+                  uuids: {
+                    type: 'array',
+                    items: {
+                      type: 'string',
+                    },
+                    description: 'Service UUIDs.',
+                  },
+                  appearance: {
+                    type: 'integer',
+                    description: 'Device appearance code.',
+                  },
+                  txPower: {
+                    type: 'integer',
+                    description: 'Transmission power.',
+                  },
+                  manufacturerData: {
+                    type: 'array',
+                    description: 'Manufacturer data entries.',
+                    items: {
+                      type: 'object',
+                    },
+                  },
+                },
+              },
+            },
+            description: 'Scan entry reported by advertisement.',
+            required: ['deviceAddress', 'rssi'],
+          },
+          serviceUuid: {
+            type: 'string',
+            description: 'Service UUID to add (gatt_service).',
+          },
+          serviceId: {
+            type: 'string',
+            description: 'Service id returned by an earlier add (gatt_service remove).',
+          },
+          remove: {
+            type: 'boolean',
+            description: 'Remove instead of add (gatt_service, gatt_characteristic).',
+          },
+          characteristicUuid: {
+            type: 'string',
+            description: 'Characteristic UUID to add (gatt_characteristic).',
+          },
+          characteristicId: {
+            type: 'string',
+            description:
+              'Characteristic id for remove, descriptor add, or characteristic operation.',
+          },
+          properties: {
+            type: 'object',
+            properties: {
+              broadcast: {
+                type: 'boolean',
+                description: 'Supports broadcast.',
+              },
+              read: {
+                type: 'boolean',
+                description: 'Supports reads.',
+              },
+              writeWithoutResponse: {
+                type: 'boolean',
+                description: 'Supports writes without response.',
+              },
+              write: {
+                type: 'boolean',
+                description: 'Supports writes with response.',
+              },
+              notify: {
+                type: 'boolean',
+                description: 'Supports notifications.',
+              },
+              indicate: {
+                type: 'boolean',
+                description: 'Supports indications.',
+              },
+              authenticatedSignedWrites: {
+                type: 'boolean',
+                description: 'Supports signed writes.',
+              },
+              extendedProperties: {
+                type: 'boolean',
+                description: 'Supports extended properties.',
+              },
+            },
+            description: 'Characteristic properties (gatt_characteristic add).',
+          },
+          descriptorUuid: {
+            type: 'string',
+            description: 'Descriptor UUID to add (gatt_characteristic).',
+          },
+          descriptorId: {
+            type: 'string',
+            description: 'Descriptor id for remove or descriptor operation.',
+          },
+          type: {
+            type: 'string',
+            enum: [
+              'connection',
+              'discovery',
+              'read',
+              'write',
+              'subscribe-to-notifications',
+              'unsubscribe-from-notifications',
+            ],
+            description: 'GATT/characteristic/descriptor operation type (gatt_operation).',
+          },
+          code: {
+            type: 'integer',
+            description: 'HCI or GATT error code, 0 for success (gatt_operation, default 0).',
+            minimum: 0,
+          },
+          data: {
+            type: 'string',
+            description: 'Operation payload, base64-encoded (gatt_operation read/write).',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_cdp_send',
       description:
         'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
@@ -8057,6 +8318,39 @@ export const GENERATED_TOOL_CATALOG = [
             minimum: 0,
           },
         },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_device_access',
+      description:
+        'Handle DeviceAccess permission prompts. enable/disable toggle the domain, select_prompt answers a DeviceAccess.deviceRequestPrompted event with a chosen device id, and cancel_prompt dismisses it. set_preference is rejected with PREREQUISITE because this protocol version exposes no preference setter.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['enable', 'disable', 'select_prompt', 'cancel_prompt', 'set_preference'],
+            description: 'Device access operation',
+          },
+          id: {
+            type: 'string',
+            description: 'Prompt request id from DeviceAccess.deviceRequestPrompted.',
+          },
+          deviceId: {
+            type: 'string',
+            description: 'Device id chosen from the prompted device list (select_prompt).',
+          },
+        },
+        required: ['action'],
       },
       annotations: {
         readOnlyHint: false,
@@ -8236,9 +8530,75 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_emulation_sensors',
+      description:
+        'Override device orientation and hardware sensors on the active page. Orientation needs alpha, beta and gamma in degrees; clear_orientation restores browser defaults. sensor enables a typed sensor reading with x/y/z axes or a single value (ambient light, proximity); clear_sensor disables that sensor type. Overrides live on the persistent emulation session so they survive later calls.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['orientation', 'clear_orientation', 'sensor', 'clear_sensor'],
+            description: 'Sensor operation to perform',
+          },
+          alpha: {
+            type: 'number',
+            description: 'Orientation alpha in degrees (0-360)',
+          },
+          beta: {
+            type: 'number',
+            description: 'Orientation beta in degrees (-180..180)',
+          },
+          gamma: {
+            type: 'number',
+            description: 'Orientation gamma in degrees (-90..90)',
+          },
+          type: {
+            type: 'string',
+            enum: [
+              'absolute-orientation',
+              'accelerometer',
+              'linear-acceleration',
+              'gyroscope',
+              'magnetometer',
+              'ambient-light-sensor',
+              'proximity',
+            ],
+            description: 'Sensor type to enable or clear',
+          },
+          x: {
+            type: 'number',
+            description: 'Sensor reading on the x axis',
+          },
+          y: {
+            type: 'number',
+            description: 'Sensor reading on the y axis',
+          },
+          z: {
+            type: 'number',
+            description: 'Sensor reading on the z axis',
+          },
+          value: {
+            type: 'number',
+            description: 'Single-value sensor reading (ambient light or proximity)',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_evaluate_script',
       description:
-        'Evaluate JavaScript in the active page. Provide exactly one source: the inline "function" body or "sourcePath" (a local file, max 2 MiB). With format "function" (default) the source is called as a function and "args" may pass accessible element uids as arguments; with format "script" the source is evaluated as a classic script and "args" is rejected. The returned value must be JSON-serializable; it is returned inline unless "filePath" is given, in which case the JSON result is written there. Dialogs opened by the page are handled according to "dialogAction" ("accept", "dismiss", or the text to type into window.prompt). After the action the tool waits for DOM mutations to settle when "waitForStableDom" is true.',
+        'Evaluate JavaScript in the active page. Provide exactly one source: the inline "function" body or "sourcePath" (a local file, max 2 MiB). With format "function" (default) the source is called as a function and "args" may pass accessible element uids as arguments; with format "script" the source is evaluated as a classic script and "args" is rejected. The returned value must be JSON-serializable; it is returned inline unless "filePath" is given, in which case the JSON result is written there. Dialogs opened by the page are handled according to "dialogAction" ("accept", "dismiss", or the text to type into window.prompt). After the action the tool waits for DOM mutations to settle when "waitForStableDom" is true. Set "serviceWorkerId" to evaluate inside a service worker instead; "args" is then rejected and the page-only dialog and DOM options are ignored.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -8266,6 +8626,11 @@ export const GENERATED_TOOL_CATALOG = [
             description:
               'Accessibility snapshot uids passed to the function as element arguments. Only valid with format "function".',
           },
+          serviceWorkerId: {
+            type: 'string',
+            description:
+              'Stable service-worker id from devtools_service_workers action "list" (for example "sw-1"). When set, the source runs in that worker instead of the page; "args" is rejected and "dialogAction"/"waitForStableDom" are ignored.',
+          },
           filePath: {
             type: 'string',
             description:
@@ -8283,6 +8648,40 @@ export const GENERATED_TOOL_CATALOG = [
             default: true,
           },
         },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_event_breakpoints',
+      description:
+        'Manage DevTools instrumentation breakpoints. set installs a breakpoint that pauses before script execution (or before scripts with source maps) and returns its breakpointId. remove accepts either that breakpointId or the eventName. list reports the breakpoints installed on the persistent event-breakpoint session.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['set', 'remove', 'list'],
+            description: 'Event-breakpoint operation to perform',
+          },
+          eventName: {
+            type: 'string',
+            enum: ['beforeScriptExecution', 'beforeScriptWithSourceMapExecution'],
+            description: 'Instrumentation event to pause on',
+          },
+          breakpointId: {
+            type: 'string',
+            description: 'Breakpoint id returned by a previous set call',
+          },
+        },
+        required: ['action'],
       },
       annotations: {
         readOnlyHint: false,
@@ -8426,6 +8825,50 @@ export const GENERATED_TOOL_CATALOG = [
           },
         },
         required: ['id'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_fedcm',
+      description:
+        'Control the FedCM (Federated Credentials Management) browser UI. enable/disable keep the emulation state on a persistent session; dialog resolves a dialog raised by FedCm.dialogShown, where button=confirm or continue accepts the IDP login dialog and button=cancel dismisses it (optionally triggering the cooldown); reset clears any FedCM cooldown so the next sign-in attempt can prompt again.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['enable', 'disable', 'dialog', 'reset'],
+            description: 'FedCM operation',
+          },
+          disableRejectionDelay: {
+            type: 'boolean',
+            description:
+              'Resolve FedCM promise rejections immediately instead of after the browser delay (enable).',
+          },
+          dialogId: {
+            type: 'string',
+            description: 'Dialog id reported by FedCm.dialogShown (dialog).',
+          },
+          button: {
+            type: 'string',
+            enum: ['confirm', 'continue', 'cancel'],
+            description:
+              'Dialog button to activate: confirm/continue accept, cancel dismisses (dialog).',
+          },
+          triggerCooldown: {
+            type: 'boolean',
+            description: 'Start the FedCM cooldown when dismissing (dialog, cancel).',
+          },
+        },
+        required: ['action'],
       },
       annotations: {
         readOnlyHint: false,
@@ -8694,6 +9137,127 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_media_monitor',
+      description:
+        'Observe HTML media player activity for durationMs (default 300). Enables the Media CDP domain, captures player property changes, events, messages, errors and new players, then disables the domain. Events are returned in arrival order.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          durationMs: {
+            type: 'number',
+            description: 'Observation window in milliseconds',
+            default: 300,
+            minimum: 50,
+            maximum: 3000,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_overlay',
+      description:
+        'Control the DevTools overlay on the active page. Address a node by accessibility uid (from devtools_snapshot) or numeric backendNodeId for highlight; grid and flex overlays accept uid and DOM node id arrays. Inspect mode arms the element picker or disables it. Source order and scroll-bottleneck rects toggle their respective visualizations. The underlying CDP session survives across calls so the overlay state stays applied.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'enable',
+              'disable',
+              'highlight',
+              'hide',
+              'inspect_mode',
+              'grid',
+              'flex',
+              'scroll_bottlenecks',
+              'source_order',
+            ],
+            description: 'Overlay operation to perform',
+          },
+          uid: {
+            type: 'string',
+            description: 'Accessibility uid of the node to highlight',
+          },
+          backendNodeId: {
+            type: 'integer',
+            description: 'Backend node id of the node to highlight',
+            minimum: 1,
+          },
+          enabled: {
+            type: 'boolean',
+            description:
+              'Enable (true) or disable (false) inspect mode / source-order highlighting',
+          },
+          mode: {
+            type: 'string',
+            enum: ['searchForNode', 'searchForUAShadowDOM', 'none'],
+            description: 'Inspect mode used when enabled is true',
+          },
+          uids: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description: 'Accessibility uids for grid or flex overlays',
+          },
+          nodeIds: {
+            type: 'array',
+            items: {
+              type: 'integer',
+              minimum: 1,
+            },
+            description: 'DOM node ids for grid or flex overlays',
+          },
+          rects: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                x: {
+                  type: 'number',
+                  description: 'Left edge in CSS pixels',
+                },
+                y: {
+                  type: 'number',
+                  description: 'Top edge in CSS pixels',
+                },
+                width: {
+                  type: 'number',
+                  description: 'Rect width in CSS pixels',
+                },
+                height: {
+                  type: 'number',
+                  description: 'Rect height in CSS pixels',
+                },
+              },
+              required: ['x', 'y', 'width', 'height'],
+            },
+            description: 'Scroll-bottleneck rectangles; omit or pass an empty array to clear them',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_performance_insight',
       description:
         'Summarize a saved Chrome trace into deterministic insights: long tasks, layout shifts, render-blocking and third-party resources, cache hit ratio, LCP phases, and DOM size. Pass traceEvents inline, or tracePath for a JSON trace under the project root or system temp directory; tracePath takes precedence when both are present.',
@@ -8733,6 +9297,50 @@ export const GENERATED_TOOL_CATALOG = [
         destructiveHint: false,
         idempotentHint: false,
         openWorldHint: false,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_preload',
+      description:
+        'Manage speculation rules and the Preload domain. set_rules installs a rule set built from url/ruleType entries, clear removes every installed rule, and enable/disable toggle Preload. Requires a browser build that exposes Preload.setRuleSet; otherwise the call fails with PREREQUISITE. State is kept on a persistent session.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['set_rules', 'clear', 'enable', 'disable'],
+            description: 'Preload operation',
+          },
+          rules: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                url: {
+                  type: 'string',
+                  description: 'Target URL of the speculation rule.',
+                },
+                ruleType: {
+                  type: 'string',
+                  description:
+                    'Optional rule type forwarded to the browser, e.g. prefetch or prerender.',
+                },
+              },
+              required: ['url'],
+            },
+            description: 'Speculation rules installed by set_rules (at least one required).',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
       },
     },
     domain: 'devtools',
@@ -8854,6 +9462,44 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_resize_page',
+      description:
+        'Resize the real Chrome browser window via the browser target (Browser.setWindowBounds), then read back the window bounds and layout viewport. This is not viewport emulation: the OS window actually changes size. Width/height are ignored by Chrome when windowState is maximized or fullscreen.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          width: {
+            type: 'integer',
+            description: 'Window width in pixels (1-10000).',
+            minimum: 1,
+            maximum: 10000,
+          },
+          height: {
+            type: 'integer',
+            description: 'Window height in pixels (1-10000).',
+            minimum: 1,
+            maximum: 10000,
+          },
+          windowState: {
+            type: 'string',
+            enum: ['normal', 'maximized', 'fullscreen'],
+            description: 'Window state to apply along with the size.',
+            default: 'normal',
+          },
+        },
+        required: ['width', 'height'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_screencast_start',
       description:
         'Start a screencast over a persistent CDP session. With captureFormat "frames" (default) page frames are buffered in memory and persisted as a JSON artifact by devtools_screencast_stop; frames mode stops automatically after maxFrames or durationMs. With captureFormat "mp4" Chrome records a video (Chrome 137+) and stop writes the MP4 to filePath, defaulting to artifacts/videos/screencast-<recordingId>.mp4. Requires an active page.',
@@ -8957,7 +9603,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_screenshot',
       description:
-        'Capture the active page as a PNG or JPEG image artifact. Target an accessibility node by uid, the full scrollable page, or the current viewport (default). Returns the artifact path plus the captured pixel dimensions. Requires an active page.',
+        'Capture the active page as a PNG, JPEG, or WebP image. Target an accessibility node by uid, the full scrollable page, or the current viewport (default). Without `filePath` the image is saved as an artifact and the artifact path is returned; with `filePath` the encoded image is written there (must be inside the project root or temp dir) and `filePath` plus `sizeBytes` are returned. Requires an active page.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -8972,21 +9618,211 @@ export const GENERATED_TOOL_CATALOG = [
           },
           format: {
             type: 'string',
-            enum: ['png', 'jpeg'],
+            enum: ['png', 'jpeg', 'webp'],
             description: 'Image format',
             default: 'png',
           },
           quality: {
             type: 'number',
-            description: 'JPEG quality (0-100). Ignored for PNG.',
+            description: 'JPEG/WebP quality (0-100). Ignored for PNG.',
             minimum: 0,
             maximum: 100,
+          },
+          omitBackground: {
+            type: 'boolean',
+            description: 'Capture with a transparent background where supported. Ignored for JPEG.',
+            default: false,
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Write the encoded image to this path instead of an artifact (project root or temp dir).',
           },
         },
       },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_security',
+      description:
+        'Adjust certificate error policy through the Security domain. ignore_cert_errors toggles Security.setIgnoreCertificateErrors; override_cert_errors toggles client-side handling of certificate error events; handle_cert_error answers one certificateError event with certificateAction=continue or cancel. State is kept on a persistent session.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['ignore_cert_errors', 'override_cert_errors', 'handle_cert_error'],
+            description: 'Security operation',
+          },
+          ignore: {
+            type: 'boolean',
+            description: 'Ignore every certificate error (ignore_cert_errors).',
+          },
+          override: {
+            type: 'boolean',
+            description: 'Override certificate errors so the client handles them (override).',
+          },
+          eventId: {
+            type: 'integer',
+            description:
+              'Certificate error event id from a Security.certificateError event (handle_cert_error).',
+            minimum: 0,
+          },
+          certificateAction: {
+            type: 'string',
+            enum: ['continue', 'cancel'],
+            description: 'Action for the certificate error (handle_cert_error).',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_service_worker_lifecycle',
+      description:
+        'Drive ServiceWorker lifecycle events through the ServiceWorker domain. start/skip_waiting address a registration by scopeURL, stop addresses a running worker by versionId, and deliver_push/dispatch_sync inject a push message or sync event into a registration identified by origin and registrationId. Push data is base64-encoded.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['start', 'stop', 'skip_waiting', 'deliver_push', 'dispatch_sync'],
+            description: 'Lifecycle operation',
+          },
+          scopeURL: {
+            type: 'string',
+            description: 'Service worker registration scope URL (start, skip_waiting).',
+          },
+          versionId: {
+            type: 'string',
+            description: 'Service worker version id to stop (stop).',
+          },
+          origin: {
+            type: 'string',
+            description: 'Registration origin (deliver_push, dispatch_sync); defaults to the page.',
+          },
+          registrationId: {
+            type: 'string',
+            description: 'Service worker registration id (deliver_push, dispatch_sync).',
+          },
+          data: {
+            type: 'string',
+            description: 'Push message payload, base64-encoded (deliver_push).',
+          },
+          tag: {
+            type: 'string',
+            description: 'Sync event tag (dispatch_sync).',
+          },
+          lastChance: {
+            type: 'boolean',
+            description: 'Mark the sync event as the last chance (dispatch_sync, default false).',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_service_workers',
+      description:
+        'Inspect extension and page service workers (and, with "includeWorkers", dedicated workers) as independent CDP targets. Action "list" returns stable ids ("sw-1", "sw-2", …) with target id, type, url and title. "attach" opens the worker session and starts buffering console and network activity (up to 500 entries each); "console" and "network" read those buffers; "evaluate" runs an expression in the worker global scope; "detach" stops buffering while keeping the id and history. A worker id is required for every action except "list".',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'console', 'network', 'evaluate', 'attach', 'detach'],
+            description:
+              'Operation to perform. "list" needs no other arguments; all other actions require "serviceWorkerId".',
+          },
+          serviceWorkerId: {
+            type: 'string',
+            description:
+              'Stable worker id from action "list", for example "sw-1". Required for every action except "list".',
+          },
+          includeWorkers: {
+            type: 'boolean',
+            description:
+              'Also list dedicated workers, not only service workers. Only used by action "list".',
+            default: false,
+          },
+          expression: {
+            type: 'string',
+            description:
+              'Expression evaluated in the worker global scope. Provide exactly one of "expression", "function", or "sourcePath".',
+          },
+          function: {
+            type: 'string',
+            description:
+              'JavaScript function expression invoked with no arguments in the worker, e.g. "() => self.location.href". Provide exactly one of "expression", "function", or "sourcePath".',
+          },
+          sourcePath: {
+            type: 'string',
+            description:
+              'Path to a JavaScript file on the MCP server holding a function expression invoked with no arguments in the worker (max 2 MiB). Relative paths resolve from the current working directory.',
+          },
+          timeoutMs: {
+            type: 'number',
+            description:
+              'Maximum time to wait for the evaluated promise, in milliseconds. Only used by action "evaluate".',
+            minimum: 1,
+          },
+          limit: {
+            type: 'number',
+            description:
+              'Maximum number of buffered entries to return, newest last. Defaults to 100 and is capped at 500. Used by "console" and "network".',
+            minimum: 1,
+            maximum: 500,
+          },
+          types: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description:
+              'Only return console entries whose type is one of these values, e.g. "log", "error", "exception". Used by action "console".',
+          },
+          url: {
+            type: 'string',
+            description:
+              'Only return network entries whose URL contains this substring. Used by action "network".',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Path to write the JSON evaluation result to. When omitted the result is returned inline. Used by action "evaluate".',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true,
       },
@@ -9046,6 +9882,63 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_smart_card',
+      description:
+        'Answer SmartCardEmulation requests from the browser. enable/disable toggle the domain; establish/connect/transmit/disconnect/cancel/release report the result of the matching PC/SC call (SCardEstablishContext, SCardConnect, SCardTransmit, SCardDisconnect, SCardCancel, SCardReleaseContext) for a requestId. Transmit data is base64-encoded. Requires a Chrome build with the experimental SmartCardEmulation domain.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'enable',
+              'disable',
+              'establish',
+              'connect',
+              'transmit',
+              'disconnect',
+              'cancel',
+              'release',
+            ],
+            description: 'Smart card emulation operation',
+          },
+          requestId: {
+            type: 'string',
+            description: 'Request id from a SmartCardEmulation event.',
+          },
+          contextId: {
+            type: 'integer',
+            description: 'PC/SC context id returned by SCardEstablishContext (establish).',
+            minimum: 0,
+          },
+          handle: {
+            type: 'integer',
+            description: 'Card handle returned by SCardConnect (connect).',
+            minimum: 0,
+          },
+          activeProtocol: {
+            type: 'string',
+            enum: ['t0', 't1', 'raw'],
+            description: 'Active protocol (connect).',
+          },
+          data: {
+            type: 'string',
+            description: 'APDU response bytes, base64-encoded (transmit).',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_snapshot',
       description:
         'Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.',
@@ -9074,11 +9967,85 @@ export const GENERATED_TOOL_CATALOG = [
               'Attach layout boxes from DOM.getBoxModel (one CDP call per node, capped at 100).',
             default: false,
           },
+          filePath: {
+            type: 'string',
+            description:
+              'Also write the snapshot as text to this path (project root or temp dir). The inline nodes are still returned; filePath and sizeBytes are added.',
+          },
         },
       },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_storage',
+      description:
+        'Inspect and mutate origin-scoped browser storage through the Storage domain. action=usage reports quota and the per-type breakdown; action=clear wipes the listed storageTypes for an origin; shared_list/shared_set/shared_clear operate on Shared Storage entries; trust_tokens lists stored Trust Tokens and clear_trust_tokens removes them for one issuer or for every issuer that currently has tokens. The origin defaults to the active page origin.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'usage',
+              'clear',
+              'shared_list',
+              'shared_set',
+              'shared_clear',
+              'trust_tokens',
+              'clear_trust_tokens',
+            ],
+            description: 'Storage operation',
+          },
+          origin: {
+            type: 'string',
+            description:
+              'Security origin (scheme://host[:port]) to operate on. Defaults to the active page origin. Ignored by trust_tokens and by shared_* when storageKey is set.',
+          },
+          storageTypes: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description:
+              'Storage types cleared by action=clear (default ["all"]). Valid: cookies, file_systems, indexeddb, local_storage, shader_cache, websql, service_workers, cache_storage, storage_buckets, all, other.',
+          },
+          storageKey: {
+            type: 'string',
+            description:
+              'Shared Storage storage key for shared_* actions; when set it is forwarded instead of the owner origin.',
+          },
+          key: {
+            type: 'string',
+            description: 'Shared Storage entry key (shared_set).',
+          },
+          value: {
+            type: 'string',
+            description: 'Shared Storage entry value, possibly empty (shared_set).',
+          },
+          ignoreIfPresent: {
+            type: 'boolean',
+            description:
+              'Do not overwrite an existing Shared Storage entry (shared_set, default false).',
+          },
+          issuer: {
+            type: 'string',
+            description:
+              'Trust Token issuer origin for clear_trust_tokens. Omit to clear every issuer that currently has tokens.',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true,
       },
@@ -22183,13 +23150,14 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'network_get_request',
       description:
-        'Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body.',
+        'Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body. When requestId is omitted, returns the latest captured request (there is no DevTools panel-selection concept). Set requestFilePath/responseFilePath to write the request body and response body to files instead of returning the response body inline.',
       inputSchema: {
         type: 'object',
         properties: {
           requestId: {
             type: 'string',
-            description: 'Request ID (from network_get_requests)',
+            description:
+              'Request ID (from network_get_requests). Omit to get the latest captured request.',
           },
           includeBody: {
             type: 'boolean',
@@ -22198,13 +23166,22 @@ export const GENERATED_TOOL_CATALOG = [
           },
           bodyMaxSize: {
             type: 'number',
-            description: 'Maximum response body size in bytes',
+            description: 'Maximum request/response body size in bytes',
             default: 100000,
             minimum: 1,
             maximum: 20000000,
           },
+          requestFilePath: {
+            type: 'string',
+            description:
+              'Write the captured request body (postData) to this file instead of returning it inline. Returns {filePath,sizeBytes}.',
+          },
+          responseFilePath: {
+            type: 'string',
+            description:
+              'Write the response body to this file. Returns {filePath,sizeBytes}. Binary (non-UTF-8) bodies are rejected.',
+          },
         },
-        required: ['requestId'],
       },
       annotations: {
         readOnlyHint: false,
@@ -22321,6 +23298,12 @@ export const GENERATED_TOOL_CATALOG = [
             description:
               'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)',
             default: true,
+          },
+          includePreservedRequests: {
+            type: 'boolean',
+            description:
+              'Also return requests preserved from the last 3 main-frame navigations (oldest first, before live requests).',
+            default: false,
           },
         },
       },
@@ -28623,7 +29606,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'tab_workflow',
       description:
-        'Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context).',
+        'Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context; pass a name to share that context between tabs).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -28697,8 +29680,17 @@ export const GENERATED_TOOL_CATALOG = [
             default: false,
           },
           isolatedContext: {
-            type: 'boolean',
-            description: 'Open the tab in a separate browser context (action=open)',
+            description:
+              'Open the tab in a separate browser context (action=open). true creates a fresh anonymous context, a non-empty string names a context that is shared by every tab opened with the same name (cookies/storage shared), false uses the default context. Named contexts require the Chrome driver.',
+            anyOf: [
+              {
+                type: 'boolean',
+              },
+              {
+                type: 'string',
+                minLength: 1,
+              },
+            ],
             default: false,
           },
         },
@@ -30125,13 +31117,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_function_retained',
       description:
-        'Find all heap objects retained by functions matching a name pattern. Walks the dominator tree to find objects whose constructor/class name matches the given pattern, then returns each with its retainer chain. Useful for understanding which objects a specific function/class is holding alive.',
+        'Find all heap objects retained by functions matching a name pattern. Walks the dominator tree to find objects whose constructor/class name matches the given pattern, then returns each with its retainer chain. Useful for understanding which objects a specific function/class is holding alive. Accepts a cached snapshotId or a .heapsnapshot filePath.',
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
             description: 'Snapshot ID taken with v8_heap_snapshot_capture',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
           },
           pattern: {
             type: 'string',
@@ -30147,8 +31144,14 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Minimum retained size filter in bytes (default: 0)',
             default: 0,
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['snapshotId', 'pattern'],
+        required: ['pattern'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30168,7 +31171,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_analyze_contexts',
       description:
-        "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB) or a cached imported/captured snapshot. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
+        "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB, loaded and cached on first use) or a cached imported/captured snapshot; snapshotId wins when both are supplied. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -30179,7 +31182,7 @@ export const GENERATED_TOOL_CATALOG = [
           snapshotId: {
             type: 'string',
             description:
-              'Cached imported/captured snapshot ID (alternative to filePath; provide exactly one)',
+              'Cached imported/captured snapshot ID (alternative to filePath; wins when both are supplied)',
           },
           retainedSize: {
             type: 'string',
@@ -30192,8 +31195,8 @@ export const GENERATED_TOOL_CATALOG = [
           },
           maxNameLength: {
             type: 'number',
-            description: 'Truncate names longer than this (default: 50)',
-            default: 50,
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
             minimum: 1,
           },
           pageIdx: {
@@ -30224,13 +31227,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_class_nodes',
       description:
-        'List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size (descending). Each row carries id, name, type, shallow size, retained size, and outgoing edge count. Match is exact; use v8_heap_query_objects for pattern matching. Reads the in-memory snapshot cache only.',
+        'List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size (descending). Each row carries id, name, type, shallow size, retained size, and outgoing edge count. Optional sortBy/retainedSize/selfSize/filterName refine the set and pageIdx/pageSize paginate it. Match is exact; use v8_heap_query_objects for pattern matching. Reads a cached snapshot or a .heapsnapshot filePath.',
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
             description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
           },
           className: {
             type: 'string',
@@ -30241,6 +31249,46 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Minimum retained size in bytes (default: 0)',
             default: 0,
             minimum: 0,
+          },
+          retainedSize: {
+            type: 'string',
+            description:
+              'Inclusive retained-size range: "10KB" (minimum), "1MB-2MB", "-1MB", or "1MB-"',
+          },
+          selfSize: {
+            type: 'string',
+            description: 'Inclusive self-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"',
+          },
+          sortBy: {
+            type: 'string',
+            enum: ['retainedSize', 'selfSize', 'name', 'id'],
+            description: 'Sort field (default: retainedSize descending)',
+            default: 'retainedSize',
+          },
+          filterName: {
+            type: 'string',
+            enum: [
+              'objectsRetainedByDetachedDomNodes',
+              'objectsRetainedByConsole',
+              'objectsRetainedByEventHandlers',
+              'objectsRetainedByContexts',
+              'sharedNativeContext',
+              'noNativeContext',
+              'attributedToSpecificNativeContext',
+            ],
+            description:
+              'DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.',
+          },
+          objectId: {
+            type: 'number',
+            description:
+              'Native-context node id; required when filterName is attributedToSpecificNativeContext',
+          },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
           },
           limit: {
             type: 'number',
@@ -30255,8 +31303,20 @@ export const GENERATED_TOOL_CATALOG = [
             default: 0,
             minimum: 0,
           },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page index, where a page holds `limit` rows (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Rows per page; alias of `limit` (default 100, max 1000)',
+            minimum: 1,
+            maximum: 1000,
+          },
         },
-        required: ['snapshotId', 'className'],
+        required: ['className'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30270,7 +31330,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'v8_heap_diff',
-      description: 'Compare two heap snapshots to find allocation changes.',
+      description:
+        'Compare two heap snapshots to find allocation changes. Each side accepts a cached snapshot id or a .heapsnapshot filePath (the id wins when both are supplied).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -30278,16 +31339,29 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Baseline snapshot ID',
           },
+          beforeFilePath: {
+            type: 'string',
+            description: 'Baseline .heapsnapshot path (alternative to beforeSnapshotId)',
+          },
           afterSnapshotId: {
             type: 'string',
             description: 'Updated snapshot ID',
+          },
+          afterFilePath: {
+            type: 'string',
+            description: 'Updated .heapsnapshot path (alternative to afterSnapshotId)',
           },
           topN: {
             type: 'number',
             description: 'Number of top added/removed nodes to return (default: 50)',
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['beforeSnapshotId', 'afterSnapshotId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30307,7 +31381,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_dominators',
       description:
-        'Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one below it, with shallow/retained size and chainDepth (0 for the queried node). The chain ends at the dominator-tree root and reveals which single owner retains the queried object. Reads the in-memory snapshot cache only.',
+        'Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one below it, with shallow/retained size and chainDepth (0 for the queried node). The chain ends at the dominator-tree root and reveals which single owner retains the queried object. Reads a cached snapshot or a .heapsnapshot filePath.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -30315,12 +31389,23 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Snapshot ID from v8_heap_snapshot_capture',
           },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
+          },
           nodeId: {
             type: 'number',
             description: 'Node ID to trace',
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['snapshotId', 'nodeId'],
+        required: ['nodeId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30335,13 +31420,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_duplicate_strings',
       description:
-        'Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Set maxNodeIds>0 to include that many node ids per group; offset pages through the ranked groups. Reads the in-memory snapshot cache only.',
+        'Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than maxNameLength are returned as a truncated prefix plus their real length. Set maxNodeIds>0 to include that many node ids per group; offset/pageIdx pages through the ranked groups. Reads a cached snapshot or a .heapsnapshot filePath.',
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
             description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
           },
           minCount: {
             type: 'number',
@@ -30362,6 +31452,24 @@ export const GENERATED_TOOL_CATALOG = [
             minimum: 1,
             maximum: 500,
           },
+          offset: {
+            type: 'number',
+            description: 'Number of ranked groups to skip (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page index, where a page holds `limit` groups (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Groups per page; alias of `limit` (default 50, max 500)',
+            minimum: 1,
+            maximum: 500,
+          },
           maxNodeIds: {
             type: 'number',
             description:
@@ -30370,14 +31478,13 @@ export const GENERATED_TOOL_CATALOG = [
             minimum: 0,
             maximum: 1000,
           },
-          offset: {
+          maxNameLength: {
             type: 'number',
-            description: 'Number of ranked groups to skip (default: 0)',
-            default: 0,
-            minimum: 0,
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
           },
         },
-        required: ['snapshotId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30392,7 +31499,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_find_leaks',
       description:
-        'Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects.',
+        'Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects. Accepts a cached snapshotId or a .heapsnapshot filePath; snapshotId wins when both are supplied.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -30400,16 +31507,31 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Snapshot ID to analyze',
           },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
+          },
           minRetainedSize: {
             type: 'number',
             description: 'Minimum retained size in bytes to consider (default: 1MB)',
+          },
+          retainedSize: {
+            type: 'string',
+            description:
+              'Inclusive retained-size range: "10KB" (minimum), "1MB-2MB", "-1MB", or "1MB-"',
           },
           maxResults: {
             type: 'number',
             description: 'Maximum number of leak candidates to return (default: 20)',
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['snapshotId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30425,13 +31547,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_query_objects',
       description:
-        'Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (case-insensitive substring), type, minRetainedSize, propertyName (substring matched against outgoing edge labels), and isDetached. Results are paginated and sorted by retainedSize (default), selfSize, or name. Reads the in-memory snapshot cache only.',
+        'Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (case-insensitive substring), type, minRetainedSize, retainedSize/selfSize ranges, propertyName (substring matched against outgoing edge labels), isDetached, and the DevTools filterName categories. Results are paginated (limit/offset or pageIdx/pageSize) and sorted by retainedSize (default), selfSize, name, or id. Reads a cached snapshot or a .heapsnapshot filePath.',
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
             description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
           },
           className: {
             type: 'string',
@@ -30460,12 +31587,46 @@ export const GENERATED_TOOL_CATALOG = [
             default: 0,
             minimum: 0,
           },
+          retainedSize: {
+            type: 'string',
+            description:
+              'Inclusive retained-size range: "10KB" (minimum), "1MB-2MB", "-1MB", or "1MB-"',
+          },
+          selfSize: {
+            type: 'string',
+            description: 'Inclusive self-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"',
+          },
           sortBy: {
             type: 'string',
-            enum: ['retainedSize', 'selfSize', 'name'],
+            enum: ['retainedSize', 'selfSize', 'name', 'id'],
             description:
-              'Sort field: retainedSize or selfSize descending, name ascending (default: retainedSize)',
+              'Sort field: retainedSize or selfSize descending, name/id ascending (default: retainedSize)',
             default: 'retainedSize',
+          },
+          filterName: {
+            type: 'string',
+            enum: [
+              'objectsRetainedByDetachedDomNodes',
+              'objectsRetainedByConsole',
+              'objectsRetainedByEventHandlers',
+              'objectsRetainedByContexts',
+              'sharedNativeContext',
+              'noNativeContext',
+              'attributedToSpecificNativeContext',
+            ],
+            description:
+              'DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.',
+          },
+          objectId: {
+            type: 'number',
+            description:
+              'Native-context node id; required when filterName is attributedToSpecificNativeContext',
+          },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
           },
           limit: {
             type: 'number',
@@ -30480,8 +31641,19 @@ export const GENERATED_TOOL_CATALOG = [
             default: 0,
             minimum: 0,
           },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page index, where a page holds `limit` rows (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Rows per page; alias of `limit` (default 50, max 1000)',
+            minimum: 1,
+            maximum: 1000,
+          },
         },
-        required: ['snapshotId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30504,6 +31676,11 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Snapshot ID taken with v8_heap_snapshot_capture',
           },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
+          },
           nodeIds: {
             type: 'array',
             items: {
@@ -30515,8 +31692,14 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'number',
             description: 'Maximum steps per chain (default: 50)',
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['snapshotId', 'nodeIds'],
+        required: ['nodeIds'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30532,13 +31715,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_retaining_paths',
       description:
-        'Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at a root; each later entry carries the edge label on the retainer that points at the previous entry. Bounded by maxDepth hops and maxPaths results. Reads the in-memory snapshot cache only.',
+        'Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at a root; each later entry carries the edge label on the retainer that points at the previous entry. Bounded by maxDepth hops and maxPaths results. Reads a cached snapshot or a .heapsnapshot filePath.',
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
             description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
           },
           nodeId: {
             type: 'number',
@@ -30556,8 +31744,14 @@ export const GENERATED_TOOL_CATALOG = [
             default: 10,
             minimum: 1,
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['snapshotId', 'nodeId'],
+        required: ['nodeId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30609,13 +31803,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_snapshot_analyze',
       description:
-        'Analyze a heap snapshot: class histogram (object count/sizes by constructor), statistics (total objects, detached DOM nodes), optional dominator tree, and leak detection.',
+        'Analyze a heap snapshot: class histogram (object count/sizes by constructor), statistics (total objects, detached DOM nodes), optional dominator tree, and leak detection. Accepts a cached snapshotId or a .heapsnapshot filePath; snapshotId wins when both are supplied. filterName applies the DevTools named filters to the histogram.',
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
-            description: 'Snapshot ID',
+            description: 'Snapshot ID from v8_heap_snapshot_capture, import, or filePath',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
           },
           topN: {
             type: 'number',
@@ -30637,8 +31836,32 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'number',
             description: 'Minimum leak size in bytes (default: 1MB)',
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
+          filterName: {
+            type: 'string',
+            enum: [
+              'objectsRetainedByDetachedDomNodes',
+              'objectsRetainedByConsole',
+              'objectsRetainedByEventHandlers',
+              'objectsRetainedByContexts',
+              'sharedNativeContext',
+              'noNativeContext',
+              'attributedToSpecificNativeContext',
+            ],
+            description:
+              'DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.',
+          },
+          objectId: {
+            type: 'number',
+            description:
+              'Native-context node id; required when filterName is attributedToSpecificNativeContext',
+          },
         },
-        required: ['snapshotId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30715,13 +31938,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_snapshot_edges',
       description:
-        "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/pageIdx refine large edge sets; retained-size work is only performed when requested. Reads the in-memory snapshot cache only — capture or import a snapshot in this session first.",
+        "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/retainedSize/selfSize refine large edge sets; pageIdx/pageSize (or limit) paginate them. Reads a cached snapshot or a .heapsnapshot filePath.",
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
             description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
           },
           nodeId: {
             type: 'number',
@@ -30738,6 +31966,18 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'number',
             description: 'Maximum edges to return (default 100, max 1000)',
             default: 100,
+            minimum: 1,
+            maximum: 1000,
+          },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page index, where a page holds `limit` rows (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Rows per page; alias of `limit` (default 100, max 1000)',
             minimum: 1,
             maximum: 1000,
           },
@@ -30758,14 +31998,23 @@ export const GENERATED_TOOL_CATALOG = [
               'Only keep edges whose neighbor retained size is at least this many bytes (default: 0)',
             minimum: 0,
           },
-          pageIdx: {
+          retainedSize: {
+            type: 'string',
+            description:
+              'Inclusive neighbor retained-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"',
+          },
+          selfSize: {
+            type: 'string',
+            description: 'Inclusive neighbor self-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"',
+          },
+          maxNameLength: {
             type: 'number',
-            description: 'Zero-based page index, where a page holds `limit` rows (default: 0)',
-            default: 0,
-            minimum: 0,
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
           },
         },
-        required: ['snapshotId', 'nodeId'],
+        required: ['nodeId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30864,7 +32113,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_snapshot_node',
       description:
-        'Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the "(Detached …)" name marker. Reads the in-memory snapshot cache only — capture a snapshot in this session first.',
+        'Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the "(Detached …)" name marker. Reads a cached snapshot or a .heapsnapshot filePath.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -30872,12 +32121,23 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Snapshot ID from v8_heap_snapshot_capture',
           },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
+          },
           nodeId: {
             type: 'number',
             description: 'Node ID to inspect',
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['snapshotId', 'nodeId'],
+        required: ['nodeId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -30934,13 +32194,17 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_object_compare',
       description:
-        'Compare heap objects by shallow/retained size, class name, and property count. Same-snapshot mode (objectIds only) does all-pairs comparison (n-choose-2). Cross-snapshot mode (anotherSnapshotId + anotherObjectIds) does pairwise A[i]↔B[i] comparison. Use to track object growth over time, find memory regression candidates, or compare leaked vs healthy objects of the same class.',
+        'Compare heap objects by shallow/retained size, class name, and property count. Same-snapshot mode (objectIds only) does all-pairs comparison (n-choose-2). Cross-snapshot mode (anotherSnapshotId + anotherObjectIds) does pairwise A[i]↔B[i] comparison. Use to track object growth over time, find memory regression candidates, or compare leaked vs healthy objects of the same class. Both sides accept a .heapsnapshot filePath instead of an id.',
       inputSchema: {
         type: 'object',
         properties: {
           snapshotId: {
             type: 'string',
             description: 'Primary snapshot ID',
+          },
+          filePath: {
+            type: 'string',
+            description: 'Primary .heapsnapshot path (alternative to snapshotId)',
           },
           objectIds: {
             type: 'array',
@@ -30953,6 +32217,10 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description:
               'Optional: second snapshot ID for cross-snapshot comparison (requires anotherObjectIds)',
+          },
+          anotherFilePath: {
+            type: 'string',
+            description: 'Optional: second .heapsnapshot path (alternative to anotherSnapshotId)',
           },
           anotherObjectIds: {
             type: 'array',
@@ -30967,8 +32235,14 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Minimum delta in bytes to flag as interesting (default: 1024)',
             default: 1024,
           },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 100)',
+            default: 100,
+            minimum: 1,
+          },
         },
-        required: ['snapshotId', 'objectIds'],
+        required: ['objectIds'],
       },
       annotations: {
         readOnlyHint: true,

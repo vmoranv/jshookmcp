@@ -43,16 +43,30 @@ export const logpointTools: Tool[] = [
   tool('devtools_screenshot', (t) =>
     t
       .desc(
-        'Capture the active page as a PNG or JPEG image artifact. Target an accessibility node by ' +
-          'uid, the full scrollable page, or the current viewport (default). Returns the artifact ' +
-          'path plus the captured pixel dimensions. Requires an active page.',
+        'Capture the active page as a PNG, JPEG, or WebP image. Target an accessibility node by ' +
+          'uid, the full scrollable page, or the current viewport (default). Without `filePath` ' +
+          'the image is saved as an artifact and the artifact path is returned; with `filePath` ' +
+          'the encoded image is written there (must be inside the project root or temp dir) and ' +
+          '`filePath` plus `sizeBytes` are returned. Requires an active page.',
       )
       .string('uid', 'Accessibility uid from devtools_snapshot. Captures only that node.')
       .boolean('fullPage', 'Capture the full scrollable page instead of the viewport.', {
         default: false,
       })
-      .enum('format', ['png', 'jpeg'], 'Image format', { default: 'png' })
-      .number('quality', 'JPEG quality (0-100). Ignored for PNG.', { minimum: 0, maximum: 100 })
+      .enum('format', ['png', 'jpeg', 'webp'], 'Image format', { default: 'png' })
+      .number('quality', 'JPEG/WebP quality (0-100). Ignored for PNG.', {
+        minimum: 0,
+        maximum: 100,
+      })
+      .boolean(
+        'omitBackground',
+        'Capture with a transparent background where supported. Ignored for JPEG.',
+        { default: false },
+      )
+      .string(
+        'filePath',
+        'Write the encoded image to this path instead of an artifact (project root or temp dir).',
+      )
       .readOnly()
       .openWorld(),
   ),

@@ -14,7 +14,9 @@ export const scriptToolDefinitions: Tool[] = [
           'inline unless "filePath" is given, in which case the JSON result is written there. ' +
           'Dialogs opened by the page are handled according to "dialogAction" ("accept", ' +
           '"dismiss", or the text to type into window.prompt). After the action the tool waits ' +
-          'for DOM mutations to settle when "waitForStableDom" is true.',
+          'for DOM mutations to settle when "waitForStableDom" is true. Set "serviceWorkerId" ' +
+          'to evaluate inside a service worker instead; "args" is then rejected and the ' +
+          'page-only dialog and DOM options are ignored.',
       )
       .string(
         'function',
@@ -34,6 +36,12 @@ export const scriptToolDefinitions: Tool[] = [
         { type: 'string' },
         'Accessibility snapshot uids passed to the function as element arguments. ' +
           'Only valid with format "function".',
+      )
+      .string(
+        'serviceWorkerId',
+        'Stable service-worker id from devtools_service_workers action "list" (for example ' +
+          '"sw-1"). When set, the source runs in that worker instead of the page; "args" is ' +
+          'rejected and "dialogAction"/"waitForStableDom" are ignored.',
       )
       .string(
         'filePath',

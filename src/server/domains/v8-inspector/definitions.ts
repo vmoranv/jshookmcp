@@ -1,6 +1,26 @@
 import type { Tool } from '@modelcontextprotocol/server';
 import { tool } from '@server/registry/tool-builder';
 
+/** chrome-devtools-mcp-compatible heap-snapshot filter names. */
+const HEAP_FILTER_VALUES = [
+  'objectsRetainedByDetachedDomNodes',
+  'objectsRetainedByConsole',
+  'objectsRetainedByEventHandlers',
+  'objectsRetainedByContexts',
+  'sharedNativeContext',
+  'noNativeContext',
+  'attributedToSpecificNativeContext',
+] as const;
+
+const SNAPSHOT_SOURCE_DESC =
+  'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.';
+const MAX_NAME_LENGTH_DESC = 'Truncate names longer than this (default: 100)';
+const FILTER_NAME_DESC =
+  'DevTools-compatible filter over retained-object categories. Native-context filters are ' +
+  'reported as unsupported (zero matches + limitations) instead of guessed.';
+const OBJECT_ID_DESC =
+  'Native-context node id; required when filterName is attributedToSpecificNativeContext';
+
 export const v8InspectorTools: Tool[] = [
   tool('v8_heap_snapshot_capture', (t) =>
     t
@@ -20,24 +40,34 @@ export const v8InspectorTools: Tool[] = [
     t
       .desc(
         'Analyze a heap snapshot: class histogram (object count/sizes by constructor), ' +
-          'statistics (total objects, detached DOM nodes), optional dominator tree, and leak detection.',
+          'statistics (total objects, detached DOM nodes), optional dominator tree, and leak ' +
+          'detection. Accepts a cached snapshotId or a .heapsnapshot filePath; snapshotId wins ' +
+          'when both are supplied. filterName applies the DevTools named filters to the histogram.',
       )
-      .string('snapshotId', 'Snapshot ID')
+      .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture, import, or filePath')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .number('topN', 'Number of top classes to return in histogram (default: 50)')
       .boolean('includeDominatorTree', 'Include dominator tree in analysis (default: false)')
       .number('depth', 'Dominator tree depth limit (default: 3)')
       .boolean('includeLeakDetection', 'Include memory leak detection (default: false)')
       .number('minLeakSize', 'Minimum leak size in bytes (default: 1MB)')
-      .required('snapshotId')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .enum('filterName', HEAP_FILTER_VALUES, FILTER_NAME_DESC)
+      .number('objectId', OBJECT_ID_DESC)
       .query(),
   ),
   tool('v8_heap_diff', (t) =>
     t
-      .desc('Compare two heap snapshots to find allocation changes.')
+      .desc(
+        'Compare two heap snapshots to find allocation changes. Each side accepts a cached ' +
+          'snapshot id or a .heapsnapshot filePath (the id wins when both are supplied).',
+      )
       .string('beforeSnapshotId', 'Baseline snapshot ID')
+      .string('beforeFilePath', 'Baseline .heapsnapshot path (alternative to beforeSnapshotId)')
       .string('afterSnapshotId', 'Updated snapshot ID')
+      .string('afterFilePath', 'Updated .heapsnapshot path (alternative to afterSnapshotId)')
       .number('topN', 'Number of top added/removed nodes to return (default: 50)')
-      .required('beforeSnapshotId', 'afterSnapshotId')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
       .query(),
   ),
   tool('v8_object_inspect', (t) =>
@@ -64,12 +94,18 @@ export const v8InspectorTools: Tool[] = [
     t
       .desc(
         'Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, ' +
-          'including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects.',
+          'including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects. ' +
+          'Accepts a cached snapshotId or a .heapsnapshot filePath; snapshotId wins when both are supplied.',
       )
       .string('snapshotId', 'Snapshot ID to analyze')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .number('minRetainedSize', 'Minimum retained size in bytes to consider (default: 1MB)')
+      .string(
+        'retainedSize',
+        'Inclusive retained-size range: "10KB" (minimum), "1MB-2MB", "-1MB", or "1MB-"',
+      )
       .number('maxResults', 'Maximum number of leak candidates to return (default: 20)')
-      .required('snapshotId')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
       .query(),
   ),
   tool('v8_heap_retainers', (t) =>
@@ -83,13 +119,15 @@ export const v8InspectorTools: Tool[] = [
           'why a specific object is not being collected.',
       )
       .string('snapshotId', 'Snapshot ID taken with v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .array(
         'nodeIds',
         { type: 'number' },
         'One or more nodeIds to trace (from leak candidates or class histogram)',
       )
       .number('maxSteps', 'Maximum steps per chain (default: 50)')
-      .required('snapshotId', 'nodeIds')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .required('nodeIds')
       .query(),
   ),
   tool('v8_deopt_trace', (t) =>
@@ -169,15 +207,18 @@ export const v8InspectorTools: Tool[] = [
         'Find all heap objects retained by functions matching a name pattern. ' +
           'Walks the dominator tree to find objects whose constructor/class name ' +
           'matches the given pattern, then returns each with its retainer chain. ' +
-          'Useful for understanding which objects a specific function/class is holding alive.',
+          'Useful for understanding which objects a specific function/class is holding alive. ' +
+          'Accepts a cached snapshotId or a .heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID taken with v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .string('pattern', 'Substring to match against heap object names (case-insensitive)')
       .number('maxResults', 'Maximum results to return (default: 50)', { default: 50 })
       .number('minRetainedSize', 'Minimum retained size filter in bytes (default: 0)', {
         default: 0,
       })
-      .required('snapshotId', 'pattern')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .required('pattern')
       .query(),
   ),
   tool('v8_object_compare', (t) =>
@@ -187,13 +228,19 @@ export const v8InspectorTools: Tool[] = [
           'Same-snapshot mode (objectIds only) does all-pairs comparison (n-choose-2). ' +
           'Cross-snapshot mode (anotherSnapshotId + anotherObjectIds) does pairwise A[i]↔B[i] comparison. ' +
           'Use to track object growth over time, find memory regression candidates, ' +
-          'or compare leaked vs healthy objects of the same class.',
+          'or compare leaked vs healthy objects of the same class. Both sides accept a ' +
+          '.heapsnapshot filePath instead of an id.',
       )
       .string('snapshotId', 'Primary snapshot ID')
+      .string('filePath', 'Primary .heapsnapshot path (alternative to snapshotId)')
       .array('objectIds', { type: 'number' }, 'One or more nodeIds to compare (max 50)')
       .string(
         'anotherSnapshotId',
         'Optional: second snapshot ID for cross-snapshot comparison (requires anotherObjectIds)',
+      )
+      .string(
+        'anotherFilePath',
+        'Optional: second .heapsnapshot path (alternative to anotherSnapshotId)',
       )
       .array(
         'anotherObjectIds',
@@ -203,7 +250,8 @@ export const v8InspectorTools: Tool[] = [
       .number('minDeltaBytes', 'Minimum delta in bytes to flag as interesting (default: 1024)', {
         default: 1024,
       })
-      .required('snapshotId', 'objectIds')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .required('objectIds')
       .query(),
   ),
   tool('v8_wasm_inspect', (t) =>
@@ -355,11 +403,12 @@ export const v8InspectorTools: Tool[] = [
           '(direction=out, default) or the incoming references that keep it alive ' +
           '(direction=in). Outgoing rows carry the edge label as toName and the target ' +
           "node's class as toClassName; incoming rows carry fromNodeId/fromName/" +
-          'fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/pageIdx refine ' +
-          'large edge sets; retained-size work is only performed when requested. Reads the ' +
-          'in-memory snapshot cache only — capture or import a snapshot in this session first.',
+          'fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/retainedSize/' +
+          'selfSize refine large edge sets; pageIdx/pageSize (or limit) paginate them. ' +
+          'Reads a cached snapshot or a .heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .number('nodeId', 'Node ID from a class histogram, leak candidate, or retainer chain')
       .enum(
         'direction',
@@ -369,6 +418,14 @@ export const v8InspectorTools: Tool[] = [
       )
       .number('limit', 'Maximum edges to return (default 100, max 1000)', {
         default: 100,
+        minimum: 1,
+        maximum: 1000,
+      })
+      .number('pageIdx', 'Zero-based page index, where a page holds `limit` rows (default: 0)', {
+        default: 0,
+        minimum: 0,
+      })
+      .number('pageSize', 'Rows per page; alias of `limit` (default 100, max 1000)', {
         minimum: 1,
         maximum: 1000,
       })
@@ -387,11 +444,16 @@ export const v8InspectorTools: Tool[] = [
         'Only keep edges whose neighbor retained size is at least this many bytes (default: 0)',
         { minimum: 0 },
       )
-      .number('pageIdx', 'Zero-based page index, where a page holds `limit` rows (default: 0)', {
-        default: 0,
-        minimum: 0,
-      })
-      .required('snapshotId', 'nodeId')
+      .string(
+        'retainedSize',
+        'Inclusive neighbor retained-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"',
+      )
+      .string(
+        'selfSize',
+        'Inclusive neighbor self-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"',
+      )
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .required('nodeId')
       .readOnly(),
   ),
   tool('v8_heap_snapshot_node', (t) =>
@@ -399,12 +461,14 @@ export const v8InspectorTools: Tool[] = [
       .desc(
         'Inspect a single heap-snapshot node: name, className, type, shallow and retained ' +
           'size, incoming/outgoing edge counts, the first 20 outgoing edges, and a ' +
-          'detachedDOMTree flag derived from the "(Detached …)" name marker. Reads the ' +
-          'in-memory snapshot cache only — capture a snapshot in this session first.',
+          'detachedDOMTree flag derived from the "(Detached …)" name marker. Reads a cached ' +
+          'snapshot or a .heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .number('nodeId', 'Node ID to inspect')
-      .required('snapshotId', 'nodeId')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .required('nodeId')
       .readOnly(),
   ),
   tool('v8_heap_duplicate_strings', (t) =>
@@ -413,12 +477,13 @@ export const v8InspectorTools: Tool[] = [
         'Find duplicated string values in a captured heap snapshot. Groups string nodes ' +
           '(string, concatenated string, sliced string) by value, keeps groups with at ' +
           'least minCount occurrences whose individual size is at least minSize bytes, ' +
-          'and ranks them by total shallow size. Values longer than 200 characters are ' +
-          'returned as a 200-character prefix plus their real length. Set maxNodeIds>0 to ' +
-          'include that many node ids per group; offset pages through the ranked groups. ' +
-          'Reads the in-memory snapshot cache only.',
+          'and ranks them by total shallow size. Values longer than maxNameLength are ' +
+          'returned as a truncated prefix plus their real length. Set maxNodeIds>0 to ' +
+          'include that many node ids per group; offset/pageIdx pages through the ranked ' +
+          'groups. Reads a cached snapshot or a .heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .number('minCount', 'Minimum occurrences per value (default 2, min 1)', {
         default: 2,
         minimum: 1,
@@ -432,16 +497,24 @@ export const v8InspectorTools: Tool[] = [
         minimum: 1,
         maximum: 500,
       })
+      .number('offset', 'Number of ranked groups to skip (default: 0)', {
+        default: 0,
+        minimum: 0,
+      })
+      .number('pageIdx', 'Zero-based page index, where a page holds `limit` groups (default: 0)', {
+        default: 0,
+        minimum: 0,
+      })
+      .number('pageSize', 'Groups per page; alias of `limit` (default 50, max 500)', {
+        minimum: 1,
+        maximum: 500,
+      })
       .number(
         'maxNodeIds',
         'Maximum node ids to include per group (default 0 = omit node ids; max 1000)',
         { default: 0, minimum: 0, maximum: 1000 },
       )
-      .number('offset', 'Number of ranked groups to skip (default: 0)', {
-        default: 0,
-        minimum: 0,
-      })
-      .required('snapshotId')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
       .readOnly(),
   ),
   tool('v8_heap_class_nodes', (t) =>
@@ -449,10 +522,13 @@ export const v8InspectorTools: Tool[] = [
       .desc(
         'List the nodes of one constructor/class in a captured heap snapshot, ranked by ' +
           'retained size (descending). Each row carries id, name, type, shallow size, ' +
-          'retained size, and outgoing edge count. Match is exact; use ' +
-          'v8_heap_query_objects for pattern matching. Reads the in-memory snapshot cache only.',
+          'retained size, and outgoing edge count. Optional sortBy/retainedSize/selfSize/' +
+          'filterName refine the set and pageIdx/pageSize paginate it. Match is exact; use ' +
+          'v8_heap_query_objects for pattern matching. Reads a cached snapshot or a ' +
+          '.heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .string(
         'className',
         'Exact class/constructor name, e.g. "Array" or "Detached HTMLDivElement"',
@@ -461,6 +537,20 @@ export const v8InspectorTools: Tool[] = [
         default: 0,
         minimum: 0,
       })
+      .string(
+        'retainedSize',
+        'Inclusive retained-size range: "10KB" (minimum), "1MB-2MB", "-1MB", or "1MB-"',
+      )
+      .string('selfSize', 'Inclusive self-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"')
+      .enum(
+        'sortBy',
+        ['retainedSize', 'selfSize', 'name', 'id'],
+        'Sort field (default: retainedSize descending)',
+        { default: 'retainedSize' },
+      )
+      .enum('filterName', HEAP_FILTER_VALUES, FILTER_NAME_DESC)
+      .number('objectId', OBJECT_ID_DESC)
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
       .number('limit', 'Maximum nodes to return (default 100, max 1000)', {
         default: 100,
         minimum: 1,
@@ -470,7 +560,15 @@ export const v8InspectorTools: Tool[] = [
         default: 0,
         minimum: 0,
       })
-      .required('snapshotId', 'className')
+      .number('pageIdx', 'Zero-based page index, where a page holds `limit` rows (default: 0)', {
+        default: 0,
+        minimum: 0,
+      })
+      .number('pageSize', 'Rows per page; alias of `limit` (default 100, max 1000)', {
+        minimum: 1,
+        maximum: 1000,
+      })
+      .required('className')
       .readOnly(),
   ),
   tool('v8_heap_dominators', (t) =>
@@ -479,12 +577,14 @@ export const v8InspectorTools: Tool[] = [
         'Walk the immediate-dominator chain for one heap node: each step names the node ' +
           'that immediately dominates the one below it, with shallow/retained size and ' +
           'chainDepth (0 for the queried node). The chain ends at the dominator-tree root ' +
-          'and reveals which single owner retains the queried object. Reads the in-memory ' +
-          'snapshot cache only.',
+          'and reveals which single owner retains the queried object. Reads a cached snapshot ' +
+          'or a .heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .number('nodeId', 'Node ID to trace')
-      .required('snapshotId', 'nodeId')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .required('nodeId')
       .readOnly(),
   ),
   tool('v8_heap_retaining_paths', (t) =>
@@ -493,10 +593,11 @@ export const v8InspectorTools: Tool[] = [
         'Find the shortest reference paths from one heap node back to GC roots using ' +
           'reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at ' +
           'a root; each later entry carries the edge label on the retainer that points at ' +
-          'the previous entry. Bounded by maxDepth hops and maxPaths results. Reads the ' +
-          'in-memory snapshot cache only.',
+          'the previous entry. Bounded by maxDepth hops and maxPaths results. Reads a cached ' +
+          'snapshot or a .heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .number('nodeId', 'Node ID to trace back to a root')
       .number('maxDepth', 'Maximum reference hops per path (default 10)', {
         default: 10,
@@ -506,7 +607,8 @@ export const v8InspectorTools: Tool[] = [
         default: 10,
         minimum: 1,
       })
-      .required('snapshotId', 'nodeId')
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
+      .required('nodeId')
       .readOnly(),
   ),
   tool('v8_heap_query_objects', (t) =>
@@ -514,11 +616,13 @@ export const v8InspectorTools: Tool[] = [
       .desc(
         'Search heap-snapshot nodes with combined predicates: className (case-insensitive ' +
           'regular expression), nameIncludes (case-insensitive substring), type, ' +
-          'minRetainedSize, propertyName (substring matched against outgoing edge labels), ' +
-          'and isDetached. Results are paginated and sorted by retainedSize (default), ' +
-          'selfSize, or name. Reads the in-memory snapshot cache only.',
+          'minRetainedSize, retainedSize/selfSize ranges, propertyName (substring matched ' +
+          'against outgoing edge labels), isDetached, and the DevTools filterName categories. ' +
+          'Results are paginated (limit/offset or pageIdx/pageSize) and sorted by retainedSize ' +
+          '(default), selfSize, name, or id. Reads a cached snapshot or a .heapsnapshot filePath.',
       )
       .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
       .string('className', 'Case-insensitive regex matched against the node class/name')
       .string('nameIncludes', 'Case-insensitive substring matched against the node name')
       .string('type', 'Exact heap node type, e.g. "object", "closure", or "string"')
@@ -531,12 +635,20 @@ export const v8InspectorTools: Tool[] = [
         default: 0,
         minimum: 0,
       })
+      .string(
+        'retainedSize',
+        'Inclusive retained-size range: "10KB" (minimum), "1MB-2MB", "-1MB", or "1MB-"',
+      )
+      .string('selfSize', 'Inclusive self-size range: "10KB", "1MB-2MB", "-1MB", or "1MB-"')
       .enum(
         'sortBy',
-        ['retainedSize', 'selfSize', 'name'],
-        'Sort field: retainedSize or selfSize descending, name ascending (default: retainedSize)',
+        ['retainedSize', 'selfSize', 'name', 'id'],
+        'Sort field: retainedSize or selfSize descending, name/id ascending (default: retainedSize)',
         { default: 'retainedSize' },
       )
+      .enum('filterName', HEAP_FILTER_VALUES, FILTER_NAME_DESC)
+      .number('objectId', OBJECT_ID_DESC)
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, { default: 100, minimum: 1 })
       .number('limit', 'Maximum nodes to return (default 50, max 1000)', {
         default: 50,
         minimum: 1,
@@ -546,7 +658,14 @@ export const v8InspectorTools: Tool[] = [
         default: 0,
         minimum: 0,
       })
-      .required('snapshotId')
+      .number('pageIdx', 'Zero-based page index, where a page holds `limit` rows (default: 0)', {
+        default: 0,
+        minimum: 0,
+      })
+      .number('pageSize', 'Rows per page; alias of `limit` (default 50, max 1000)', {
+        minimum: 1,
+        maximum: 1000,
+      })
       .readOnly(),
   ),
   tool('v8_heap_analyze_contexts', (t) =>
@@ -554,7 +673,8 @@ export const v8InspectorTools: Tool[] = [
       .desc(
         'Find closure contexts whose captured fields are dead — variables no live closure can ' +
           'read anymore — and rank them by the retained size of those values. Reads a ' +
-          '`.heapsnapshot` file (max 512 MiB) or a cached imported/captured snapshot. Works on ' +
+          '`.heapsnapshot` file (max 512 MiB, loaded and cached on first use) or a cached ' +
+          'imported/captured snapshot; snapshotId wins when both are supplied. Works on ' +
           "V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are " +
           'filtered by dead-field score and paginated, and scripts whose contexts lack scope ' +
           'metadata are listed separately. Retained-size scores are a ranking heuristic, not ' +
@@ -564,7 +684,7 @@ export const v8InspectorTools: Tool[] = [
       .string('filePath', 'Absolute or cwd-relative .heapsnapshot path to read fresh (max 512 MiB)')
       .string(
         'snapshotId',
-        'Cached imported/captured snapshot ID (alternative to filePath; provide exactly one)',
+        'Cached imported/captured snapshot ID (alternative to filePath; wins when both are supplied)',
       )
       .string(
         'retainedSize',
@@ -572,8 +692,8 @@ export const v8InspectorTools: Tool[] = [
           '"-1MB", or "1MB-"',
       )
       .number('scopeInfoNodeId', 'Only return contexts declared by this ScopeInfo node id')
-      .number('maxNameLength', 'Truncate names longer than this (default: 50)', {
-        default: 50,
+      .number('maxNameLength', MAX_NAME_LENGTH_DESC, {
+        default: 100,
         minimum: 1,
       })
       .number('pageIdx', 'Zero-based page index (default: 0)', { default: 0, minimum: 0 })

@@ -82,6 +82,14 @@ interface CDPResponseBodyPayload {
   base64Encoded: boolean;
 }
 
+interface CDPFrameNavigatedPayload {
+  frame: {
+    id?: string;
+    parentId?: string;
+    url?: string;
+  };
+}
+
 const isObjectRecord = (value: unknown): value is UnknownRecord =>
   typeof value === 'object' && value !== null;
 
@@ -126,6 +134,17 @@ const isResponseBodyPayload = (value: unknown): value is CDPResponseBodyPayload 
   isObjectRecord(value) &&
   typeof value.body === 'string' &&
   typeof value.base64Encoded === 'boolean';
+
+/**
+ * A main-frame navigation signals that the previous document's records are now
+ * history. Subframe navigations keep the current document's records live.
+ */
+const isMainFrameNavigatedPayload = (value: unknown): value is CDPFrameNavigatedPayload => {
+  if (!isObjectRecord(value) || !isObjectRecord(value.frame)) {
+    return false;
+  }
+  return typeof value.frame.id === 'string' && !value.frame.parentId;
+};
 
 const asStringRecord = (value: unknown): Record<string, string> =>
   isObjectRecord(value) ? (value as Record<string, string>) : {};
@@ -195,7 +214,18 @@ export class NetworkMonitor implements NetworkMonitorLike {
   private networkEnabled = false;
   private requests: Map<string, NetworkRequest> = new Map();
   private responses: Map<string, NetworkResponse> = new Map();
+  /**
+   * Record snapshots for the most recent main-frame navigations, oldest first.
+   * Mirrors ConsoleMonitor.preservedNavigations: the live maps are moved (not
+   * copied) so request IDs stay stable and remain retrievable after the
+   * document that produced them is gone.
+   */
+  private preservedNavigations: Array<{
+    requests: Map<string, NetworkRequest>;
+    responses: Map<string, NetworkResponse>;
+  }> = [];
   private readonly MAX_NETWORK_RECORDS = 500;
+  private readonly MAX_PRESERVED_NAVIGATIONS = 3;
   private readonly MAX_INJECTED_RECORDS = 500;
   private readonly JS_RESPONSE_CONCURRENCY = 6;
 
@@ -217,6 +247,7 @@ export class NetworkMonitor implements NetworkMonitorLike {
     requestWillBeSent?: (params: unknown) => void;
     responseReceived?: (params: unknown) => void;
     loadingFinished?: (params: unknown) => void;
+    frameNavigated?: (params: unknown) => void;
   } = {};
 
   constructor(
@@ -257,6 +288,20 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
       logger.info('Network domain enabled');
 
+      try {
+        // Page.frameNavigated is only delivered while the Page domain is
+        // enabled. ConsoleMonitor enables it for its own session, but other
+        // managed targets may never see the domain turned on — without this the
+        // navigation archive would silently never run there.
+        await this.sendCdp('Page.enable', undefined, 3000);
+      } catch (error) {
+        logger.debug(
+          `NetworkMonitor: Page domain unavailable, navigation archiving disabled: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+
       this.networkListeners.requestWillBeSent = (params: unknown) => {
         if (!isRequestWillBeSentPayload(params)) {
           logger.debug('Skipping malformed Network.requestWillBeSent payload');
@@ -283,13 +328,7 @@ export class NetworkMonitor implements NetworkMonitorLike {
         };
 
         this.requests.set(scopedRequestId, request);
-
-        if (this.requests.size > this.MAX_NETWORK_RECORDS) {
-          const firstKey = this.requests.keys().next().value;
-          if (firstKey) {
-            this.requests.delete(firstKey);
-          }
-        }
+        this.trimRequestRecords();
 
         logger.debug(
           `Network request captured: ${params.request.method} ${params.request.url} [${scopedRequestId}]`,
@@ -344,14 +383,7 @@ export class NetworkMonitor implements NetworkMonitorLike {
         }
 
         this.responses.set(scopedRequestId, response);
-
-        if (this.responses.size > this.MAX_NETWORK_RECORDS) {
-          const firstKey = this.responses.keys().next().value;
-          if (firstKey) {
-            this.responses.delete(firstKey);
-            this.skipBodyCapture.delete(firstKey);
-          }
-        }
+        this.trimResponseRecords();
 
         logger.debug(
           `Network response captured: ${params.response.status} ${params.response.url} [${scopedRequestId}]`,
@@ -375,9 +407,17 @@ export class NetworkMonitor implements NetworkMonitorLike {
         });
       };
 
+      this.networkListeners.frameNavigated = (params: unknown) => {
+        if (!isMainFrameNavigatedPayload(params)) {
+          return;
+        }
+        this.archiveNavigationRecords();
+      };
+
       this.cdpSession.on('Network.requestWillBeSent', this.networkListeners.requestWillBeSent);
       this.cdpSession.on('Network.responseReceived', this.networkListeners.responseReceived);
       this.cdpSession.on('Network.loadingFinished', this.networkListeners.loadingFinished);
+      this.cdpSession.on('Page.frameNavigated', this.networkListeners.frameNavigated);
 
       this.networkEnabled = true;
 
@@ -489,6 +529,9 @@ export class NetworkMonitor implements NetworkMonitorLike {
     if (this.networkListeners.loadingFinished) {
       this.cdpSession.off('Network.loadingFinished', this.networkListeners.loadingFinished);
     }
+    if (this.networkListeners.frameNavigated) {
+      this.cdpSession.off('Page.frameNavigated', this.networkListeners.frameNavigated);
+    }
 
     try {
       await this.sendCdp('Network.disable');
@@ -515,11 +558,143 @@ export class NetworkMonitor implements NetworkMonitorLike {
         (key) => this.networkListeners[key as keyof typeof this.networkListeners] !== undefined,
       ).length,
       cdpSessionActive: true,
+      preservedNavigationCount: this.preservedNavigations.length,
     };
   }
 
-  getRequests(filter?: { url?: string; method?: string; limit?: number }): NetworkRequest[] {
-    let requests = Array.from(this.requests.values());
+  /**
+   * Move the live request/response maps into the preserved ring on a main-frame
+   * navigation. Empty live maps are not archived, so a duplicate navigation
+   * event (or a navigation before any traffic) cannot push an empty snapshot or
+   * archive the same records twice.
+   */
+  private archiveNavigationRecords(): void {
+    if (this.requests.size === 0 && this.responses.size === 0) {
+      return;
+    }
+
+    this.preservedNavigations.push({
+      requests: this.requests,
+      responses: this.responses,
+    });
+    this.requests = new Map();
+    this.responses = new Map();
+
+    const overflow = this.preservedNavigations.length - this.MAX_PRESERVED_NAVIGATIONS;
+    if (overflow > 0) {
+      this.preservedNavigations.splice(0, overflow);
+    }
+    this.trimRequestRecords();
+    this.trimResponseRecords();
+    logger.debug(`Network records archived for navigation (${this.preservedNavigations.length})`);
+  }
+
+  /**
+   * Drop the oldest preserved record of the given kind. Returns false when no
+   * preserved record is left to drop, which tells callers to evict live data.
+   */
+  private dropOldestPreservedRequest(): boolean {
+    while (this.preservedNavigations.length > 0) {
+      const oldest = this.preservedNavigations[0]!;
+      const firstKey = oldest.requests.keys().next().value;
+      if (firstKey !== undefined) {
+        oldest.requests.delete(firstKey);
+        oldest.responses.delete(firstKey);
+        this.skipBodyCapture.delete(firstKey);
+        return true;
+      }
+      this.preservedNavigations.shift();
+    }
+    return false;
+  }
+
+  private dropOldestPreservedResponse(): boolean {
+    for (const snapshot of this.preservedNavigations) {
+      const firstKey = snapshot.responses.keys().next().value;
+      if (firstKey !== undefined) {
+        snapshot.responses.delete(firstKey);
+        this.skipBodyCapture.delete(firstKey);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Keep the combined live + preserved request count under the hard cap. */
+  private trimRequestRecords(): void {
+    while (
+      this.requests.size +
+        this.preservedNavigations.reduce((sum, snapshot) => sum + snapshot.requests.size, 0) >
+      this.MAX_NETWORK_RECORDS
+    ) {
+      if (this.dropOldestPreservedRequest()) {
+        continue;
+      }
+      const firstKey = this.requests.keys().next().value;
+      if (firstKey === undefined) {
+        return;
+      }
+      this.requests.delete(firstKey);
+      this.responses.delete(firstKey);
+      this.skipBodyCapture.delete(firstKey);
+    }
+  }
+
+  /** Keep the combined live + preserved response count under the hard cap. */
+  private trimResponseRecords(): void {
+    while (
+      this.responses.size +
+        this.preservedNavigations.reduce((sum, snapshot) => sum + snapshot.responses.size, 0) >
+      this.MAX_NETWORK_RECORDS
+    ) {
+      if (this.dropOldestPreservedResponse()) {
+        continue;
+      }
+      const firstKey = this.responses.keys().next().value;
+      if (firstKey === undefined) {
+        return;
+      }
+      this.responses.delete(firstKey);
+      this.skipBodyCapture.delete(firstKey);
+    }
+  }
+
+  private findPreservedRequest(requestId: string): NetworkRequest | undefined {
+    for (let i = this.preservedNavigations.length - 1; i >= 0; i -= 1) {
+      const request = this.preservedNavigations[i]!.requests.get(requestId);
+      if (request) {
+        return request;
+      }
+    }
+    return undefined;
+  }
+
+  private findPreservedResponse(requestId: string): NetworkResponse | undefined {
+    for (let i = this.preservedNavigations.length - 1; i >= 0; i -= 1) {
+      const response = this.preservedNavigations[i]!.responses.get(requestId);
+      if (response) {
+        return response;
+      }
+    }
+    return undefined;
+  }
+
+  getRequests(filter?: {
+    url?: string;
+    method?: string;
+    limit?: number;
+    includePreservedRequests?: boolean;
+  }): NetworkRequest[] {
+    // Snapshots are stored oldest-first, so flattening them before the live map
+    // yields a chronological merged list.
+    let requests = filter?.includePreservedRequests
+      ? [
+          ...this.preservedNavigations.flatMap((snapshot) =>
+            Array.from(snapshot.requests.values()),
+          ),
+          ...Array.from(this.requests.values()),
+        ]
+      : Array.from(this.requests.values());
 
     if (filter?.url) {
       requests = requests.filter((req) => req.url.includes(filter.url!));
@@ -534,6 +709,27 @@ export class NetworkMonitor implements NetworkMonitorLike {
     }
 
     return requests;
+  }
+
+  getRequest(
+    requestId: string,
+    options?: { includePreservedRequests?: boolean },
+  ): NetworkRequest | undefined {
+    const live = this.requests.get(requestId);
+    if (live || !options?.includePreservedRequests) {
+      return live;
+    }
+    return this.findPreservedRequest(requestId);
+  }
+
+  getPreservedNavigationInfo(): {
+    preservedNavigationCount: number;
+    navigationArchived: boolean;
+  } {
+    return {
+      preservedNavigationCount: this.preservedNavigations.length,
+      navigationArchived: this.preservedNavigations.length > 0,
+    };
   }
 
   getResponses(filter?: { url?: string; status?: number; limit?: number }): NetworkResponse[] {
@@ -559,8 +755,8 @@ export class NetworkMonitor implements NetworkMonitorLike {
     response?: NetworkResponse;
   } {
     return {
-      request: this.requests.get(requestId),
-      response: this.responses.get(requestId),
+      request: this.requests.get(requestId) ?? this.findPreservedRequest(requestId),
+      response: this.responses.get(requestId) ?? this.findPreservedResponse(requestId),
     };
   }
 
@@ -591,8 +787,8 @@ export class NetworkMonitor implements NetworkMonitorLike {
       return cached;
     }
 
-    const request = this.requests.get(requestId);
-    const response = this.responses.get(requestId);
+    const request = this.requests.get(requestId) ?? this.findPreservedRequest(requestId);
+    const response = this.responses.get(requestId) ?? this.findPreservedResponse(requestId);
 
     if (!request) {
       logger.error(
@@ -805,6 +1001,7 @@ export class NetworkMonitor implements NetworkMonitorLike {
   clearRecords(): void {
     this.requests.clear();
     this.responses.clear();
+    this.preservedNavigations = [];
     this.responseBodyCache.clear();
     this.responseBodyCacheSizes.clear();
     this.skipBodyCapture.clear();
@@ -1039,12 +1236,12 @@ export class NetworkMonitor implements NetworkMonitorLike {
       return requestId.slice(sessionId.length + 1);
     }
 
-    const request = this.requests.get(requestId);
+    const request = this.requests.get(requestId) ?? this.findPreservedRequest(requestId);
     if (request?.rawRequestId) {
       return request.rawRequestId;
     }
 
-    const response = this.responses.get(requestId);
+    const response = this.responses.get(requestId) ?? this.findPreservedResponse(requestId);
     if (response?.rawRequestId) {
       return response.rawRequestId;
     }

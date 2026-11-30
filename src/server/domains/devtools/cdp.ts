@@ -110,6 +110,13 @@ export interface DevtoolsState {
   readonly logpointBreakpoints: WeakMap<DevtoolsPage, string[]>;
   /** WebMCP tools observed while the domain was enabled, keyed by tool id. */
   readonly webmcpTools: Map<string, WebmcpToolInfo>;
+  /**
+   * Feature-scoped persistent CDP sessions per page, keyed by a stable feature
+   * name. CDP overrides and event listeners live on the session, so features
+   * such as Overlay, Animation, and event breakpoints must keep one session
+   * alive instead of creating a one-shot session per call.
+   */
+  readonly featureSessions: WeakMap<DevtoolsPage, Map<string, DevtoolsCdpSession>>;
 }
 
 /** Everything a devtools handler needs: lazy page access plus cross-call state. */
@@ -126,6 +133,7 @@ export function createDevtoolsState(): DevtoolsState {
     logpointSessions: new WeakMap<DevtoolsPage, DevtoolsCdpSession>(),
     logpointBreakpoints: new WeakMap<DevtoolsPage, string[]>(),
     webmcpTools: new Map<string, WebmcpToolInfo>(),
+    featureSessions: new WeakMap<DevtoolsPage, Map<string, DevtoolsCdpSession>>(),
   };
 }
 
@@ -192,6 +200,40 @@ export async function withSession<T>(
   } finally {
     await session.detach().catch(() => undefined);
   }
+}
+
+/**
+ * Run `fn` against a CDP session that stays attached for the life of the page,
+ * keyed by `feature`. Use for commands whose effect dies with the session
+ * (overlays, animation playback, event listeners).
+ */
+export async function withFeatureSession<T>(
+  ctx: DevtoolsContext,
+  feature: string,
+  fn: (session: DevtoolsCdpSession, page: DevtoolsPage) => Promise<T>,
+): Promise<T> {
+  const page = await ctx.deps.getPage().catch((error: unknown) => {
+    throw new ToolError('PREREQUISITE', 'No active browser page is available.', {
+      cause: error instanceof Error ? error : undefined,
+    });
+  });
+  let byFeature = ctx.state.featureSessions.get(page);
+  if (byFeature === undefined) {
+    byFeature = new Map();
+    ctx.state.featureSessions.set(page, byFeature);
+  }
+  let session = byFeature.get(feature);
+  if (session === undefined) {
+    try {
+      session = await page.createCDPSession();
+    } catch (error) {
+      throw new ToolError('CONNECTION', `Failed to create a CDP session for ${feature}.`, {
+        cause: error instanceof Error ? error : undefined,
+      });
+    }
+    byFeature.set(feature, session);
+  }
+  return fn(session, page);
 }
 
 /** Narrow an unknown CDP payload to an object (never throws). */

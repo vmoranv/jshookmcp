@@ -49,26 +49,53 @@ export class CoreHandlers {
 
   // ── Network requests ──
 
-  private async getMergedNetworkRequests(): Promise<NetworkRequestPayload[]> {
-    return (await getMergedNetworkRequestsFromMonitor(
+  private async getMergedNetworkRequests(options?: {
+    includePreservedRequests?: boolean;
+  }): Promise<NetworkRequestPayload[]> {
+    const merged = (await getMergedNetworkRequestsFromMonitor(
       this.deps.consoleMonitor,
     )) as NetworkRequestPayload[];
+
+    if (!options?.includePreservedRequests) {
+      return merged;
+    }
+
+    // Preserved (previous-navigation) records are CDP-only, so merge them ahead
+    // of the live list without re-running the injected XHR/Fetch dedup pass.
+    // Ids already present in the live merge are dropped to avoid duplicates.
+    const liveIds = new Set(merged.map((request) => request.requestId));
+    const preserved: NetworkRequestPayload[] = this.deps.consoleMonitor
+      .getNetworkRequests({ includePreservedRequests: true })
+      .filter((request) => !liveIds.has(request.requestId))
+      .map((request) => ({ ...request, captureSource: 'cdp' as const }));
+
+    return [...preserved, ...merged];
+  }
+
+  private getPreservedNetworkNavigationCount(): number {
+    try {
+      return this.deps.consoleMonitor.getNetworkStatus()?.preservedNavigationCount ?? 0;
+    } catch {
+      // Status is advisory here; a bare/mocked monitor must not fail the list.
+      return 0;
+    }
   }
 
   async handleNetworkGetRequests(args: Record<string, unknown>): Promise<ToolResponse> {
     return handleNetworkGetRequests(
-      () => this.getMergedNetworkRequests(),
+      (options) => this.getMergedNetworkRequests(options),
       (options) => ensureNetworkEnabled(this.deps, options),
       buildNotEnabledResponse,
       this.detailedDataManager,
       args,
+      () => this.getPreservedNetworkNavigationCount(),
     );
   }
 
   async handleNetworkGetRequest(args: Record<string, unknown>): Promise<ToolResponse> {
     return handleNetworkGetRequest(
       this.deps,
-      () => this.getMergedNetworkRequests(),
+      (options) => this.getMergedNetworkRequests(options),
       this.detailedDataManager,
       args,
     );

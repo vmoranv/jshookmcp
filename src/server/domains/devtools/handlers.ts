@@ -37,6 +37,25 @@ import { handleDevtoolsCdpSend } from './handlers/gateway';
 import { handleDevtoolsGetConsoleMessage } from './handlers/console';
 import { handleDevtoolsScreenshot, handleDevtoolsSetLogpoints } from './handlers/logpoints';
 import { handleDevtoolsEvaluateScript } from './handlers/script';
+import { handleDevtoolsResizePage } from './handlers/window';
+import { handleDevtoolsServiceWorkers } from './handlers/service-worker';
+import {
+  handleDevtoolsAnimation,
+  handleDevtoolsEmulationSensors,
+  handleDevtoolsEventBreakpoints,
+  handleDevtoolsMediaMonitor,
+  handleDevtoolsOverlay,
+} from './handlers/cdp-graphics';
+import {
+  handleDevtoolsBluetooth,
+  handleDevtoolsDeviceAccess,
+  handleDevtoolsFedcm,
+  handleDevtoolsPreload,
+  handleDevtoolsSecurity,
+  handleDevtoolsServiceWorkerLifecycle,
+  handleDevtoolsSmartCard,
+  handleDevtoolsStorage,
+} from './handlers/cdp-platform';
 import {
   handleDevtoolsLighthouseAudit,
   handleDevtoolsPerformanceInsight,
@@ -140,4 +159,39 @@ export class DevtoolsToolHandlers {
 
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsEvaluateScript = (args: ToolArgs) => handleDevtoolsEvaluateScript(this.ctx, args);
+
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsOverlay = (args: ToolArgs) => handleDevtoolsOverlay(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsAnimation = (args: ToolArgs) => handleDevtoolsAnimation(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsEmulationSensors = (args: ToolArgs) =>
+    handleDevtoolsEmulationSensors(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsEventBreakpoints = (args: ToolArgs) =>
+    handleDevtoolsEventBreakpoints(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsMediaMonitor = (args: ToolArgs) => handleDevtoolsMediaMonitor(this.ctx, args);
+
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsStorage = (args: ToolArgs) => handleDevtoolsStorage(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsServiceWorkerLifecycle = (args: ToolArgs) =>
+    handleDevtoolsServiceWorkerLifecycle(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsFedcm = (args: ToolArgs) => handleDevtoolsFedcm(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsSecurity = (args: ToolArgs) => handleDevtoolsSecurity(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsPreload = (args: ToolArgs) => handleDevtoolsPreload(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsBluetooth = (args: ToolArgs) => handleDevtoolsBluetooth(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsSmartCard = (args: ToolArgs) => handleDevtoolsSmartCard(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsDeviceAccess = (args: ToolArgs) => handleDevtoolsDeviceAccess(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsResizePage = (args: ToolArgs) => handleDevtoolsResizePage(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsServiceWorkers = (args: ToolArgs) => handleDevtoolsServiceWorkers(this.ctx, args);
 }

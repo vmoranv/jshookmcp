@@ -8,6 +8,8 @@ import { R } from '@server/domains/shared/ResponseBuilder';
 import type { ToolResponse } from '@server/types';
 import { NETWORK_SMART_HANDLE_THRESHOLD_BYTES } from '@src/constants';
 import { ToolError } from '@errors/ToolError';
+import { getSafeOutputRoots } from '@utils/outputPaths';
+import { writeOutputFile } from '@utils/safeOutput';
 import type { NetworkHandlerDeps } from './shared';
 import { parseBooleanArg, parseNumberArg } from './shared';
 import { asOptionalString, isObjectRecord, type NetworkRequestPayload } from './network-types';
@@ -270,55 +272,167 @@ interface BodyFields {
   bodyUnavailableReason?: string;
 }
 
-async function loadBody(
+type RawBody = { text: string; base64Encoded: boolean };
+
+async function readResponseBody(
   deps: NetworkHandlerDeps,
   requestId: string,
-  bodyMaxSize: number,
-): Promise<BodyFields> {
+): Promise<RawBody | { unavailableReason: string }> {
   try {
     const result = await deps.consoleMonitor.getResponseBody(requestId);
     if (!result) {
-      return {
-        bodyUnavailable: true,
-        bodyUnavailableReason: 'not_available_yet',
-      };
+      return { unavailableReason: 'not_available_yet' };
     }
-
-    const bodySize = Buffer.byteLength(result.body, 'utf8');
-    const truncated = bodySize > bodyMaxSize;
-    return {
-      body: truncated ? truncateToBytes(result.body, bodyMaxSize) : result.body,
-      bodySize,
-      sizeKB: (bodySize / 1024).toFixed(2),
-      truncated,
-      base64Encoded: result.base64Encoded,
-    };
+    return { text: result.body, base64Encoded: result.base64Encoded };
   } catch (error) {
     // A missing/expired/oversized body must not hide the request metadata.
+    return { unavailableReason: getBodyUnavailableReason(error) };
+  }
+}
+
+function buildBodyFields(
+  result: RawBody | { unavailableReason: string },
+  bodyMaxSize: number,
+): BodyFields {
+  if ('unavailableReason' in result) {
     return {
       bodyUnavailable: true,
-      bodyUnavailableReason: getBodyUnavailableReason(error),
+      bodyUnavailableReason: result.unavailableReason,
     };
   }
+
+  const bodySize = Buffer.byteLength(result.text, 'utf8');
+  const truncated = bodySize > bodyMaxSize;
+  return {
+    body: truncated ? truncateToBytes(result.text, bodyMaxSize) : result.text,
+    bodySize,
+    sizeKB: (bodySize / 1024).toFixed(2),
+    truncated,
+    base64Encoded: result.base64Encoded,
+  };
+}
+
+/**
+ * Decode a CDP response body for text-file output. Base64 payloads are decoded
+ * strictly: binary data is rejected instead of being written as replacement
+ * characters. Inline output keeps the raw base64 string and flag.
+ */
+function decodeBodyForFile(body: RawBody): { text: string; sizeBytes: number } {
+  if (!body.base64Encoded) {
+    return { text: body.text, sizeBytes: Buffer.byteLength(body.text, 'utf8') };
+  }
+
+  const buffer = Buffer.from(body.text, 'base64');
+  const text = buffer.toString('utf8');
+  // Decoding replaces invalid sequences, so a byte-for-byte round-trip detects
+  // non-UTF-8 content without relying on a platform text decoder.
+  if (!Buffer.from(text, 'utf8').equals(buffer)) {
+    throw new ToolError(
+      'VALIDATION',
+      'Response body is binary (not valid UTF-8) and cannot be written as a text file. ' +
+        'Read it inline with network_get_response_body instead.',
+      {
+        toolName: 'network_get_request',
+        details: { binaryBody: true, sizeBytes: buffer.length },
+      },
+    );
+  }
+  return { text, sizeBytes: buffer.length };
+}
+
+async function writeBodyFile(
+  requestedPath: string,
+  text: string,
+  sizeBytes: number,
+  bodyMaxSize: number,
+): Promise<{ filePath: string; sizeBytes: number }> {
+  if (sizeBytes > bodyMaxSize) {
+    throw new ToolError(
+      'VALIDATION',
+      `Body is ${sizeBytes} bytes, exceeding bodyMaxSize (${bodyMaxSize}). ` +
+        'Increase bodyMaxSize to write it to a file.',
+      {
+        toolName: 'network_get_request',
+        details: { bodyTooLarge: true, sizeBytes, bodyMaxSize },
+      },
+    );
+  }
+  const filePath = await writeOutputFile(requestedPath, text, {
+    allowedRoots: getSafeOutputRoots(),
+    allowedRootsDescription: 'project root or system temp directory',
+  });
+  return { filePath, sizeBytes };
+}
+
+/** Newest captured request; ties keep the later entry. */
+function pickLatestRequest(requests: NetworkRequestPayload[]): NetworkRequestPayload | undefined {
+  let latest = requests[0];
+  if (!latest) return undefined;
+  let latestTimestamp =
+    typeof latest.timestamp === 'number' ? latest.timestamp : Number.NEGATIVE_INFINITY;
+
+  for (const request of requests) {
+    const timestamp =
+      typeof request.timestamp === 'number' ? request.timestamp : Number.NEGATIVE_INFINITY;
+    if (timestamp >= latestTimestamp) {
+      latest = request;
+      latestTimestamp = timestamp;
+    }
+  }
+  return latest;
+}
+
+async function attachRequestFile(
+  payload: Record<string, unknown>,
+  requestBody: string | undefined,
+  requestFilePath: string | undefined,
+  bodyMaxSize: number,
+): Promise<void> {
+  if (!requestFilePath) return;
+  if (requestBody === undefined || requestBody.length === 0) {
+    payload.requestFileUnavailable = true;
+    payload.requestFileUnavailableReason = 'no_request_body';
+    return;
+  }
+  payload.requestFile = await writeBodyFile(
+    requestFilePath,
+    requestBody,
+    Buffer.byteLength(requestBody, 'utf8'),
+    bodyMaxSize,
+  );
+}
+
+async function attachResponseFile(
+  payload: Record<string, unknown>,
+  responseBody: RawBody | { unavailableReason: string } | undefined,
+  responseFilePath: string | undefined,
+  bodyMaxSize: number,
+): Promise<void> {
+  if (!responseFilePath || !responseBody) return;
+  if ('unavailableReason' in responseBody) {
+    payload.responseFileUnavailable = true;
+    payload.responseFileUnavailableReason = responseBody.unavailableReason;
+    return;
+  }
+  const decoded = decodeBodyForFile(responseBody);
+  payload.responseFile = await writeBodyFile(
+    responseFilePath,
+    decoded.text,
+    decoded.sizeBytes,
+    bodyMaxSize,
+  );
 }
 
 export async function handleNetworkGetRequest(
   deps: NetworkHandlerDeps,
-  getMergedRequests: () => Promise<NetworkRequestPayload[]>,
+  getMergedRequests: (options?: {
+    includePreservedRequests?: boolean;
+  }) => Promise<NetworkRequestPayload[]>,
   detailedDataManager: { smartHandle: (data: unknown, threshold: number) => unknown },
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   try {
-    const requestId = asOptionalString(args.requestId)?.trim() ?? '';
-    if (!requestId) {
-      return R.fail('requestId parameter is required')
-        .merge({
-          available: false,
-          hint: 'Get a requestId from network_get_requests',
-        })
-        .json();
-    }
-
+    const requestedId = asOptionalString(args.requestId)?.trim();
     const includeBody = parseBooleanArg(args.includeBody, true);
     const bodyMaxSize = parseNumberArg(args.bodyMaxSize, {
       defaultValue: DEFAULT_BODY_MAX_SIZE,
@@ -326,8 +440,27 @@ export async function handleNetworkGetRequest(
       max: MAX_BODY_MAX_SIZE,
       integer: true,
     });
+    const requestFilePath = asOptionalString(args.requestFilePath)?.trim() || undefined;
+    const responseFilePath = asOptionalString(args.responseFilePath)?.trim() || undefined;
 
-    const requests = await getMergedRequests();
+    // Archived (previous-navigation) records are addressable by their stable
+    // requestId, so detail lookup always sees the preserved ring too.
+    const requests = await getMergedRequests({ includePreservedRequests: true });
+    const latest = requestedId && requestedId.length > 0 ? undefined : pickLatestRequest(requests);
+    const requestId =
+      requestedId && requestedId.length > 0 ? requestedId : (latest?.requestId ?? '');
+
+    if (!requestId) {
+      return R.fail('No network requests captured yet')
+        .merge({
+          available: false,
+          hint:
+            'Enable network monitoring (network_enable), then navigate or trigger the target ' +
+            'request before calling network_get_request without a requestId.',
+        })
+        .json();
+    }
+
     const record = requests.find((candidate) => candidate.requestId === requestId);
     const activity = readActivity(deps, requestId);
 
@@ -353,11 +486,20 @@ export async function handleNetworkGetRequest(
     const payload: Record<string, unknown> = {
       requestId,
       available: true,
+      ...(latest ? { selection: 'latest' } : {}),
       ...fields,
     };
 
-    if (includeBody) {
-      Object.assign(payload, await loadBody(deps, requestId, bodyMaxSize));
+    const requestBody =
+      asOptionalString(activityRequest?.postData) ?? asOptionalString(record?.postData);
+    await attachRequestFile(payload, requestBody, requestFilePath, bodyMaxSize);
+
+    const responseBody =
+      includeBody || responseFilePath ? await readResponseBody(deps, requestId) : undefined;
+    await attachResponseFile(payload, responseBody, responseFilePath, bodyMaxSize);
+
+    if (includeBody && responseBody) {
+      Object.assign(payload, buildBodyFields(responseBody, bodyMaxSize));
     }
 
     const processed = await detailedDataManager.smartHandle(

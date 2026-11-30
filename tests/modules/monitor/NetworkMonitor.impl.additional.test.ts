@@ -433,7 +433,7 @@ describe('NetworkMonitor.impl – additional coverage', () => {
       expect(status.enabled).toBe(true);
       expect(status.requestCount).toBe(1);
       expect(status.responseCount).toBe(0);
-      expect(status.listenerCount).toBe(3); // request, response, loading
+      expect(status.listenerCount).toBe(4); // request, response, loading, navigation
       expect(status.cdpSessionActive).toBe(true);
     });
   });

@@ -446,7 +446,7 @@ describe('v8_heap_analyze_contexts handler', () => {
     expect(props).toHaveProperty('maxNameLength');
     expect(props).toHaveProperty('pageIdx');
     expect(props).toHaveProperty('pageSize');
-    expect((props['maxNameLength'] as { default?: unknown }).default).toBe(50);
+    expect((props['maxNameLength'] as { default?: unknown }).default).toBe(100);
     expect((props['pageIdx'] as { default?: unknown }).default).toBe(0);
     expect((props['pageSize'] as { default?: unknown; maximum?: unknown }).default).toBe(10);
     expect((props['pageSize'] as { maximum?: unknown }).maximum).toBe(100);
@@ -564,10 +564,16 @@ describe('v8_heap_analyze_contexts handler', () => {
     expect(body['code']).toBe('VALIDATION');
   });
 
+  it('prefers snapshotId over filePath when both are supplied', async () => {
+    const body = await call({ snapshotId: SNAPSHOT_ID, filePath: snapshotPath });
+    expect(body['success']).toBe(true);
+    expect(body['snapshotId']).toBe(SNAPSHOT_ID);
+    expect(body).not.toHaveProperty('filePath');
+  });
+
   it('validates source, range, and page arguments', async () => {
     const cases: Array<Record<string, unknown>> = [
       {},
-      { filePath: snapshotPath, snapshotId: SNAPSHOT_ID },
       { snapshotId: SNAPSHOT_ID, retainedSize: '10XB' },
       { snapshotId: SNAPSHOT_ID, retainedSize: '2MB-1MB' },
       { snapshotId: SNAPSHOT_ID, retainedSize: '1-2-3' },

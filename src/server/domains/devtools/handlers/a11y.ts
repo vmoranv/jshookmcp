@@ -7,6 +7,8 @@
  */
 
 import { ToolError } from '@errors/ToolError';
+import { getSafeOutputRoots } from '@utils/outputPaths';
+import { writeOutputFile } from '@utils/safeOutput';
 import {
   argArray,
   argBool,
@@ -94,6 +96,37 @@ interface SnapshotNode {
   backendNodeId?: number;
   properties?: Record<string, string>;
   box?: Box;
+}
+
+/**
+ * Render the structured snapshot as stable line-oriented text for callers that
+ * want a file on disk (chrome-devtools-mcp's snapshot output is textual too).
+ */
+function renderSnapshotText(
+  url: string,
+  nodes: readonly SnapshotNode[],
+  truncated: boolean,
+): string {
+  const lines: string[] = [`url: ${url}`, `count: ${nodes.length}`, `truncated: ${truncated}`];
+  for (const node of nodes) {
+    const name = node.name === '' ? '' : ` ${JSON.stringify(node.name)}`;
+    lines.push(`- ${node.uid} ${node.role}${name}${node.ignored ? ' (ignored)' : ''}`);
+    if (node.backendNodeId !== undefined) {
+      lines.push(`    backendNodeId: ${node.backendNodeId}`);
+    }
+    if (node.box !== undefined) {
+      lines.push(
+        `    box: x=${node.box.x} y=${node.box.y} width=${node.box.width} height=${node.box.height}`,
+      );
+    }
+    const properties = Object.entries(node.properties ?? {}).toSorted(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    for (const [key, value] of properties) {
+      lines.push(`    ${key}: ${value}`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 interface FillOutcome {
@@ -603,6 +636,9 @@ export async function handleDevtoolsSnapshot(
     const interactiveOnly = argBool(args, 'interactiveOnly', false);
     const maxNodes = Math.max(1, Math.floor(argNumber(args, 'maxNodes', 300)));
     const includeBox = argBool(args, 'includeBox', false);
+    const requestedPath = argString(args, 'filePath')?.trim();
+    const filePath =
+      requestedPath === undefined || requestedPath === '' ? undefined : requestedPath;
 
     return withSession(ctx.deps, async (session, page) => {
       await session.send('Accessibility.enable').catch((error) => {
@@ -629,7 +665,28 @@ export async function handleDevtoolsSnapshot(
       ctx.state.uidMaps.set(page, uidMap);
       if (includeBox) await attachBoxes(session, nodes);
 
-      return { url: page.url(), count: nodes.length, truncated, nodes };
+      const snapshot = { url: page.url(), count: nodes.length, truncated, nodes };
+      if (filePath === undefined) return snapshot;
+
+      const text = renderSnapshotText(snapshot.url, nodes, truncated);
+      let absolutePath: string;
+      try {
+        absolutePath = await writeOutputFile(filePath, text, {
+          allowedRoots: getSafeOutputRoots(),
+          allowedRootsDescription: 'project root or system temp directory',
+        });
+      } catch (error) {
+        throw new ToolError(
+          'RUNTIME',
+          `Failed to write snapshot to "${filePath}": ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { cause: error instanceof Error ? error : undefined },
+        );
+      }
+
+      // Keep the inline tree as well: uids stay usable without re-reading the file.
+      return { ...snapshot, filePath: absolutePath, sizeBytes: Buffer.byteLength(text, 'utf8') };
     });
   });
 }

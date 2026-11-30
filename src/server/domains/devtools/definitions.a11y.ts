@@ -29,6 +29,11 @@ export const a11yToolDefinitions: Tool[] = [
         'Attach layout boxes from DOM.getBoxModel (one CDP call per node, capped at 100).',
         { default: false },
       )
+      .string(
+        'filePath',
+        'Also write the snapshot as text to this path (project root or temp dir). The inline ' +
+          'nodes are still returned; filePath and sizeBytes are added.',
+      )
       .readOnly()
       .openWorld(),
   ),

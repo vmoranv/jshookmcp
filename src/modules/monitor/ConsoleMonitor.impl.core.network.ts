@@ -10,7 +10,12 @@ import type {
   NetworkStatus,
 } from '@modules/monitor/NetworkMonitor.types';
 
-type NetworkRequestFilter = { url?: string; method?: string; limit?: number };
+type NetworkRequestFilter = {
+  url?: string;
+  method?: string;
+  limit?: number;
+  includePreservedRequests?: boolean;
+};
 type NetworkResponseFilter = { url?: string; status?: number; limit?: number };
 type NetworkRecord = Record<string, unknown>;
 

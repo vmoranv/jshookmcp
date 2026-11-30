@@ -87,7 +87,7 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `framework_state_extract` | Extract React/Vue/Svelte/Solid component state and meta-framework info. |
 | `indexeddb_dump` | Export IndexedDB databases and records. Supports keyRange queries (IDBKeyRange.bound/lower/upper), indexName (query a specific index), count (count-only mode), and cursor pagination (stream large stores in batches). |
 | `js_heap_search` | Search JS heap for strings matching a pattern. |
-| `tab_workflow` | Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context). |
+| `tab_workflow` | Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context; pass a name to share that context between tabs). |
 | `browser_codegen_start` | Start recording browser actions as replayable steps. |
 | `browser_codegen_stop` | Stop recording browser actions and return cleaned replay steps. |
 | `browser_performance_observer` | Atomic primitive: subscribe to PerformanceObserver entry types in the active page and return both buffered and live entries observed during a collection window. Entry types are passed through to PerformanceObserver.observe({ type }) verbatim (e.g. largest-contentful-paint, layout-shift, longtask, event, long-animation-frame); unsupported entry types are skipped silently. One observer per type — the API does not accept multiple types in a single observe() call. |

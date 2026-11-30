@@ -404,10 +404,16 @@ export class ConsoleMonitor {
     responseCount: number;
     listenerCount: number;
     cdpSessionActive: boolean;
+    preservedNavigationCount?: number;
   } {
     return getNetworkStatusCore(this);
   }
-  getNetworkRequests(filter?: { url?: string; method?: string; limit?: number }) {
+  getNetworkRequests(filter?: {
+    url?: string;
+    method?: string;
+    limit?: number;
+    includePreservedRequests?: boolean;
+  }) {
     return getNetworkRequestsCore(this, filter);
   }
   getNetworkResponses(filter?: { url?: string; status?: number; limit?: number }) {

@@ -787,5 +787,20 @@
   "v8_heap_retaining_paths": "用反向边 BFS 找出某个堆节点到 GC 根的最短引用路径。路径从查询节点开始（edgeName 为空）并以根结束；后续每一项携带指向前一项的持有者边标签。受 maxDepth 跳数与 maxPaths 结果数限制。仅读取内存中的快照缓存。",
   "v8_heap_snapshot_import": "把外部 .heapsnapshot 文件导入内存快照缓存，使所有堆查询工具（analyze/edges/duplicates/retainers/…）可直接使用返回的 snapshotId，无需 CDP 会话。支持 Chrome DevTools / Node.js 写出的标准单 JSON 文档与 NDJSON 行格式。文件就地读取，不会复制进 artifacts/，上限 512 MB。用完可用 v8_heap_snapshot_release 从内存释放。",
   "v8_heap_snapshot_release": "从内存缓存释放一个堆快照（等价于 DevTools 的 close_heapsnapshot）。已持久化的产物仍保留在磁盘，list/export 仍可解析；在重新捕获或导入前，堆查询工具会返回 NOT_FOUND。对未缓存的 id 返回 released:false。",
-  "network_get_request": "获取单条捕获请求的完整信息：URL、方法、状态码、MIME、资源类型、时序、请求/响应头、解析后的请求 Cookie（Cookie）与响应 Cookie（Set-Cookie），并可选返回响应体。"
+  "network_get_request": "获取单条捕获请求的完整信息：URL、方法、状态码、MIME、资源类型、时序、请求/响应头、解析后的请求 Cookie（Cookie）与响应 Cookie（Set-Cookie），并可选返回响应体。",
+  "devtools_overlay": "控制当前页面的 DevTools 覆盖层。highlight 可用可访问性快照中的 uid 或数字 backendNodeId 定位节点；grid/flex 接受 uid 与 DOM 节点 id 数组。inspect_mode 启用或关闭元素选择器；source_order 与 scroll_bottlenecks 切换对应可视化。CDP 会话持续存在，覆盖层状态跨调用保留。",
+  "devtools_animation": "检查并控制当前页面的 CSS/Web Animations。可用 animationIds 指定动画，省略时先观察 animationStarted 事件 durationMs。list 在 durationMs 内收集动画并返回当前时间；播放速率全局生效。动画 CDP 会话保持附着，播放状态不会在调用间被重置。",
+  "devtools_emulation_sensors": "覆盖当前页面的设备方向与硬件传感器。orientation 需要 alpha/beta/gamma 角度，clear_orientation 恢复默认；sensor 按类型设置 x/y/z 或单值（环境光、接近度），clear_sensor 关闭该传感器。覆盖值保存在持久 emulation 会话中。",
+  "devtools_event_breakpoints": "管理 DevTools instrumentation 断点。set 在脚本执行前（或带 source map 的脚本执行前）安装断点并返回 breakpointId；remove 接受该 id 或 eventName；list 返回当前持久 event-breakpoint 会话上的断点。",
+  "devtools_media_monitor": "观察 HTML 媒体播放器活动 durationMs（默认 300）。启用 Media CDP 域，收集播放器属性变化、事件、消息、错误与新播放器，然后禁用。事件按到达顺序返回。",
+  "devtools_storage": "通过 Storage 域检查和修改按源隔离的浏览器存储。usage 返回配额与分类用量；clear 清除指定 origin 的 storageTypes；shared_list/shared_set/shared_clear 操作 Shared Storage 条目；trust_tokens 列出 Trust Tokens，clear_trust_tokens 按发行方或全部清除。origin 默认取当前页面源。",
+  "devtools_service_worker_lifecycle": "通过 ServiceWorker 域驱动 Service Worker 生命周期。start/skip_waiting 按 scopeURL 定位注册，stop 按 versionId 停止运行中的 worker，deliver_push/dispatch_sync 按 origin 与 registrationId 注入 push 消息或 sync 事件。Push 数据使用 base64 编码。",
+  "devtools_fedcm": "控制 FedCM（联合凭据管理）浏览器 UI。enable/disable 在持久会话上保持状态；dialog 回应 FedCm.dialogShown 弹窗，button=confirm/continue 接受 IDP 登录，button=cancel 关闭（可选触发冷却）；reset 清除 FedCM 冷却以便下次登录再次提示。",
+  "devtools_security": "通过 Security 域调整证书错误策略。ignore_cert_errors 切换是否忽略证书错误；override_cert_errors 切换客户端证书错误事件处理；handle_cert_error 用一个 certificateError 事件作答（certificateAction=continue 或 cancel）。状态保存在持久会话中。",
+  "devtools_preload": "管理推测规则与 Preload 域。set_rules 用 url/ruleType 条目安装规则集，clear 清除全部规则，enable/disable 切换 Preload。需要暴露 Preload.setRuleSet 的浏览器版本，否则返回 PREREQUISITE。状态保存在持久会话中。",
+  "devtools_bluetooth": "通过 BluetoothEmulation 模拟 Web Bluetooth 环境。enable 设置中央设备状态与 LE 支持；simulate_central 修改中央状态；simulate_peripheral 注册预连接外设；advertisement 注入扫描条目；gatt_service 添加/移除服务（remove=true 选择 removeService）；gatt_characteristic 添加/移除特征或描述符；gatt_operation 模拟 GATT/特征/描述符操作响应。每个响应都会给出所用 CDP 方法；不支持的版本返回 PREREQUISITE。",
+  "devtools_smart_card": "回应浏览器的 SmartCardEmulation 请求。enable/disable 切换域；establish/connect/transmit/disconnect/cancel/release 按 requestId 报告对应 PC/SC 调用（SCardEstablishContext、SCardConnect、SCardTransmit、SCardDisconnect、SCardCancel、SCardReleaseContext）的结果。Transmit 数据使用 base64 编码。需要带实验性 SmartCardEmulation 域的 Chrome 版本。",
+  "devtools_device_access": "处理 DeviceAccess 权限提示。enable/disable 切换域；select_prompt 用指定设备 id 回应 DeviceAccess.deviceRequestPrompted 事件；cancel_prompt 关闭提示。set_preference 会返回 PREREQUISITE，因为当前协议版本没有偏好设置接口。",
+  "devtools_resize_page": "通过浏览器目标（Browser.setWindowBounds）调整真实 Chrome 窗口大小，然后读回窗口边界与布局视口。这不是视口仿真：操作系统窗口会实际改变尺寸。windowState 为 maximized/fullscreen 时 Chrome 会忽略宽高。",
+  "devtools_service_workers": "将扩展与页面 Service Worker（以及 includeWorkers 时的专用 Worker）作为独立 CDP 目标检查。action=list 返回稳定 id（sw-1、sw-2…）及 target id、类型、URL、标题；attach 打开 worker 会话并开始缓冲 console/network（各最多 500 条）；console/network 读取缓冲区；evaluate 在 worker 全局作用域执行表达式；detach 停止缓冲但保留 id 与历史。除 list 外每个 action 都需要 serviceWorkerId。"
 }

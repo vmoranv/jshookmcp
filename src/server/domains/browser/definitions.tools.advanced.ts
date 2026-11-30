@@ -16,7 +16,8 @@ export const advancedBrowserToolDefinitions: Tool[] = [
       .desc(
         'Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" ' +
           'to create a fresh tab without an alias (background=true leaves it unfocused, ' +
-          'isolatedContext=true opens it in a separate browser context).',
+          'isolatedContext=true opens it in a separate browser context; pass a name to share ' +
+          'that context between tabs).',
       )
       .enum(
         'action',
@@ -50,7 +51,13 @@ export const advancedBrowserToolDefinitions: Tool[] = [
         maximum: 120000,
       })
       .boolean('background', 'Open the tab without focusing it (action=open)', { default: false })
-      .boolean('isolatedContext', 'Open the tab in a separate browser context (action=open)', {
+      .prop('isolatedContext', {
+        description:
+          'Open the tab in a separate browser context (action=open). true creates a fresh ' +
+          'anonymous context, a non-empty string names a context that is shared by every tab ' +
+          'opened with the same name (cookies/storage shared), false uses the default context. ' +
+          'Named contexts require the Chrome driver.',
+        anyOf: [{ type: 'boolean' }, { type: 'string', minLength: 1 }],
         default: false,
       })
       .requiredOpenWorld('action'),

@@ -1,0 +1,201 @@
+/**
+ * DevTools-compatible named filters (`filterName`) for heap-snapshot queries.
+ *
+ * DevTools defines "objects retained by X" as the nodes that become unreachable
+ * when every path through X is cut: it BFS-walks the graph from the GC root and
+ * reports the unreached nodes. The filters below reproduce that traversal over
+ * `ParsedNode`/`ParsedEdge` data.
+ *
+ * Native-context attribution (`sharedNativeContext`, `noNativeContext`,
+ * `attributedToSpecificNativeContext`) requires the map/native_context edge
+ * graph the DevTools worker builds; this parser does not expose it. Those
+ * filters report `supported: false` and zero matches instead of guessing.
+ */
+
+import type { ParsedEdge, ParsedNode } from '@modules/v8-inspector/HeapSnapshotParser';
+
+export const HEAP_FILTER_NAMES = new Set([
+  'objectsRetainedByDetachedDomNodes',
+  'objectsRetainedByConsole',
+  'objectsRetainedByEventHandlers',
+  'objectsRetainedByContexts',
+  'sharedNativeContext',
+  'noNativeContext',
+  'attributedToSpecificNativeContext',
+] as const);
+
+export type HeapFilterName =
+  | 'objectsRetainedByDetachedDomNodes'
+  | 'objectsRetainedByConsole'
+  | 'objectsRetainedByEventHandlers'
+  | 'objectsRetainedByContexts'
+  | 'sharedNativeContext'
+  | 'noNativeContext'
+  | 'attributedToSpecificNativeContext';
+
+export interface HeapFilterResolution {
+  /** Node ids that pass the filter (empty when the filter is unsupported). */
+  matchedIds: Set<number>;
+  supported: boolean;
+  /** Non-fatal notes about heuristics or unsupported filters. */
+  limitations: string[];
+}
+
+const NATIVE_CONTEXT_LIMITATION =
+  'Native-context attribution is not available: the snapshot parser does not build the ' +
+  'map/native_context edge graph DevTools uses. Returning zero matches rather than a guess.';
+
+const DETACHED_DOM_LIMITATION =
+  'Objects retained by detached DOM nodes are approximated from V8 name markers ' +
+  '("(Detached …)"); the CDP detachedness field is not read by this parser.';
+
+const EVENT_HANDLER_LIMITATION =
+  'Event-handler retention is approximated by treating V8EventListener nodes as the ' +
+  'retention boundary; callback_object_ edge analysis is not performed.';
+
+function isContextNode(node: ParsedNode): boolean {
+  return node.name === 'system / Context' || node.name.startsWith('system / Context / ');
+}
+
+function isDetachedDomNode(node: ParsedNode): boolean {
+  return /^\(?Detached\b/.test(node.name);
+}
+
+function isConsoleEdge(edge: ParsedEdge, from: ParsedNode): boolean {
+  return (
+    from.type === 'synthetic' &&
+    typeof edge.nameOrIndex === 'string' &&
+    edge.nameOrIndex.endsWith(' / DevTools console')
+  );
+}
+
+function isGcRoot(node: ParsedNode): boolean {
+  return node.name === '(GC roots)' || node.name === '(GC root)' || node.name === '(GC Roots)';
+}
+
+function buildOutgoing(edges: ParsedEdge[]): Map<number, ParsedEdge[]> {
+  const outgoing = new Map<number, ParsedEdge[]>();
+  for (const edge of edges) {
+    const list = outgoing.get(edge.fromId);
+    if (list) {
+      list.push(edge);
+    } else {
+      outgoing.set(edge.fromId, [edge]);
+    }
+  }
+  return outgoing;
+}
+
+function findRoots(nodes: ParsedNode[], edges: ParsedEdge[]): ParsedNode[] {
+  const roots = nodes.filter(isGcRoot);
+  if (roots.length > 0) {
+    return roots;
+  }
+  // Fall back to nodes nothing points at; a "-1" synthetic root is the norm.
+  const incoming = new Set<number>();
+  for (const edge of edges) {
+    incoming.add(edge.toId);
+  }
+  const unattached = nodes.filter((node) => !incoming.has(node.id));
+  return unattached.length > 0 ? unattached : nodes.slice(0, 1);
+}
+
+interface TraversalFilter {
+  blockNode?: (node: ParsedNode) => boolean;
+  blockEdge?: (edge: ParsedEdge, from: ParsedNode) => boolean;
+}
+
+/**
+ * Mark nodes reachable from the GC roots without crossing blocked nodes/edges;
+ * the filter result is every node left unmarked.
+ */
+function collectRetained(
+  nodes: ParsedNode[],
+  edges: ParsedEdge[],
+  filter: TraversalFilter,
+): Set<number> {
+  const byId = new Map(nodes.map((node) => [node.id, node] as const));
+  const outgoing = buildOutgoing(edges);
+  const visited = new Set<number>();
+  const queue: number[] = [];
+  for (const root of findRoots(nodes, edges)) {
+    visited.add(root.id);
+    queue.push(root.id);
+  }
+
+  for (let index = 0; index < queue.length; index += 1) {
+    const currentId = queue[index]!;
+    const current = byId.get(currentId);
+    for (const edge of outgoing.get(currentId) ?? []) {
+      if (current && filter.blockEdge?.(edge, current)) continue;
+      const target = byId.get(edge.toId);
+      if (!target || filter.blockNode?.(target)) continue;
+      if (visited.has(target.id)) continue;
+      visited.add(target.id);
+      queue.push(target.id);
+    }
+  }
+
+  const matchedIds = new Set<number>();
+  for (const node of nodes) {
+    if (!visited.has(node.id)) {
+      matchedIds.add(node.id);
+    }
+  }
+  return matchedIds;
+}
+
+/**
+ * Resolve a `filterName` to the node ids it keeps.
+ *
+ * `objectId` is only meaningful for `attributedToSpecificNativeContext`; the
+ * filter is still reported as unsupported (see module header).
+ */
+export function applyHeapFilter(
+  filterName: HeapFilterName,
+  nodes: ParsedNode[],
+  edges: ParsedEdge[],
+  objectId?: number,
+): HeapFilterResolution {
+  switch (filterName) {
+    case 'objectsRetainedByContexts':
+      return {
+        matchedIds: collectRetained(nodes, edges, { blockNode: isContextNode }),
+        supported: true,
+        limitations: [],
+      };
+    case 'objectsRetainedByDetachedDomNodes':
+      return {
+        matchedIds: collectRetained(nodes, edges, { blockNode: isDetachedDomNode }),
+        supported: true,
+        limitations: [DETACHED_DOM_LIMITATION],
+      };
+    case 'objectsRetainedByConsole':
+      return {
+        matchedIds: collectRetained(nodes, edges, { blockEdge: isConsoleEdge }),
+        supported: true,
+        limitations: [],
+      };
+    case 'objectsRetainedByEventHandlers':
+      return {
+        matchedIds: collectRetained(nodes, edges, {
+          blockNode: (node) => node.name === 'V8EventListener',
+        }),
+        supported: true,
+        limitations: [EVENT_HANDLER_LIMITATION],
+      };
+    default: {
+      const target =
+        filterName === 'attributedToSpecificNativeContext' && objectId !== undefined
+          ? ` for node ${objectId}`
+          : '';
+      return {
+        matchedIds: new Set<number>(),
+        supported: false,
+        limitations: [
+          `filterName "${filterName}"${target} is unsupported. ${NATIVE_CONTEXT_LIMITATION}`,
+        ],
+      };
+    }
+  }
+}

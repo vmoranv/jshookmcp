@@ -55,6 +55,28 @@ function asPageController(value: unknown): PageControllerLike {
 
 const isolatedContexts = new Map<string, BrowserContextLike>();
 
+/**
+ * Named isolated contexts are shared across `open` calls: opening a second tab
+ * with the same name reuses the BrowserContext, so the two pages share cookies
+ * and storage while staying separate from the default context.
+ */
+const namedContexts = new Map<string, BrowserContextLike>();
+
+type IsolatedContextRequest =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'fresh' }
+  | { readonly kind: 'named'; readonly name: string };
+
+function readIsolatedContext(value: unknown): IsolatedContextRequest | null {
+  if (value === undefined || value === false) return { kind: 'none' };
+  if (value === true) return { kind: 'fresh' };
+  if (typeof value === 'string') {
+    const name = value.trim();
+    return name.length > 0 ? { kind: 'named', name } : null;
+  }
+  return null;
+}
+
 type TabAction =
   | 'alias_bind'
   | 'alias_open'
@@ -279,12 +301,23 @@ export class TabWorkflowHandlers {
   private async openTab(args: Record<string, unknown>): Promise<ToolResponse> {
     const url = readRequiredString(args.url) ?? 'about:blank';
     const background = args.background === true;
-    const isolatedContext = args.isolatedContext === true;
+    const isolated = readIsolatedContext(args.isolatedContext);
+    if (isolated === null) {
+      return R.fail(
+        'isolatedContext must be a boolean or a non-empty context name string.',
+      ).build();
+    }
     const timeout = readTimeout(args.timeout, readTimeout(args.timeoutMs, 30_000));
     const shouldNavigate = /^(https?:|file:)/i.test(url);
 
     if (this.deps.getActiveDriver() === 'camoufox') {
-      if (isolatedContext) {
+      if (isolated.kind === 'named') {
+        return R.fail(
+          `Named isolatedContext "${isolated.name}" is not supported on the Camoufox driver; ` +
+            'only the Chrome driver can share a named browser context between tabs.',
+        ).build();
+      }
+      if (isolated.kind === 'fresh') {
         return R.fail('isolatedContext is only supported on the Chrome driver').build();
       }
 
@@ -313,6 +346,7 @@ export class TabWorkflowHandlers {
         url: newPage.url(),
         title: pageTitle,
         isolatedContext: false,
+        isolatedContextReused: false,
         selected,
       });
     }
@@ -325,13 +359,27 @@ export class TabWorkflowHandlers {
     }
 
     let context: BrowserContextLike | null = null;
-    if (isolatedContext) {
+    let contextName: string | undefined;
+    let contextReused = false;
+    if (isolated.kind !== 'none') {
       if (typeof browser.createBrowserContext !== 'function') {
         return R.fail(
           'Cannot open isolated tab: browser does not support browser contexts',
         ).build();
       }
-      context = await browser.createBrowserContext();
+      if (isolated.kind === 'named') {
+        contextName = isolated.name;
+        const existing = namedContexts.get(isolated.name);
+        if (existing !== undefined) {
+          context = existing;
+          contextReused = true;
+        } else {
+          context = await browser.createBrowserContext();
+          namedContexts.set(isolated.name, context);
+        }
+      } else {
+        context = await browser.createBrowserContext();
+      }
     }
 
     const newPage = context ? await context.newPage() : await browser.newPage();
@@ -369,8 +417,12 @@ export class TabWorkflowHandlers {
       url: newPage.url(),
       title: pageTitle,
       isolatedContext: context !== null,
+      isolatedContextReused: contextReused,
       selected,
     };
+    if (contextName !== undefined) {
+      result['isolatedContextName'] = contextName;
+    }
     if (selectionNote) {
       result['note'] = selectionNote;
     }
