@@ -20,7 +20,9 @@ import {
   summarizeActivationBudget,
   type ActivationBudgetSummary,
   type ActivationBudgetTracker,
+  type ToolTokenEstimateInput,
 } from '@server/MCPServer.search.helpers';
+import type { ExtensionToolRecord } from '@server/extensions/types';
 import { loadSearchCatalog } from '@server/registry/SearchCatalog';
 import { ensureDomainLoaded, getRegistrationByName } from '@server/registry/index';
 import { deactivateToolCore } from '@server/tool-lifecycle';
@@ -31,6 +33,7 @@ import {
   isWarmedTool,
   noteWarmedTool,
   withToolListCause,
+  type ToolListMutationDecision,
 } from '@server/activation/toolListMutation';
 import type { ToolListMutationReason } from '@src/constants';
 
@@ -157,6 +160,115 @@ async function notifyToolListChanged(
   }
 }
 
+/** Mutable per-call state shared by the activation helpers below. */
+interface ActivationRun {
+  readonly ctx: MCPServerContext;
+  readonly budget: ActivationBudgetTracker;
+  readonly mutation: ToolListMutationDecision;
+  readonly protectedNames: ReadonlySet<string>;
+  readonly activeNames: Set<string>;
+  readonly activated: string[];
+  /** Owning domain of each newly activated tool, in activation order. */
+  readonly activatedDomains: Map<string, string>;
+  readonly alreadyActive: string[];
+  readonly notFound: string[];
+  readonly budgetExceeded: string[];
+  readonly evicted: string[];
+  readonly registered: string[];
+  readonly warmed: string[];
+}
+
+type CatalogActivation =
+  | { status: 'activated'; domain: string }
+  | { status: 'not-found' }
+  | { status: 'budget-exceeded' };
+
+/**
+ * Admit `tool` into the budget, first evicting least-recently-used dynamic
+ * tools when it does not fit (kimi-cu report P2-4). `false` means it still
+ * does not fit after eviction, so the caller reports `budgetExceeded`.
+ */
+async function admitWithEviction(
+  run: ActivationRun,
+  tool: ToolTokenEstimateInput,
+): Promise<boolean> {
+  if (run.budget.admit(tool)) return true;
+  run.evicted.push(
+    ...(await evictForBudget(run.ctx, run.budget, run.protectedNames, {
+      tools: 1,
+      tokens: estimateToolTokens(tool),
+    })),
+  );
+  return run.budget.admit(tool);
+}
+
+/**
+ * Register or warm one extension tool. Returns its owning domain, or
+ * `undefined` when the tool did not fit the activation budget.
+ */
+async function activateExtensionRecord(
+  run: ActivationRun,
+  name: string,
+  record: ExtensionToolRecord,
+): Promise<string | undefined> {
+  const { ctx, mutation } = run;
+  if (mutation.allowRegistration) {
+    if (!(await admitWithEviction(run, record.tool))) return undefined;
+    registerExtensionToolRecord(ctx, record, 'activate_tools');
+    // A tool warmed earlier in this session is now exposed; its warm marker
+    // would otherwise keep advertising it as tools/list-invisible.
+    clearWarmedTool(ctx, name);
+    run.registered.push(name);
+  } else {
+    // Warm-only: extension tools are absent from the static catalog, so the
+    // router handler must be installed explicitly for `call_tool`.
+    if (record.handler) {
+      ctx.router.addHandlers({
+        [name]: record.handler as Parameters<typeof ctx.router.addHandlers>[0][string],
+      });
+    }
+    noteWarmedTool(ctx, name);
+    run.warmed.push(name);
+  }
+  return record.domain;
+}
+
+/**
+ * Register or warm one catalog tool. The budget is checked against the
+ * catalog definition before loading the domain, so rejected tools never
+ * trigger a domain load.
+ */
+async function activateCatalogEntry(run: ActivationRun, name: string): Promise<CatalogActivation> {
+  const { ctx, mutation } = run;
+  const catalog = await loadSearchCatalog();
+  const catalogEntry = catalog.entryByName.get(name);
+  if (!catalogEntry) return { status: 'not-found' };
+  // Warm-only dispatch costs memory, not prompt tokens, so it skips the budget.
+  if (mutation.allowRegistration && !(await admitWithEviction(run, catalogEntry.tool))) {
+    return { status: 'budget-exceeded' };
+  }
+  await ensureDomainLoaded(catalogEntry.domain, ctx.eventBus);
+  const toolDef = getRegistrationByName(name)?.tool;
+  if (!toolDef) return { status: 'not-found' };
+  // Handler installation is unconditional: `call_tool` dispatches through the
+  // router, so warming is what makes a tool reachable at all.
+  ctx.router.addHandlers(createToolHandlerMap(ctx.handlerDeps, new Set([name])));
+  if (mutation.allowRegistration) {
+    const registeredTool = withToolListCause(ctx, 'activate', () =>
+      ctx.registerSingleTool(toolDef),
+    );
+    ctx.activatedToolNames.add(name);
+    ctx.activatedRegisteredTools.set(name, registeredTool);
+    clearWarmedTool(ctx, name);
+    run.registered.push(name);
+  } else {
+    noteWarmedTool(ctx, name);
+    run.warmed.push(name);
+  }
+  ctx.enabledDomains.add(catalogEntry.domain);
+  return { status: 'activated', domain: catalogEntry.domain };
+}
+
 export async function activateToolNames(
   ctx: MCPServerContext,
   names: string[],
@@ -166,126 +278,58 @@ export async function activateToolNames(
   // defined in this module, so a barrel import would form a cycle).
   const { META_TOOL_NAMES } = await import('@server/MCPServer.search.meta-names');
   const activeNames = getActiveToolNames(ctx);
-  const activated: string[] = [];
-  const alreadyActive: string[] = [];
-  const notFound: string[] = [];
-  const budgetExceeded: string[] = [];
-  const evicted: string[] = [];
-  /**
-   * Owning domain of each newly activated tool, keyed by name. Filled at the
-   * same point as `activated` (see below), so its keys are exactly that list,
-   * in order — never the whole request, only the tools that transitioned.
-   */
-  const activatedDomains = new Map<string, string>();
   const budget = await createActivationBudgetTracker(ctx);
   const mutation = decideToolListMutation(ctx);
-  const registered: string[] = [];
-  const warmed: string[] = [];
-  // Tools named in this request must survive LRU eviction — they are the
-  // reason we are activating in the first place.
-  const protectedNames = new Set(names.map((n) => normalizeToolName(n)));
+  const run: ActivationRun = {
+    ctx,
+    budget,
+    mutation,
+    // Tools named in this request must survive LRU eviction — they are the
+    // reason we are activating in the first place.
+    protectedNames: new Set(names.map((n) => normalizeToolName(n))),
+    activeNames,
+    activated: [],
+    activatedDomains: new Map(),
+    alreadyActive: [],
+    notFound: [],
+    budgetExceeded: [],
+    evicted: [],
+    registered: [],
+    warmed: [],
+  };
+  const {
+    activated,
+    alreadyActive,
+    notFound,
+    budgetExceeded,
+    evicted,
+    registered,
+    warmed,
+    activatedDomains,
+  } = run;
 
   for (const rawName of names) {
     const name = normalizeToolName(rawName);
     // Meta-tools are always registered as top-level tools and never appear in
     // the domain search catalog, so report them as already active instead of
     // notFound.
-    if (META_TOOL_NAMES.has(name)) {
+    if (META_TOOL_NAMES.has(name) || activeNames.has(name)) {
       alreadyActive.push(name);
       continue;
     }
 
-    if (activeNames.has(name)) {
-      alreadyActive.push(name);
-      continue;
-    }
-
-    /**
-     * Owning domain of this tool, resolved on whichever branch registers it.
-     * Both branches assign it before falling through to the push below; every
-     * path that skips registration `continue`s out first.
-     */
-    let domain: string;
     const extensionRecord = ctx.extensionToolsByName.get(name);
+    let domain: string | undefined;
     if (extensionRecord) {
-      if (mutation.allowRegistration) {
-        if (!budget.admit(extensionRecord.tool)) {
-          // LRU eviction before the hard fail (kimi-cu report P2-4): free the
-          // least recently used tools instead of bouncing the activation.
-          evicted.push(
-            ...(await evictForBudget(ctx, budget, protectedNames, {
-              tools: 1,
-              tokens: estimateToolTokens(extensionRecord.tool),
-            })),
-          );
-          if (!budget.admit(extensionRecord.tool)) {
-            budgetExceeded.push(name);
-            continue;
-          }
-        }
-        registerExtensionToolRecord(ctx, extensionRecord, 'activate_tools');
-        // A tool warmed earlier in this session is now exposed; its warm
-        // marker would otherwise keep advertising it as tools/list-invisible.
-        clearWarmedTool(ctx, name);
-        registered.push(name);
-      } else {
-        // Warm-only: extension tools are absent from the static catalog, so
-        // the router handler must be installed explicitly for `call_tool`.
-        if (extensionRecord.handler) {
-          ctx.router.addHandlers({
-            [name]: extensionRecord.handler as Parameters<typeof ctx.router.addHandlers>[0][string],
-          });
-        }
-        noteWarmedTool(ctx, name);
-        warmed.push(name);
-      }
-      domain = extensionRecord.domain;
+      domain = await activateExtensionRecord(run, name, extensionRecord);
+      if (domain === undefined) budgetExceeded.push(name);
     } else {
-      const catalog = await loadSearchCatalog();
-      const catalogEntry = catalog.entryByName.get(name);
-      if (!catalogEntry) {
-        notFound.push(name);
-        continue;
-      }
-      // Budget is checked against the catalog definition before loading the
-      // domain, so rejected tools never trigger a domain load. Warm-only
-      // dispatch costs memory, not prompt tokens, so it skips the budget.
-      if (mutation.allowRegistration && !budget.admit(catalogEntry.tool)) {
-        evicted.push(
-          ...(await evictForBudget(ctx, budget, protectedNames, {
-            tools: 1,
-            tokens: estimateToolTokens(catalogEntry.tool),
-          })),
-        );
-        if (!budget.admit(catalogEntry.tool)) {
-          budgetExceeded.push(name);
-          continue;
-        }
-      }
-      await ensureDomainLoaded(catalogEntry.domain, ctx.eventBus);
-      const toolDef = getRegistrationByName(name)?.tool;
-      if (!toolDef) {
-        notFound.push(name);
-        continue;
-      }
-      // Handler installation is unconditional: `call_tool` dispatches through
-      // the router, so warming is what makes a tool reachable at all.
-      ctx.router.addHandlers(createToolHandlerMap(ctx.handlerDeps, new Set([name])));
-      if (mutation.allowRegistration) {
-        const registeredTool = withToolListCause(ctx, 'activate', () =>
-          ctx.registerSingleTool(toolDef),
-        );
-        ctx.activatedToolNames.add(name);
-        ctx.activatedRegisteredTools.set(name, registeredTool);
-        clearWarmedTool(ctx, name);
-        registered.push(name);
-      } else {
-        noteWarmedTool(ctx, name);
-        warmed.push(name);
-      }
-      ctx.enabledDomains.add(catalogEntry.domain);
-      domain = catalogEntry.domain;
+      const outcome = await activateCatalogEntry(run, name);
+      if (outcome.status === 'not-found') notFound.push(name);
+      else if (outcome.status === 'budget-exceeded') budgetExceeded.push(name);
+      else domain = outcome.domain;
     }
+    if (domain === undefined) continue;
 
     activated.push(name);
     activatedDomains.set(name, domain);
