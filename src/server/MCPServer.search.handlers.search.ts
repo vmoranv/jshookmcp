@@ -90,93 +90,30 @@ export async function handleSearchTools(
     postActivationActiveNames.size !== activeNames.size ||
     [...activeNames].some((name) => !postActivationActiveNames.has(name));
 
-  // Build nextActions for top result(s) — tools are now activated if autoActivate=true
   const topResult = results[0];
   const topTool = topResult ? describeTool(topResult.name, ctx) : null;
   const topExampleArgs = topTool ? generateExampleArgs(topTool.inputSchema) : undefined;
-  const searchNextActions: Array<{
-    step: number;
-    action: string;
-    command: string;
-    description: string;
-    exampleArgs?: Record<string, unknown>;
-  }> = [];
-
-  if (topResult) {
-    if (postActivationActiveNames.has(topResult.name) || isWarmedTool(ctx, topResult.name)) {
-      // Tool is callable now — registered, or warmed for the proxy path.
-      searchNextActions.push({
-        step: 1,
-        action: 'call',
-        command: topResult.name,
-        exampleArgs: topExampleArgs,
-        description:
-          `Call ${topResult.name} directly. Use describe_tool("${topResult.name}") only if you ` +
-          `need the full schema.`,
-      });
-    } else {
-      // Not activated (autoActivate=false or tool not found)
-      searchNextActions.push({
-        step: 1,
-        action: 'activate_tools',
-        command: `activate_tools({ names: ["${topResult.name}"] })`,
-        description: `Activate ${topResult.name} before calling.`,
-      });
-      searchNextActions.push({
-        step: 2,
-        action: 'call',
-        command: topResult.name,
-        exampleArgs: topExampleArgs,
-        description: `Call ${topResult.name}. Use describe_tool("${topResult.name}") only if you need the full schema.`,
-      });
-    }
-  }
-
-  const baseHint = mutatedToolList
-    ? 'For guided tool discovery with workflow detection, use route_tool instead. ' +
-      'Newly found tools were registered in tools/list. If a tool does not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke it directly.'
-    : 'For guided tool discovery with workflow detection, use route_tool instead. ' +
-      'Tool definitions were NOT added to tools/list (the prompt cache stays intact). ' +
-      'Invoke any result with call_tool({ name: "<tool>", args: {...} }); ' +
-      'call activate_tools only when you need the schema inside tools/list.';
-  const refinementHint =
-    results.length < 3
-      ? ' Few results — try distilling your query to key concepts (e.g. "hook fetch" instead of "how to intercept ' +
-        'fetch requests").'
-      : '';
-
-  // Update isActive flags in results to reflect post-activation state
-  const resultsWithActiveState = results.map((r) => ({
-    ...r,
-    isActive: postActivationReachableNames.has(r.name) ? true : r.isActive,
-    // Dispatchable through call_tool without a tools/list entry.
-    ...(isWarmedTool(ctx, r.name) ? { warmed: true } : {}),
-  }));
+  const searchNextActions = buildSearchNextActions(
+    topResult?.name,
+    topExampleArgs,
+    ctx,
+    postActivationActiveNames,
+  );
+  const resultsWithActiveState = buildResultsWithActiveState(
+    results,
+    ctx,
+    postActivationReachableNames,
+  );
 
   const response: Record<string, unknown> = {
     query,
     resultCount: results.length,
     results: resultsWithActiveState,
     nextActions: searchNextActions,
-    hint: baseHint + refinementHint,
+    hint: buildSearchHint(mutatedToolList, results.length),
     mutatedToolList,
-    autoActivated:
-      autoActivate && results.some((r) => !r.isActive && postActivationReachableNames.has(r.name)),
-    // Host-side `inline-tools-2026-09-15` support: the payload lets the host add
-    // the definition through a mid-conversation system message instead of
-    // editing `tools`, which would invalidate the whole cached prefix.
-    ...(MCP_TOOL_INLINE_ADDITIONS && topTool
-      ? {
-          inlineToolDefinition: {
-            name: topTool.name,
-            description: topTool.description,
-            inputSchema: topTool.inputSchema,
-          },
-          inlineAdditionsHint:
-            'Host-only: with the inline-tools-2026-09-15 beta, append this definition as a ' +
-            'tool_addition block in a mid-conversation system message and leave `tools` unchanged.',
-        }
-      : {}),
+    autoActivated: computeAutoActivated(autoActivate, results, postActivationReachableNames),
+    ...buildInlineToolFields(topTool),
   };
 
   let responseText = JSON.stringify(response, null, 2);
@@ -189,6 +126,122 @@ export async function handleSearchTools(
   }
 
   return asTextResponse(responseText);
+}
+
+type SearchNextAction = {
+  step: number;
+  action: string;
+  command: string;
+  description: string;
+  exampleArgs?: Record<string, unknown>;
+};
+
+type SearchResultForResponse = {
+  name: string;
+  domain: string | null;
+  shortDescription: string;
+  score: number;
+  isActive: boolean;
+};
+
+function buildSearchNextActions(
+  topName: string | undefined,
+  topExampleArgs: Record<string, unknown> | undefined,
+  ctx: MCPServerContext,
+  postActivationActiveNames: ReadonlySet<string>,
+): SearchNextAction[] {
+  if (!topName) return [];
+  if (postActivationActiveNames.has(topName) || isWarmedTool(ctx, topName)) {
+    // Tool is callable now — registered, or warmed for the proxy path.
+    return [
+      {
+        step: 1,
+        action: 'call',
+        command: topName,
+        exampleArgs: topExampleArgs,
+        description:
+          `Call ${topName} directly. Use describe_tool("${topName}") only if you ` +
+          `need the full schema.`,
+      },
+    ];
+  }
+  // Not activated (autoActivate=false or tool not found)
+  return [
+    {
+      step: 1,
+      action: 'activate_tools',
+      command: `activate_tools({ names: ["${topName}"] })`,
+      description: `Activate ${topName} before calling.`,
+    },
+    {
+      step: 2,
+      action: 'call',
+      command: topName,
+      exampleArgs: topExampleArgs,
+      description: `Call ${topName}. Use describe_tool("${topName}") only if you need the full schema.`,
+    },
+  ];
+}
+
+function buildResultsWithActiveState(
+  results: ReadonlyArray<SearchResultForResponse>,
+  ctx: MCPServerContext,
+  postActivationReachableNames: ReadonlySet<string>,
+): Array<SearchResultForResponse & { warmed?: true }> {
+  return results.map((r) => ({
+    name: r.name,
+    domain: r.domain,
+    shortDescription: r.shortDescription,
+    score: r.score,
+    isActive: postActivationReachableNames.has(r.name) || r.isActive,
+    // Dispatchable through call_tool without a tools/list entry.
+    ...(isWarmedTool(ctx, r.name) ? { warmed: true as const } : {}),
+  }));
+}
+
+function buildSearchHint(mutatedToolList: boolean, resultCount: number): string {
+  const baseHint = mutatedToolList
+    ? 'For guided tool discovery with workflow detection, use route_tool instead. ' +
+      'Newly found tools were registered in tools/list. If a tool does not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke it directly.'
+    : 'For guided tool discovery with workflow detection, use route_tool instead. ' +
+      'Tool definitions were NOT added to tools/list (the prompt cache stays intact). ' +
+      'Invoke any result with call_tool({ name: "<tool>", args: {...} }); ' +
+      'call activate_tools only when you need the schema inside tools/list.';
+  const refinementHint =
+    resultCount < 3
+      ? ' Few results — try distilling your query to key concepts (e.g. "hook fetch" instead of "how to intercept ' +
+        'fetch requests").'
+      : '';
+  return baseHint + refinementHint;
+}
+
+function computeAutoActivated(
+  autoActivate: boolean,
+  results: ReadonlyArray<SearchResultForResponse>,
+  postActivationReachableNames: ReadonlySet<string>,
+): boolean {
+  return (
+    autoActivate && results.some((r) => !r.isActive && postActivationReachableNames.has(r.name))
+  );
+}
+
+function buildInlineToolFields(
+  topTool: ReturnType<typeof describeTool> | null,
+): Record<string, unknown> {
+  if (!MCP_TOOL_INLINE_ADDITIONS || !topTool) return {};
+  // Host-side `inline-tools-2026-09-15` support: the payload lets the host add
+  // the definition through a mid-conversation system message instead of
+  // editing `tools`, which would invalidate the whole cached prefix.
+  return {
+    inlineToolDefinition: {
+      name: topTool.name,
+      description: topTool.description,
+      inputSchema: topTool.inputSchema,
+    },
+    inlineAdditionsHint:
+      'Host-only: with the inline-tools-2026-09-15 beta, append this definition as a ' +
+      'tool_addition block in a mid-conversation system message and leave `tools` unchanged.',
+  };
 }
 
 /**

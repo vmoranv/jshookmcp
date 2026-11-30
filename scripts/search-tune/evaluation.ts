@@ -54,6 +54,7 @@ export interface SearchEngineLike {
     ReadonlyArray<{
       readonly name: string;
       readonly score: number;
+      readonly retrievalScore?: number;
       readonly domain?: string | null;
     }>
   >;
@@ -437,6 +438,7 @@ async function scoreCase(opts: {
       domain: result.domain ?? null,
       shortDescription: '',
       score: result.score,
+      retrievalScore: result.retrievalScore,
       isActive: false,
     })),
     testCase.query,

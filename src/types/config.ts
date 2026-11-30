@@ -274,6 +274,9 @@ export interface SearchConfig {
    *   `intentToolBoostRules` is non-empty.
    * - `enableTypoCorrection`: stop correcting out-of-vocabulary query tokens
    *   against the catalog vocabulary (a typo then scores nothing at all).
+   * - `enableMMR`: stop diversity re-ordering.
+   * - `enableSynonyms`: stop synonym/alias query expansion.
+   * - `enableTypeSchema`: stop parameter/required-field signature boosts.
    */
   enableBm25?: boolean;
   enableExplicitMention?: boolean;
@@ -281,6 +284,9 @@ export interface SearchConfig {
   enableScoreCalibration?: boolean;
   enableIntentBonusBands?: boolean;
   enableTypoCorrection?: boolean;
+  enableMMR?: boolean;
+  enableSynonyms?: boolean;
+  enableTypeSchema?: boolean;
 }
 
 export interface SearchQueryCategoryProfileConfig {

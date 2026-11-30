@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@src/constants', () => ({
+  SEARCH_RESULT_SCORE_RATIO: 0.35,
+  SEARCH_RESULT_MIN_COUNT: 3,
   SEARCH_AFFINITY_BASE_WEIGHT: 0.3,
   SEARCH_AFFINITY_BOOST_FACTOR: 0.5,
   SEARCH_AFFINITY_TOP_N: 2,
@@ -16,6 +18,8 @@ import {
   buildAffinityGraph,
   findDelimitedIndex,
   rankByScores,
+  enforceNonIncreasingScores,
+  trimRankedResults,
 } from '@server/search/ToolSearchEngine.helpers';
 
 describe('search/ToolSearchEngine.helpers', () => {
@@ -144,6 +148,66 @@ describe('search/ToolSearchEngine.helpers', () => {
       expect(scores[0]).toBeCloseTo(10 + 0.02 * 2100 * 0.39);
       expect(scores[1]).toBe(5);
       expect(scores[2]).toBeCloseTo(3 + 0.01 * 2100 * 0.39);
+    });
+  });
+
+  describe('trimRankedResults', () => {
+    const candidates = ['a', 'b', 'c', 'd', 'e'].map((name) => ({ name }));
+    const scores = new Map([
+      ['a', 1],
+      ['b', 0.8],
+      ['c', 0.7],
+      ['d', 0.2],
+      ['e', 0.05],
+    ]);
+    const scoreOf = (candidate: { name: string }): number => scores.get(candidate.name) ?? 0;
+
+    it('keeps the relevance head, then the minimum count', () => {
+      expect(
+        trimRankedResults(candidates, scoreOf, { ratio: 0.35, keepAtLeast: 3 }).map((c) => c.name),
+      ).toEqual(['a', 'b', 'c']);
+
+      expect(
+        trimRankedResults(candidates, scoreOf, { ratio: 0.35, keepAtLeast: 4 }).map((c) => c.name),
+      ).toEqual(['a', 'b', 'c', 'd']);
+    });
+
+    it('keeps a protected tool below the floor without reordering', () => {
+      const result = trimRankedResults(candidates, scoreOf, {
+        ratio: 0.35,
+        keepAtLeast: 3,
+        protectedNames: new Set(['e']),
+      });
+      expect(result.map((c) => c.name)).toEqual(['a', 'b', 'c', 'e']);
+    });
+
+    it('returns every result when trimming is disabled', () => {
+      expect(
+        trimRankedResults(candidates, scoreOf, { ratio: 0, keepAtLeast: 3 }).map((c) => c.name),
+      ).toEqual(['a', 'b', 'c', 'd', 'e']);
+    });
+
+    it('clamps the minimum to the available results', () => {
+      expect(
+        trimRankedResults(candidates.slice(0, 1), scoreOf, { ratio: 0.35, keepAtLeast: 3 }),
+      ).toEqual([{ name: 'a' }]);
+      expect(trimRankedResults([], scoreOf, { ratio: 0.35, keepAtLeast: 3 })).toEqual([]);
+    });
+  });
+
+  describe('enforceNonIncreasingScores', () => {
+    it('caps a later higher score without mutating the input', () => {
+      const ordered = [
+        { name: 'a', score: 1 },
+        { name: 'b', score: 0.5 },
+        { name: 'c', score: 0.7 },
+        { name: 'd', score: 0.2 },
+      ];
+
+      expect(enforceNonIncreasingScores(ordered).map((item) => item.score)).toEqual([
+        1, 0.5, 0.5, 0.2,
+      ]);
+      expect(ordered[2]!.score).toBe(0.7);
     });
   });
 });

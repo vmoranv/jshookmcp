@@ -20,6 +20,13 @@ describe('search/BM25Scorer', () => {
     );
   });
 
+  it('routes emulator queries to native-emulator while Android stays ADB', () => {
+    expect(scorer.detectQueryCategoryBoosts('run the function in an emulator')).toEqual(
+      new Map([['native-emulator', 1.8]]),
+    );
+    expect(scorer.detectQueryCategoryBoosts('list android devices').get('adb-bridge')).toBe(1.6);
+  });
+
   it('expands built-in CJK aliases using the default alias list', () => {
     expect(scorer.expandCjkAliasTokens('账号注册验证码')).toEqual(
       expect.arrayContaining(['account', 'user', 'register']),
@@ -32,6 +39,23 @@ describe('search/BM25Scorer', () => {
       expect.arrayContaining(['page', 'navigate', 'user', 'token', 'usertoken']),
     );
     expect(scorer.tokenise('api capture')).toEqual(expect.arrayContaining(['api', 'capture']));
+  });
+
+  it('canonicalises anti-debug left-hand terms to the catalog spelling', () => {
+    const tokens = scorer.tokenise('anti-debugging checks');
+    expect(tokens).toContain('antidebug');
+    expect(tokens).not.toContain('debugging');
+  });
+
+  it('keeps WebGPU as a technology token without the broad web prefix', () => {
+    const tokens = scorer.tokenise('dump a WebGPU pipeline');
+    expect(tokens).toEqual(expect.arrayContaining(['webgpu', 'gpu', 'pipeline']));
+    expect(tokens).not.toContain('web');
+  });
+
+  it('keeps WebRTC split tokens intact (protocol acronym)', () => {
+    const tokens = scorer.tokenise('capture WebRTC data');
+    expect(tokens).toEqual(expect.arrayContaining(['web', 'rtc', 'webrtc']));
   });
 
   it('returns the BM25 tuning constants', () => {

@@ -10,7 +10,7 @@ Eleven meta-tools are resident in every profile. Domain tools are discovered, ac
 
 | Meta-tool          | Question it answers                                     | When to call it                                                                                                 |
 | ------------------ | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `search_tools`     | Which tools match these keywords?                       | You do not know the name yet, or want keyword candidates. top_k defaults to 10 (max 30); search is read-only, auto_activate defaults off |
+| `search_tools`     | Which tools match these keywords?                       | You do not know the name yet, or want keyword candidates. top_k defaults to 10 (max 30); the returned list is cut at a relative relevance floor and may be shorter than top_k (at least 3 by default). Search is read-only, auto_activate defaults off |
 | `route_tool`       | Which tools, in what order, for this task?              | First call for an un-cached task; you want recommendations with example arguments                               |
 | `describe_tool`    | What input does this tool expect?                       | You have a tool name and need to check its parameters before calling                                            |
 | `activate_tools`   | Will these specific tools fit the current surface?      | You know exact names and need only a few tools                                                                  |
@@ -23,6 +23,12 @@ Eleven meta-tools are resident in every profile. Domain tools are discovered, ac
 | `plan`             | What are the first three concrete calls?                | The task needs more than one tool and you want steps you can run (see One-Shot Planning)                        |
 
 `coverage_report`, `list_skills`, and `get_skill` do not answer "which domain tool do I call"; they report the server's own state — runtime coverage, the guide index, and the full text of one guide. `list_skills` / `get_skill` stay out of the searchable catalog and serve as bootstrap and self-check entry points.
+
+`search_tools` returns `results[].score` as a **final relevance score in [0,1]**: the blended re-rank score on the full path, and a top-normalised retrieval score on the exact-name quick path. Raw retrieval scores stay internal. Scores are non-increasing within the list (an MMR diversity pick ties its predecessor). `top_k` is only a candidate budget: the returned list is cut at the relevance floor and may be shorter (at least 3 by default).
+
+`route_tool` uses the same [0,1] contract for `recommendations[].score`: search-derived hits keep their blended score, structurally routed tools are pinned at `1`, and the list is clamped non-increasing.
+
+`plan` keeps `candidates[].score` on the same blended [0,1] scale: seeds carry their blended score, closure candidates decay it by hop / transition edge, and legacy raw seed magnitudes (>1) are rescaled by the maximum seed before discounting. `steps[].score` mirrors the matching candidate's score so a caller can render per-step confidence directly.
 
 ### Standard Definition Routing
 

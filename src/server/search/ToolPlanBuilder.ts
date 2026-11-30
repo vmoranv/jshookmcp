@@ -40,6 +40,7 @@ const FALLBACK_LIMIT = 2;
 
 export interface PlanSeed {
   readonly name: string;
+  /** Blended search score in [0,1]. Raw magnitudes >1 are rescaled by the planner. */
   readonly score: number;
   readonly domain: string | null;
 }
@@ -62,6 +63,7 @@ export interface PlanFailure {
 export interface PlanCandidate {
   readonly name: string;
   readonly domain: string | null;
+  /** Blended-scale plan confidence in [0,1]: seed score discounted by hop/edge. */
   readonly score: number;
   readonly hop: number;
   readonly reason:
@@ -76,6 +78,8 @@ export interface PlanStep {
   readonly step: number;
   readonly tool: string;
   readonly domain: string | null;
+  /** Blended-scale plan confidence in [0,1], same value as the candidate. */
+  readonly score: number;
   readonly reason: string;
   /** Same-domain alternatives if this step is unavailable or fails. */
   readonly fallbacks: readonly string[];
@@ -181,11 +185,14 @@ function topologicalOrder(selected: readonly WorkingCandidate[]): WorkingCandida
  * Build a plan from search seeds.
  *
  * Score semantics, kept deliberately simple and inspectable:
- *  - seed          → its own retrieval score
+ *  - seed          → its own blended search score
  *  - hop N         → parent score × edge weight (× SECOND_HOP_DECAY past hop 1)
  *  - domain-fill   → seed score × 0.5 (siblings only; no sequence evidence)
  *  - replan        → the failed tool's alternatives and predecessors, priced
  *                    against the same seed score so they can outrank leftovers
+ *
+ * The scale is the blended [0,1] search scale; legacy raw seed magnitudes are
+ * rescaled before any discounting so the public contract stays comparable.
  *
  * Stages are separate functions: each one is a single decision, and the
  * complexity audit treats them separately from the orchestrator.
@@ -257,13 +264,22 @@ function seedCandidates(
   source: PlannerToolSource,
   consider: (candidate: WorkingCandidate) => void,
 ): WorkingCandidate[] {
+  let maxSeedScore = 0;
+  for (const seed of seeds) {
+    if (Number.isFinite(seed.score) && seed.score > maxSeedScore) maxSeedScore = seed.score;
+  }
+  // Production seeds are already blended [0,1]. Rescale defensively so a legacy
+  // or stubbed engine returning raw retrieval magnitudes still yields the same
+  // public score contract, preserving relative seed distance.
+  const scale = maxSeedScore > 1 ? 1 / maxSeedScore : 1;
+
   const working: WorkingCandidate[] = [];
   for (const seed of seeds) {
     if (!Number.isFinite(seed.score) || seed.score <= 0) continue;
     const candidate: WorkingCandidate = {
       name: seed.name,
       domain: seed.domain ?? source.domainOf(seed.name),
-      score: seed.score,
+      score: seed.score * scale,
       hop: 0,
       reason: 'seed',
     };
@@ -418,6 +434,7 @@ function assembleSteps(selected: readonly WorkingCandidate[], maxSteps: number):
       step: index + 1,
       tool: candidate.name,
       domain: candidate.domain,
+      score: round(candidate.score),
       reason: describeCandidate(candidate),
       fallbacks: selected
         .filter((other) => other.name !== candidate.name && other.domain === candidate.domain)
@@ -429,7 +446,7 @@ function assembleSteps(selected: readonly WorkingCandidate[], maxSteps: number):
 function describeCandidate(candidate: WorkingCandidate): string {
   const score = round(candidate.score);
   return candidate.reason === 'seed'
-    ? `seed (retrieval score ${score})`
+    ? `seed (blended score ${score})`
     : `${candidate.reason} (hop ${candidate.hop}, score ${score})`;
 }
 

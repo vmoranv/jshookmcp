@@ -33,7 +33,7 @@ async function scores(
   query: string,
 ): Promise<ReadonlyMap<string, number>> {
   const results = await engine.search(query, 10);
-  return new Map(results.map((result) => [result.name, result.score]));
+  return new Map(results.map((result) => [result.name, result.retrievalScore ?? result.score]));
 }
 
 describe('search strategy ablation switches', () => {

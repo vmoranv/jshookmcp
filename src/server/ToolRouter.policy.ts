@@ -326,7 +326,9 @@ export function rerankResultsForContext(
   const statelessComputeTask = isStatelessComputeTask(task);
 
   const reranked = results.map((result) => {
-    let score = result.score;
+    // Policy multipliers were tuned on the raw retrieval scale; the public
+    // score is an already-normalised [0,1] blended value.
+    let score = result.retrievalScore ?? result.score;
 
     if (browserOrNetworkTask && !maintenanceTask && result.domain === 'maintenance') {
       score *= RERANK_MAINTENANCE_PENALTY;

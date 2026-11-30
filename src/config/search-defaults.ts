@@ -116,6 +116,15 @@ const DEFAULT_QUERY_CATEGORY_PROFILE_CONFIGS = [
     ],
   },
   {
+    // An emulator query is native-emulator work even when it also says
+    // "Android": the Android profile above boosts adb-bridge, and without this
+    // the APK/lib pullers outrank nemu_call_* on "run an Android function in
+    // an emulator".
+    pattern: '(?:\\bemulator\\b|\\bnemu\\b|\\bunidbg\\b)',
+    flags: 'i',
+    domainBoosts: [{ domain: 'native-emulator', weight: 1.8 }],
+  },
+  {
     pattern: '(?:mojo|ipc|chromium.*ipc|broker|chromium.*interface)',
     flags: 'i',
     domainBoosts: [

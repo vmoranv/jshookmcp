@@ -59,7 +59,9 @@ const SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   // Reload / refresh
   ['reload', 'refresh'],
   // Launch / start / spawn
-  ['launch', 'spawn', 'start', 'init'],
+  ['launch', 'spawn', 'start', 'init', 'headless'],
+  // Browser brands: users type Chrome, the tool descriptions say Chromium.
+  ['chrome', 'chromium', 'camoufox'],
   // Network capture
   ['intercept', 'capture', 'monitor', 'sniff', 'collect', 'record', 'track'],
   // Network requests
@@ -107,7 +109,10 @@ const SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   // Script / code
   ['script', 'code', 'source', 'javascript', 'js'],
   // Bundle / webpack
-  ['bundle', 'webpack', 'module', 'pack', 'chunk'],
+  // `module` deliberately stays out: it is also a WASM/ESM structural term, and
+  // expanding it to webpack/bundle pulled webcrack_unpack into WASM inspection
+  // queries (registry holdout: "webassembly module contain" -> wasm_inspect).
+  ['bundle', 'webpack', 'pack', 'chunk'],
   // Block / filter
   ['block', 'filter', 'deny', 'reject', 'prevent'],
   // Allow / permit
@@ -206,8 +211,10 @@ const SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   ['mojo', 'ipc', 'chromium', 'interface', 'broker', 'message'],
   // Syscall tracing
   ['syscall', 'etw', 'strace', 'dtrace', 'kernel', 'systemcall', 'tracefs'],
-  // Android bridge
-  ['adb', 'android', 'webview', 'apk', 'dalvik', 'art', 'emulator'],
+  // Android bridge. `emulator` deliberately stays out: it is the native-emulator
+  // backend's term (mapped to nemu above), and merging it here made every
+  // "run this in the emulator" query pull adb_pull_native_libs into the list.
+  ['adb', 'android', 'webview', 'apk', 'dalvik', 'art'],
   // Extension / plugin runtime
   [
     'extension',

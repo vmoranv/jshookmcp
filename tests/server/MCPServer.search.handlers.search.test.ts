@@ -116,13 +116,17 @@ describe('MCPServer.search.handlers.search', () => {
         name: 'page_navigate',
         description: 'Navigate page',
         shortDescription: 'Navigate page',
-        score: 10,
+        score: 0.9,
+        retrievalScore: 10,
         domain: 'browser',
         isActive: true,
       },
     ]);
 
     const response = parseResponse(await handleSearchTools(ctx, { query: 'navigate' }));
+
+    expect(response.results[0]).toMatchObject({ name: 'page_navigate', score: 0.9 });
+    expect(response.results[0]).not.toHaveProperty('retrievalScore');
 
     expect(state.engine.search).toHaveBeenCalledWith(
       'navigate',

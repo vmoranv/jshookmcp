@@ -59,7 +59,13 @@ const { handlePlan } = await import('@server/MCPServer.search.handlers.plan');
 type PlanBody = {
   success: boolean;
   task: string;
-  steps: Array<{ step: number; tool: string; reason: string; callCommand: string }>;
+  steps: Array<{
+    step: number;
+    tool: string;
+    score: number;
+    reason: string;
+    callCommand: string;
+  }>;
   candidateCount: number;
   budget: { tools: number; tokens: number; maxTokens: number };
   replan: {
@@ -99,6 +105,11 @@ describe('handlePlan', () => {
     expect(body.steps.length).toBeGreaterThan(1);
     expect(body.steps[0]!.callCommand).toContain('call_tool(');
     expect(body.steps[0]!.callCommand).toContain('browser_launch');
+    expect(body.steps[0]!.score).toBe(1);
+    for (const step of body.steps) {
+      expect(step.score).toBeGreaterThanOrEqual(0);
+      expect(step.score).toBeLessThanOrEqual(1);
+    }
     expect(body.replan).toBeNull();
     expect(body.budget.tokens).toBeLessThanOrEqual(body.budget.maxTokens);
   });

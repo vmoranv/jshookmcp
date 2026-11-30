@@ -218,3 +218,73 @@ export function applyGraphExpansionToScores(options: {
     }
   }
 }
+
+export interface RankedResultLike {
+  readonly name: string;
+}
+
+/**
+ * Cut the low-relevance tail off a ranked hit list.
+ *
+ * `top_k` is a budget. The blended re-rank score is per-query normalised, so a
+ * relative floor is the only threshold comparable across short and long
+ * queries; an absolute score floor would reject valid single-token queries and
+ * leak multi-token noise. `keepAtLeast` protects spiky distributions, and
+ * `protectedNames` keeps a routed/explicit tool even when its retrieval score
+ * sits below the floor. Input order is preserved: MMR and intent pinning have
+ * already decided it.
+ */
+export function trimRankedResults<T extends RankedResultLike>(
+  results: readonly T[],
+  scoreOf: (result: T) => number,
+  options: {
+    readonly ratio: number;
+    readonly keepAtLeast: number;
+    readonly protectedNames?: ReadonlySet<string>;
+  },
+): T[] {
+  const { ratio, keepAtLeast, protectedNames } = options;
+  if (ratio <= 0 || results.length === 0) return [...results];
+
+  const minimum = Math.min(results.length, Math.max(1, keepAtLeast));
+  if (results.length <= minimum) return [...results];
+
+  let topScore = 0;
+  for (const result of results) {
+    const score = scoreOf(result);
+    if (score > topScore) topScore = score;
+  }
+  if (topScore <= 0) return results.slice(0, minimum);
+
+  const floor = topScore * ratio;
+  const kept: T[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const result = results[i]!;
+    if (i < minimum || protectedNames?.has(result.name) || scoreOf(result) >= floor) {
+      kept.push(result);
+    }
+  }
+  return kept;
+}
+
+/**
+ * MMR picks for diversity, so a later hit's blended relevance can be slightly
+ * higher than its predecessor (a coverage pick with a good lexical match). The
+ * response contract is that a score never contradicts the order: cap each hit
+ * at the previous one. Equal scores are intentional — they say the later hit
+ * was selected for coverage, not because it scored higher.
+ *
+ * Applied after pinning and trimming, so those policies keep using the raw
+ * blended values to decide membership.
+ */
+export function enforceNonIncreasingScores<T extends { readonly score: number }>(
+  results: readonly T[],
+): T[] {
+  if (results.length <= 1) return [...results];
+  let previous = Infinity;
+  return results.map((result) => {
+    const score = Math.min(result.score, previous);
+    previous = score;
+    return score === result.score ? result : { ...result, score };
+  });
+}

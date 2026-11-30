@@ -20,6 +20,8 @@ vi.mock('@server/ToolCatalog', () => ({
 }));
 
 vi.mock('@src/constants', () => ({
+  SEARCH_RESULT_SCORE_RATIO: 0.35,
+  SEARCH_RESULT_MIN_COUNT: 3,
   SEARCH_AFFINITY_BOOST_FACTOR: 0.2,
   SEARCH_AFFINITY_TOP_N: 3,
   SEARCH_DOMAIN_HUB_THRESHOLD: 2,
@@ -211,7 +213,9 @@ describe('search/ToolSearchEngineImpl', () => {
     // the captured pre-adjust scores, so the active set is part of the cache
     // key: a focused session must not be served the idle session's scores (or
     // vice versa) just because the query text matches.
-    expect(focused.map((item) => item.score)).not.toEqual(idle.map((item) => item.score));
+    expect(focused.map((item) => item.retrievalScore)).not.toEqual(
+      idle.map((item) => item.retrievalScore),
+    );
   });
 
   it('recomputes rankings when visible domains change between identical queries', async () => {

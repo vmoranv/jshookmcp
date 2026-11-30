@@ -61,6 +61,33 @@ function names(plan: ReturnType<typeof buildToolPlan>): string[] {
 }
 
 describe('buildToolPlan', () => {
+  it('rescales legacy raw seed scores onto the blended [0,1] scale', () => {
+    const plan = buildToolPlan({
+      seeds: [
+        { name: 'browser_launch', score: 100, domain: 'browser' },
+        { name: 'page_navigate', score: 50, domain: 'browser' },
+      ],
+      source: makeSource(BASE_DEFS),
+    });
+
+    expect(plan.candidates[0]?.name).toBe('browser_launch');
+    expect(plan.candidates[0]?.score).toBe(1);
+    expect(plan.candidates.find((candidate) => candidate.name === 'page_navigate')?.score).toBe(
+      0.5,
+    );
+    for (const candidate of plan.candidates) {
+      expect(candidate.score).toBeGreaterThanOrEqual(0);
+      expect(candidate.score).toBeLessThanOrEqual(1);
+    }
+    for (const step of plan.steps) {
+      expect(step.score).toBeGreaterThanOrEqual(0);
+      expect(step.score).toBeLessThanOrEqual(1);
+      expect(step.score).toBe(
+        plan.candidates.find((candidate) => candidate.name === step.tool)?.score,
+      );
+    }
+  });
+
   it('walks two hops and prices the second one lower than the first', () => {
     const plan = buildToolPlan({
       seeds: [{ name: 'browser_launch', score: 1, domain: 'browser' }],

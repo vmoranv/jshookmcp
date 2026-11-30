@@ -66,12 +66,37 @@ function tokenize(s: string): string[] {
     .map((t) => QueryNormalizer.stemRerankToken(t));
 }
 
+interface CandidateTokenSets {
+  readonly name: ReadonlySet<string>;
+  readonly description: ReadonlySet<string>;
+  /** Union of name + description tokens: the MMR redundancy feature. */
+  readonly combined: ReadonlySet<string>;
+}
+
+/**
+ * Tokenise a candidate ONCE for the whole re-rank pass.
+ *
+ * MMR compares every candidate against every already-selected one, so
+ * tokenising inside the similarity call made an O(k²) pass do 2·k² regex +
+ * stem jobs over full descriptions. That quadratic tokenisation dominated
+ * large-topK searches; materialising the sets once per candidate keeps the
+ * Jaccard values (and therefore the ranking) identical at O(k) tokenisation.
+ */
+function buildCandidateTokenSets(toolName: string, description: string): CandidateTokenSets {
+  const name = new Set(tokenize(toolName));
+  const descriptionTokens = new Set(tokenize(description));
+  return {
+    name,
+    description: descriptionTokens,
+    combined: new Set([...name, ...descriptionTokens]),
+  };
+}
+
 function computeDescriptionOverlap(
   queryTokenSet: ReadonlySet<string>,
-  description: string,
+  descTokens: ReadonlySet<string>,
 ): number {
   if (queryTokenSet.size === 0) return 0;
-  const descTokens = new Set(tokenize(description));
   let overlapCount = 0;
   for (const dt of descTokens) {
     if (queryTokenSet.has(dt)) {
@@ -79,6 +104,24 @@ function computeDescriptionOverlap(
     }
   }
   return Math.min(1, overlapCount / queryTokenSet.size);
+}
+
+/** Jaccard overlap of the two candidates' combined token sets. */
+function computeCandidateSimilarity(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const token of b) {
+    if (a.has(token)) intersection++;
+  }
+  const unionSize = a.size + b.size - intersection;
+  return unionSize > 0 ? Math.min(1, intersection / unionSize) : 0;
+}
+
+interface ScoredCandidate {
+  result: ReRankInput;
+  originalRank: number;
+  reRankScore: number;
+  tokens: CandidateTokenSets;
 }
 
 export class ReRanker {
@@ -129,32 +172,17 @@ export class ReRanker {
     }
   }
 
-  private computeItemSimilarity(a: ReRankInput, b: ReRankInput): number {
-    // Functional redundancy: token overlap between tool names and descriptions.
-    // Both sides are deduplicated so Jaccard stays within [0, 1].
-    const tokensA = new Set([...tokenize(a.toolName), ...tokenize(a.description)]);
-    const tokensB = new Set([...tokenize(b.toolName), ...tokenize(b.description)]);
-    if (tokensA.size === 0 || tokensB.size === 0) return 0;
-
-    let intersection = 0;
-    for (const t of tokensB) {
-      if (tokensA.has(t)) intersection++;
-    }
-    const unionSize = tokensA.size + tokensB.size - intersection;
-    return unionSize > 0 ? Math.min(1, intersection / unionSize) : 0;
-  }
-
   private diversifyWithMMR(
-    candidates: Array<{ result: ReRankInput; originalRank: number; reRankScore: number }>,
+    candidates: ScoredCandidate[],
     k: number,
     targetDomains: ReadonlySet<string>,
     lambda = 0.9,
     maxPerDomain = 3,
-  ): Array<{ result: ReRankInput; originalRank: number; reRankScore: number }> {
+  ): ScoredCandidate[] {
     if (candidates.length <= 1) return candidates;
 
     const remaining = candidates.toSorted((a, b) => b.reRankScore - a.reRankScore);
-    const selected: Array<{ result: ReRankInput; originalRank: number; reRankScore: number }> = [];
+    const selected: ScoredCandidate[] = [];
     const domainCounts = new Map<string, number>();
 
     // Step 1: Top-1 candidate is always preserved (protects top-1 precision)
@@ -175,7 +203,7 @@ export class ReRanker {
         // Max functional similarity to any already-selected item
         let maxSim = 0;
         for (const s of selected) {
-          const sim = this.computeItemSimilarity(candidate.result, s.result);
+          const sim = computeCandidateSimilarity(candidate.tokens.combined, s.tokens.combined);
           if (sim > maxSim) maxSim = sim;
         }
 
@@ -243,6 +271,7 @@ export class ReRanker {
       originalRank: number;
       normalizedRetrieval: number;
       lexicalScore: number;
+      tokens: CandidateTokenSets;
     }> = [];
 
     let minLexical = Infinity;
@@ -250,10 +279,11 @@ export class ReRanker {
 
     for (let i = 0; i < results.length; i++) {
       const r = results[i]!;
+      const tokens = buildCandidateTokenSets(r.toolName, r.description);
 
-      const nameMatch = this.computeNameMatch(queryTokens, r.toolName);
+      const nameMatch = this.computeNameMatch(queryTokens, tokens.name);
 
-      const descriptionOverlap = computeDescriptionOverlap(queryTokenSet, r.description);
+      const descriptionOverlap = computeDescriptionOverlap(queryTokenSet, tokens.description);
 
       let domainRel = 0;
       if (targetDomains.size > 0 && r.domain) {
@@ -272,7 +302,13 @@ export class ReRanker {
       if (lexicalScore > maxLexical) maxLexical = lexicalScore;
 
       const normalizedRetrieval = scoreRange > 0 ? (r.score - minScore) / scoreRange : 1;
-      components.push({ result: r, originalRank: i, normalizedRetrieval, lexicalScore });
+      components.push({
+        result: r,
+        originalRank: i,
+        normalizedRetrieval,
+        lexicalScore,
+        tokens,
+      });
     }
 
     // Min-max normalise the lexical component too. Coverage is bounded to
@@ -287,6 +323,7 @@ export class ReRanker {
         result: c.result,
         originalRank: c.originalRank,
         reRankScore: RETRIEVAL_WEIGHT * c.normalizedRetrieval + LEXICAL_WEIGHT * normalizedLexical,
+        tokens: c.tokens,
       };
     });
 
@@ -329,9 +366,11 @@ export class ReRanker {
    * uncommon words in charge. A token in no name at all still counts in the
    * denominator at full weight: it cannot be matched, so it must not inflate.
    */
-  private computeNameMatch(queryTokens: readonly string[], toolName: string): number {
+  private computeNameMatch(
+    queryTokens: readonly string[],
+    nameTokens: ReadonlySet<string>,
+  ): number {
     if (queryTokens.length === 0) return 0;
-    const nameTokens = new Set(tokenize(toolName));
     let matched = 0;
     let total = 0;
     for (const token of new Set(queryTokens)) {

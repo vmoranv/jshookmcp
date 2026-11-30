@@ -32,6 +32,8 @@ vi.mock('@server/ToolCatalog', () => ({
 }));
 
 vi.mock('@src/constants', () => ({
+  SEARCH_RESULT_SCORE_RATIO: 0.35,
+  SEARCH_RESULT_MIN_COUNT: 3,
   SEARCH_AFFINITY_BOOST_FACTOR: 0.2,
   SEARCH_AFFINITY_TOP_N: 3,
   SEARCH_DOMAIN_HUB_THRESHOLD: 2,

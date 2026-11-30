@@ -39,6 +39,9 @@ export type SearchCaseTag =
   | 'coordination'
   | 'cross-domain'
   | 'native-bridge'
+  | 'native-emulator'
+  | 'platform'
+  | 'maintenance'
   | 'process'
   | 'trace'
   | 'realtime';

@@ -43,6 +43,7 @@ export class SearchResultProjector {
           domain: doc.domain,
           shortDescription: doc.shortDescription,
           score: Math.round(scores[i]! * 1000) / 1000,
+          retrievalScore: Math.round(scores[i]! * 1000) / 1000,
           isActive: active.has(doc.name),
         });
       }
@@ -56,7 +57,6 @@ export class SearchResultProjector {
     results: ToolSearchResult[],
     activeToolNames?: ReadonlySet<string>,
   ): ToolSearchResult[] {
-    if (results.length <= 1) return results;
     const reRankInputs: ReRankInput[] = results.map((result) => {
       const docIndex = this.docNameIndex.get(result.name);
       const doc = docIndex === undefined ? undefined : this.docs[docIndex];
@@ -85,12 +85,16 @@ export class SearchResultProjector {
       maxPerDomain: isSessionFocused ? 4 : 2,
     });
     const rankMap = new Map(reRanked.map((item, index) => [item.toolName, index]));
+    const finalScores = new Map(reRanked.map((item) => [item.toolName, item.reRankedScore]));
     // A result absent from reRanked (duplicate name / smaller topK) must not be
-    // promoted to rank 0; sort it after every ranked entry instead.
+    // promoted to rank 0; sort it after every ranked entry instead. The score
+    // field becomes the blended [0,1] re-rank score — the measure the order
+    // and the downstream relevance floor actually use.
     return results
       .slice()
       .toSorted(
         (a, b) => (rankMap.get(a.name) ?? results.length) - (rankMap.get(b.name) ?? results.length),
-      );
+      )
+      .map((result) => ({ ...result, score: finalScores.get(result.name) ?? 0 }));
   }
 }

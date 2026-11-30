@@ -146,7 +146,12 @@ export class BM25ScorerImpl {
    * When `expandSynonyms` is true (query-time), appends synonym-expanded tokens.
    */
   tokenise(text: string, options?: { expandSynonyms?: boolean }): string[] {
-    let normalised = text.replace(/[_-]/g, ' ');
+    // "anti-debugging" is one term of art, but the generic splitter would turn
+    // it into `anti` + `debugging`, neither of which occurs in the catalog's
+    // `antidebug_*` names. Canonicalise the compound before tokenisation so
+    // both the query and the indexed descriptions speak the same token.
+    const canonical = text.replace(/\banti[\s_-]*debug(?:ging)?\b/gi, 'antidebug');
+    let normalised = canonical.replace(/[_-]/g, ' ');
     normalised = normalised.replace(/([\u4e00-\u9fff])/g, ' $1 ');
     const words = normalised.split(/[^a-zA-Z0-9\u4e00-\u9fff]+/).filter(Boolean);
 
@@ -155,7 +160,14 @@ export class BM25ScorerImpl {
       const lower = word.toLowerCase();
       const camelParts = word.replace(/([a-z])([A-Z])/g, '$1 $2').split(/\s+/);
       if (camelParts.length > 1) {
-        for (const part of camelParts) {
+        // `WebGPU`/`WebGL` split into a broad `web` plus the technology; the
+        // broad word matches every browser tool and pushes the real hit out of
+        // the distilled budget. WebRTC is different: its protocol acronym is
+        // still indexed, and dropping `web` there measurably demoted
+        // `webrtc_monitor` behind the export tool. Strip only GPU/GL names.
+        const stripWebPrefix = /^web(gpu|gl)$/i.test(word);
+        const parts = stripWebPrefix ? camelParts.slice(1) : camelParts;
+        for (const part of parts) {
           result.push(part.toLowerCase());
         }
         result.push(lower);

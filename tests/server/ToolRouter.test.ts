@@ -306,6 +306,11 @@ describe('ToolRouter', () => {
     expect(response.recommendations.map((item) => item.name)).not.toContain(
       'get_token_budget_stats',
     );
+    const routeScores = response.recommendations.map((item) => item.score);
+    expect(routeScores[0]).toBe(1);
+    for (let i = 1; i < routeScores.length; i++) {
+      expect(routeScores[i]!).toBeLessThanOrEqual(routeScores[i - 1]!);
+    }
     expect(response.nextActions[0]).toEqual({
       step: 1,
       action: 'activate',
@@ -365,14 +370,14 @@ describe('ToolRouter', () => {
         {
           name: 'page_navigate',
           shortDescription: 'Navigate to a page',
-          score: 10,
+          score: 0.7,
           domain: 'browser',
           isActive: false,
         },
         {
           name: 'network_get_requests',
           shortDescription: 'Inspect captured requests',
-          score: 9.5,
+          score: 0.65,
           domain: 'network',
           isActive: false,
         },
@@ -387,6 +392,12 @@ describe('ToolRouter', () => {
 
     expect(response.recommendations).toHaveLength(2);
     expect(response.recommendations[0]!.name).toBe('network_get_requests');
+    const routeScores = response.recommendations.map((item) => item.score);
+    for (let i = 0; i < routeScores.length; i++) {
+      expect(routeScores[i]!).toBeGreaterThanOrEqual(0);
+      expect(routeScores[i]!).toBeLessThanOrEqual(1);
+      if (i > 0) expect(routeScores[i]!).toBeLessThanOrEqual(routeScores[i - 1]!);
+    }
   });
 
   it('returns preset-aware recommendations and next actions for signature locate tasks', async () => {
@@ -1020,9 +1031,11 @@ describe('ToolRouter', () => {
         ]),
       } as any;
       const response = await routeToolRequest({ task: 'intercept network' }, ctx, searchEngine);
-      // Reranker boosts network_monitor
+      // Reranker boosts network_monitor for ordering; the public score is the
+      // search blended score, clamped to the [0,1] route scale.
       expect(response.recommendations[0]?.name).toBe('network_monitor');
-      expect(response.recommendations[0]?.score).toBeGreaterThan(1);
+      expect(response.recommendations[0]?.score).toBeGreaterThan(0);
+      expect(response.recommendations[0]?.score).toBeLessThanOrEqual(1);
     });
 
     it('ToolRouter.policy.ts: buildPresetToolSequence skips unavailable tools or duplicates', async () => {

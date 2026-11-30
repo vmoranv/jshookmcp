@@ -23,6 +23,8 @@ import {
   SEARCH_RECENCY_WINDOW_MS,
   SEARCH_SCENE_KEYWORD_WEIGHT,
   SEARCH_MIN_CONTENT_TOKENS,
+  SEARCH_RESULT_MIN_COUNT,
+  SEARCH_RESULT_SCORE_RATIO,
   SEARCH_SELF_RAG_ENABLED,
   SEARCH_TIER_PENALTY,
   SEARCH_TIER_PENALTY_SEARCH,
@@ -60,7 +62,9 @@ import {
   applyGraphExpansionToScores,
   buildAffinityGraph,
   createStageTimings,
+  enforceNonIncreasingScores,
   findDelimitedIndex,
+  trimRankedResults,
   type AffinityEdge,
   type StageTimings,
 } from './ToolSearchEngine.helpers';
@@ -74,8 +78,25 @@ export interface ToolSearchResult {
   name: string;
   domain: string | null;
   shortDescription: string;
+  /**
+   * Final ordering score in [0,1]. The full pipeline stores the blended re-rank
+   * score; the exact-name quick path has no re-rank stage and stores the
+   * top-normalised retrieval score. Both feed the relevance floor and warm
+   * selection on the same relative scale.
+   */
   score: number;
+  /**
+   * Pre-rerank retrieval score. Policy re-ranking and stage-ablation probes
+   * operate on this scale; it is stripped from the public search payload.
+   */
+  retrievalScore?: number;
   isActive: boolean;
+}
+
+/** Result set plus the pre-rerank score of its head, used by the confidence gate. */
+interface ProjectedSearchResults {
+  readonly results: ToolSearchResult[];
+  readonly headRetrievalScore: number;
 }
 
 /**
@@ -354,6 +375,9 @@ export class ToolSearchEngine {
     this.strategyFlags.enableScoreCalibration = searchConfig?.enableScoreCalibration !== false;
     this.strategyFlags.enableIntentBonusBands = searchConfig?.enableIntentBonusBands !== false;
     this.strategyFlags.enableTypoCorrection = searchConfig?.enableTypoCorrection !== false;
+    this.strategyFlags.enableMMR = searchConfig?.enableMMR !== false;
+    this.strategyFlags.enableSynonyms = searchConfig?.enableSynonyms !== false;
+    this.strategyFlags.enableTypeSchema = searchConfig?.enableTypeSchema !== false;
     this.domainOverrides = domainOverrides;
     this.domainScoreMultipliers = domainScoreMultipliers;
     this.toolScoreMultipliers = toolScoreMultipliers;
@@ -826,7 +850,7 @@ export class ToolSearchEngine {
     const quickStartMs = performance.now();
     const scores = this.quickPathSearch(query, queryTokens);
     const preAdjust = capturePositiveScores(scores);
-    const quickResults = this.projectScores(
+    const { results: quickResults } = this.projectScores(
       scores,
       'quick',
       query,
@@ -1121,19 +1145,34 @@ export class ToolSearchEngine {
     ]);
 
     // Selective synonym expansion:
-    // If query is verbose (>= 4 content tokens), only expand technical shorthands
-    // to prevent broad generic synonyms (e.g. emulate -> adb) from polluting BM25 IDF
+    // If query is verbose (>= 4 content tokens), only expand tokens whose
+    // synonym cloud is unambiguous enough not to pollute BM25 IDF. Shorthands
+    // are one class; launch/verb and browser-brand words are the others that
+    // measurably fix terse intents ("start a headless Chrome") without opening
+    // the broad `emulate -> adb` hole.
+    const ALWAYS_EXPAND_TOKENS = new Set([
+      ...RE_SHORTHAND_TOKENS,
+      'start',
+      'headless',
+      'chrome',
+      'chromium',
+    ]);
     let expansionTokens: string[] = [];
     if (this.strategyFlags.enableSynonyms) {
       const tokensToExpand =
         contentTokens.length >= 4
-          ? queryTokens.filter((t) => RE_SHORTHAND_TOKENS.has(t.toLowerCase()))
+          ? queryTokens.filter((t) => ALWAYS_EXPAND_TOKENS.has(t.toLowerCase()))
           : queryTokens;
 
       if (tokensToExpand.length > 0) {
+        const seen = new Set(queryTokens);
         expansionTokens = this.bm25Scorer
           .tokenise(tokensToExpand.join(' '), { expandSynonyms: true })
-          .filter((t) => !queryTokens.includes(t));
+          .filter((t) => {
+            if (seen.has(t)) return false;
+            seen.add(t);
+            return true;
+          });
       }
     }
     stages.mark('synonyms');
@@ -1211,7 +1250,7 @@ export class ToolSearchEngine {
     stages.mark('workflow_boost');
 
     const preAdjust = capturePositiveScores(scores);
-    const results = this.projectScores(
+    const { results, headRetrievalScore } = this.projectScores(
       scores,
       'full',
       query,
@@ -1233,7 +1272,7 @@ export class ToolSearchEngine {
       explicitToolMention === null &&
       intentToolBonuses.size === 0 &&
       results.length > 0 &&
-      !ScoreCalibrator.isConfidentMatch(results[0]!.score, contentTokens.length)
+      !ScoreCalibrator.isConfidentMatch(headRetrievalScore, contentTokens.length)
     ) {
       const latencyMs = performance.now() - searchStartTime;
       stages.mark('confidence_floor');
@@ -1299,7 +1338,7 @@ export class ToolSearchEngine {
   ): ToolSearchResult[] {
     const scores = materializeScores(entry.preAdjust, this.docCount);
     const explicit = entry.kind === 'full' ? this.findExplicitToolMention(query) : null;
-    const results = this.projectScores(
+    const { results } = this.projectScores(
       scores,
       entry.kind,
       query,
@@ -1323,18 +1362,68 @@ export class ToolSearchEngine {
     profile: ToolProfile | undefined,
     explicitToolMention: string | null,
     intentToolBonuses?: ReadonlyMap<string, number>,
-  ): ToolSearchResult[] {
+  ): ProjectedSearchResults {
     if (kind === 'full') this.applyRecencyBoost(scores);
     this.applyTierPenalty(scores, visibleDomains, profile);
     if (kind === 'full') this.promoteExplicitMention(scores, explicitToolMention);
     const ranked = this.resultProjector.collect(scores, activeToolNames, topK);
-    if (kind !== 'full') return ranked;
+    if (kind === 'quick') {
+      // Quick-path results are already in retrieval-score order (no rerank).
+      // A short candidate list already fits the budget: there is no tail to
+      // cut, and dropping its last hits would hide affinity/hub neighbors the
+      // expansion stage deliberately surfaced.
+      const results =
+        ranked.length < topK
+          ? ranked
+          : trimRankedResults(ranked, (result) => result.score, {
+              ratio: SEARCH_RESULT_SCORE_RATIO,
+              keepAtLeast: SEARCH_RESULT_MIN_COUNT,
+            });
+      const topScore = results[0]?.score ?? 0;
+      if (topScore <= 0) return { results, headRetrievalScore: 0 };
+      // No blended score exists without the re-rank stage; top-normalise so the
+      // public score keeps the same [0,1] contract and relative ordering.
+      return {
+        results: results.map((result) => ({
+          ...result,
+          score: Math.round((result.score / topScore) * 10000) / 10000,
+        })),
+        headRetrievalScore: topScore,
+      };
+    }
+
+    // Preserve the retrieval score of the ranked head: the calibrated
+    // confidence gate is trained on the raw retrieval scale, not the [0,1]
+    // blended score that ships in the response.
+    const retrievalScores = new Map(ranked.map((result) => [result.name, result.score] as const));
     const reRanked = this.resultProjector.rerank(query, ranked, activeToolNames);
     // The pin is part of the bonus mechanism. With the band switched off, an
     // ablation run must not see a rule-shaped reorder either; routed tools keep
     // their rerank positions.
-    if (!this.strategyFlags.enableIntentBonusBands || !intentToolBonuses) return reRanked;
-    return pinIntentRoutedResults(reRanked, intentToolBonuses);
+    const intentPinning = this.strategyFlags.enableIntentBonusBands && intentToolBonuses;
+    const pinned = intentPinning ? pinIntentRoutedResults(reRanked, intentPinning) : reRanked;
+
+    const protectedNames = new Set<string>();
+    if (explicitToolMention) protectedNames.add(explicitToolMention);
+    if (intentPinning) {
+      for (const [name, bonus] of intentPinning) {
+        if (bonus > 0) protectedNames.add(name);
+      }
+    }
+    const results = enforceNonIncreasingScores(
+      ranked.length < topK
+        ? pinned
+        : trimRankedResults(pinned, (result) => result.score, {
+            ratio: SEARCH_RESULT_SCORE_RATIO,
+            keepAtLeast: SEARCH_RESULT_MIN_COUNT,
+            protectedNames,
+          }),
+    );
+    const head = results[0];
+    return {
+      results,
+      headRetrievalScore: head ? (retrievalScores.get(head.name) ?? 0) : 0,
+    };
   }
   private writeCache(
     cacheKey: string,

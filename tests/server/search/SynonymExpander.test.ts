@@ -4,6 +4,8 @@ import { SynonymExpander } from '@server/search/SynonymExpander';
 import { vi } from 'vitest';
 
 vi.mock('@src/constants', () => ({
+  SEARCH_RESULT_SCORE_RATIO: 0.35,
+  SEARCH_RESULT_MIN_COUNT: 3,
   SEARCH_SYNONYM_EXPANSION_LIMIT: 3,
 }));
 
@@ -64,9 +66,16 @@ describe('search/SynonymExpander', () => {
       expect(result).toContain('freeze');
     });
 
+    it('maps launch verbs and browser brands to their catalog spellings', () => {
+      expect(expander.expand('start')).toContain('launch');
+      expect(expander.expand('headless')).toContain('launch');
+      expect(expander.expand('chrome')).toContain('chromium');
+    });
+
     it('maps emulator to nemu (native-emulator term-of-art)', () => {
       const result = expander.expand('emulator');
       expect(result).toContain('nemu');
+      expect(result).not.toContain('adb');
     });
 
     it('maps nemu back to emulator (bidirectional)', () => {

@@ -13,6 +13,7 @@ import type { Tool } from '@modelcontextprotocol/server';
 import { logger } from '@utils/logger';
 import { type ToolSearchEngine, type ToolSearchResult } from '@server/ToolSearch';
 import { ensureWorkflowsLoaded } from '@server/extensions/ExtensionManager';
+import { enforceNonIncreasingScores } from '@server/search/ToolSearchEngine.helpers';
 import {
   getBaseTier,
   getReachableToolNames,
@@ -54,6 +55,11 @@ export interface RouterResponse {
     domain: string | null;
     description: string;
     inputSchema: Tool['inputSchema'];
+    /**
+     * Final recommendation confidence in [0,1]. Search-derived hits keep their
+     * blended search score; structurally promoted tools are pinned at 1.0.
+     * Scores are clamped non-increasing to match the recommended order.
+     */
     score: number;
     isActive: boolean;
     /** Activation command if not active */
@@ -163,8 +169,13 @@ function assembleRoutedResults(
   workflow: WorkflowRule | null,
   routeMatch: ReturnType<typeof matchWorkflowRoute>,
   crossDomainPattern: ReturnType<typeof detectCrossDomainFromDependencies>,
-): { results: ToolSearchResult[]; presetPlannedToolNames: Set<string> | null } {
+): {
+  results: ToolSearchResult[];
+  presetPlannedToolNames: Set<string> | null;
+  promotedNames: ReadonlySet<string>;
+} {
   let presetPlannedToolNames: Set<string> | null = null;
+  let promotedNames: ReadonlySet<string> = new Set();
   let results: ToolSearchResult[];
 
   if (crossDomainPattern) {
@@ -180,6 +191,7 @@ function assembleRoutedResults(
         score: crossDomainPattern.priority - index * 0.01,
         isActive: isToolActive(name, ctx),
       }));
+    promotedNames = new Set(workflowTools.map((tool) => tool.name));
     results = promoteAheadOfSearch(workflowTools, searchResults);
     logger.info('[ToolRouter] Cross-domain workflow detected', {
       pattern: crossDomainPattern.id,
@@ -193,9 +205,11 @@ function assembleRoutedResults(
       availableToolNames,
     );
     presetPlannedToolNames = new Set(presetTools.map((tool) => tool.name));
+    promotedNames = presetPlannedToolNames;
     results = promoteAheadOfSearch(presetTools, searchResults);
   } else if (routeMatch?.workflow.route.kind === 'workflow') {
     const workflowResult = buildWorkflowRouteRecommendation(routeMatch, ctx);
+    promotedNames = new Set([workflowResult.name]);
     results = promoteAheadOfSearch([workflowResult], searchResults);
   } else if (workflow) {
     const statelessWorkflow = isStatelessComputeTask(task);
@@ -210,6 +224,7 @@ function assembleRoutedResults(
       score: (statelessWorkflow ? 90 : workflow.priority) - index * 0.01,
       isActive: isToolActive(name, ctx),
     }));
+    promotedNames = new Set(workflowTools.map((tool) => tool.name));
     results = promoteAheadOfSearch(workflowTools, searchResults);
   } else if (task && !isBrowserOrNetworkTask(task, workflow) && !isMaintenanceTask(task)) {
     const statelessRecommendations = buildStatelessComputeRecommendations(
@@ -217,15 +232,17 @@ function assembleRoutedResults(
       ctx,
       availableToolNames,
     );
-    results =
-      statelessRecommendations.length > 0
-        ? promoteAheadOfSearch(statelessRecommendations, searchResults)
-        : [...searchResults];
+    if (statelessRecommendations.length > 0) {
+      promotedNames = new Set(statelessRecommendations.map((tool) => tool.name));
+      results = promoteAheadOfSearch(statelessRecommendations, searchResults);
+    } else {
+      results = [...searchResults];
+    }
   } else {
     results = [...searchResults];
   }
 
-  return { results, presetPlannedToolNames };
+  return { results, presetPlannedToolNames, promotedNames };
 }
 
 function resolveWorkflowRunner(
@@ -275,6 +292,10 @@ export async function routeToolRequest(
     visibleDomains,
     getBaseTier(ctx),
   );
+  // Public route scores reuse the search blended score for search-derived hits;
+  // structural promotions are policy picks and sit at 1.0. Internal reranking
+  // still uses the retrieval scale (see ToolRouter.policy).
+  const blendedScoreByName = new Map(searchResults.map((result) => [result.name, result.score]));
 
   // When nothing structural matched, the raw search results stand.
   const crossDomainPattern =
@@ -318,10 +339,18 @@ export async function routeToolRequest(
   }
 
   const recommendationLimit = Math.max(maxRecommendations, presetPlannedToolNames?.size ?? 0);
-  finalResults = finalResults.slice(0, recommendationLimit);
+  const slicedResults = finalResults.slice(0, recommendationLimit);
+  const scoredResults = enforceNonIncreasingScores(
+    slicedResults.map((result) => ({
+      ...result,
+      score: assembled.promotedNames.has(result.name)
+        ? 1
+        : (blendedScoreByName.get(result.name) ?? 0),
+    })),
+  );
   const routeMatchMetadata = routeMatch ? buildRouteMatchMetadata(routeMatch, ctx) : undefined;
 
-  const recommendations = finalResults.map((result) => {
+  const recommendations = scoredResults.map((result) => {
     const schema = getToolInputSchema(result.name, ctx);
     const toolIsActive = isToolActive(result.name, ctx);
 

@@ -78,6 +78,7 @@ const NON_TOOL_TOKENS: ReadonlyMap<string, string> = new Map<string, string>([
   ['tool_addition', 'host-side beta capability (inline-tools-2026-09-15), not a tool we register'],
   ['tool_list_mutations_total', 'metric name (tools/list rewrites per batch), not a tool'],
   ['auto_activate', 'search_tools argument (rank-thresholded warming switch), not a tool'],
+  ['top_k', 'search_tools argument (candidate budget), not a tool'],
   ['cache_cold', 'metric label key on the mutation counter, not a tool'],
   ['npm_config_omit', 'npm environment variable, not a tool'],
   [

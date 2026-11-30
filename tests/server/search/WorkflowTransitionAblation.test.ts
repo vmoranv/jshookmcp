@@ -40,7 +40,7 @@ async function scoreOf(
   active?: ReadonlySet<string>,
 ): Promise<number> {
   const results = await engine.search(query, 10, active);
-  return results.find((result) => result.name === tool)?.score ?? 0;
+  return results.find((result) => result.name === tool)?.retrievalScore ?? 0;
 }
 
 describe('workflow transition ablation', () => {

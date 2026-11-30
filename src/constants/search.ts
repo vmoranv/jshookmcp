@@ -104,6 +104,34 @@ export const SEARCH_QUERY_CACHE_CAPACITY = int('SEARCH_QUERY_CACHE_CAPACITY', 50
 export const SEARCH_MIN_CONTENT_TOKENS = int('SEARCH_MIN_CONTENT_TOKENS', 1);
 
 /* ================================================================== */
+/*  Result shaping: adaptive hit-list length                           */
+/* ================================================================== */
+
+/**
+ * `top_k` is a budget, not a quota. A query that matches one tool strongly
+ * rarely has 10 useful answers; returning the whole budget buries the tail of
+ * weak lexical matches and hides ranking regressions behind `result_count`.
+ *
+ * A hit survives when its blended re-rank score is at least this fraction of
+ * the best blended score in the same query. The score is per-query normalised,
+ * so the floor is comparable across short and long queries. The first
+ * SEARCH_RESULT_MIN_COUNT hits always stay: a spiky distribution should not
+ * collapse the answer to a single tool.
+ *
+ * Lowered from 0.35 to 0.20 (2026-11-30). 0.35 cut genuine second-tier hits:
+ * on the 61-case real-catalog split objective 0.907 -> 0.910, on the 25-case
+ * holdout 0.919 -> 0.929, and on the 109-case curated set 0.966 -> 0.968.
+ * Average returned hits rose 4.5 -> 6.7 (split), 4.1 -> 6.6 (holdout), and
+ * 3.8 -> 5.6 (curated) — still well below the 10-tool budget. 0.50 was
+ * measured worse on every split.
+ *
+ * 0 disables trimming. Quick-path (exact tool name) results use the same
+ * relative floor over their retrieval scores.
+ */
+export const SEARCH_RESULT_SCORE_RATIO = float('SEARCH_RESULT_SCORE_RATIO', 0.2);
+export const SEARCH_RESULT_MIN_COUNT = int('SEARCH_RESULT_MIN_COUNT', 3);
+
+/* ================================================================== */
 /*  Semantic search: synonym expansion, RRF                            */
 /* ================================================================== */
 
@@ -114,13 +142,18 @@ export const SEARCH_MIN_CONTENT_TOKENS = int('SEARCH_MIN_CONTENT_TOKENS', 1);
  * SEARCH_RRF_RESCALE_FACTOR: multiplier that maps RRF scores into the BM25
  *   magnitude range so downstream boosts (affinity, domain hub) stay comparable.
  * SEARCH_RRF_BM25_BLEND: blend weight between the preserved BM25 score and
- *   the rescaled RRF score when they coexist for the same doc.
+ *   the rescaled RRF score when they coexist for the same doc. Lowered from
+ *   0.39 to 0.25 (2026-11-30): with the scene-expanded index, BM25 ranking is
+ *   the stronger signal. On the 61-case tuning split objective 0.888 -> 0.897;
+ *   the 25-case holdout and curated set are unchanged. The floor is 0.25: at
+ *   0.20 and below the CJK alias query in CjkQueryRetrieval returns nothing
+ *   because the rescaled RRF term no longer lifts it past the confidence floor.
  * SEARCH_SYNONYM_EXPANSION_LIMIT: max synonym tokens added per original query term.
  * SEARCH_PARAM_TOKEN_WEIGHT: weight for tool parameter name tokens in the index.
  */
 export const SEARCH_RRF_K = int('SEARCH_RRF_K', 18);
 export const SEARCH_RRF_RESCALE_FACTOR = float('SEARCH_RRF_RESCALE_FACTOR', 2100);
-export const SEARCH_RRF_BM25_BLEND = float('SEARCH_RRF_BM25_BLEND', 0.39);
+export const SEARCH_RRF_BM25_BLEND = float('SEARCH_RRF_BM25_BLEND', 0.25);
 export const SEARCH_SYNONYM_EXPANSION_LIMIT = int('SEARCH_SYNONYM_EXPANSION_LIMIT', 2);
 export const SEARCH_PARAM_TOKEN_WEIGHT = float('SEARCH_PARAM_TOKEN_WEIGHT', 1.1);
 
@@ -152,8 +185,16 @@ export const SEARCH_DESC_TOKEN_WEIGHT = float('SEARCH_DESC_TOKEN_WEIGHT', 1);
  * capabilities ("parameter extraction", "bytecode tracing") without
  * vendor or brand references, so the search engine can surface tools
  * for domain-specific workflows it hasn't seen before.
+ *
+ * Raised from 0.8 to 2.0 (2026-11-30) after treating the scene phrases as the
+ * build-time document expansion they are: on the 61-case real-catalog split
+ * objective went 0.856 -> 0.886 (MRR 0.864 -> 0.892, P@1 0.787 -> 0.820), and
+ * on a separately written 25-case holdout 0.896 -> 0.919 (P@1 0.840 -> 0.880).
+ * The curated fixture has no scene keywords, so it is unchanged. The weight
+ * now sits at the domain-token level, above description tokens, because a
+ * scene phrase is a curated paraphrase while a description is free prose.
  */
-export const SEARCH_SCENE_KEYWORD_WEIGHT = float('SEARCH_SCENE_KEYWORD_WEIGHT', 0.8);
+export const SEARCH_SCENE_KEYWORD_WEIGHT = float('SEARCH_SCENE_KEYWORD_WEIGHT', 2);
 
 /* ================================================================== */
 /*  BM25 scoring parameters                                            */

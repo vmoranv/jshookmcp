@@ -29773,7 +29773,13 @@ export const GENERATED_TOOL_CATALOG = [
       },
     },
     domain: 'wasm',
-    sceneKeywords: ['translate wasm to c code', 'generate c from wasm', 'convert wasm to c'],
+    sceneKeywords: [
+      'translate wasm to c code',
+      'generate c from wasm',
+      'convert wasm to c',
+      'turn a webassembly binary into c code',
+      'convert a webassembly binary to c source',
+    ],
   },
   {
     tool: {

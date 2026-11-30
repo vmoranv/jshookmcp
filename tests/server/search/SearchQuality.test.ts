@@ -20,6 +20,8 @@ vi.mock('@server/ToolCatalog', () => ({
 }));
 
 vi.mock('@src/constants', () => ({
+  SEARCH_RESULT_SCORE_RATIO: 0.35,
+  SEARCH_RESULT_MIN_COUNT: 3,
   SEARCH_AFFINITY_BOOST_FACTOR: 0.15,
   SEARCH_AFFINITY_TOP_N: 5,
   SEARCH_DOMAIN_HUB_THRESHOLD: 3,
@@ -121,5 +123,44 @@ describe('search/SearchQuality', () => {
       if (!hit) failures.push(testCase.id);
     }
     expect(failures.toSorted()).toEqual([...KNOWN_SEMANTIC_GAPS].toSorted());
+  });
+
+  it('returns fewer than top_k when the tail falls below the relevance floor', async () => {
+    const { ToolSearchEngine } = await import('@server/search/ToolSearchEngineImpl');
+    const engine = new ToolSearchEngine();
+    const results = await engine.search('navigate to URL', 10);
+    expect(results.length).toBeGreaterThanOrEqual(3);
+    expect(results.length).toBeLessThan(10);
+  });
+
+  it('returns blended scores in [0,1] while retaining the retrieval score internally', async () => {
+    const { ToolSearchEngine } = await import('@server/search/ToolSearchEngineImpl');
+    const engine = new ToolSearchEngine();
+    const expectNonIncreasing = (items: ReadonlyArray<{ score: number }>): void => {
+      for (let i = 1; i < items.length; i++) {
+        expect(items[i]!.score).toBeLessThanOrEqual(items[i - 1]!.score);
+      }
+    };
+
+    const results = await engine.search('navigate to URL', 10);
+
+    expect(results.length).toBeGreaterThan(0);
+    for (const result of results) {
+      expect(result.score).toBeGreaterThanOrEqual(0);
+      expect(result.score).toBeLessThanOrEqual(1);
+      expect(result.retrievalScore).toBeGreaterThan(0);
+    }
+    expectNonIncreasing(results);
+
+    const broad = await engine.search('run command', 10);
+    expectNonIncreasing(broad);
+
+    const quick = await engine.search('page_navigate', 10);
+    expect(quick[0]?.score).toBe(1);
+    for (const result of quick) {
+      expect(result.score).toBeGreaterThanOrEqual(0);
+      expect(result.score).toBeLessThanOrEqual(1);
+    }
+    expectNonIncreasing(quick);
   });
 });

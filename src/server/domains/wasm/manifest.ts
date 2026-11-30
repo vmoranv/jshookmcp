@@ -70,7 +70,13 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'decompile wasm module',
     'decompile the wasm module',
   ],
-  wasm_to_c: ['translate wasm to c code', 'generate c from wasm', 'convert wasm to c'],
+  wasm_to_c: [
+    'translate wasm to c code',
+    'generate c from wasm',
+    'convert wasm to c',
+    'turn a webassembly binary into c code',
+    'convert a webassembly binary to c source',
+  ],
   wasm_dump: ['dump wasm module bytes', 'save module to disk', 'export the wasm module'],
   wasm_diff: ['compare two wasm modules', 'module version delta', 'diff the two wasm modules'],
   wasm_detect_obfuscation: [
