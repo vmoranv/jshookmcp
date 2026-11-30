@@ -123,6 +123,11 @@ CLAUDE.md
 **/CLAUDE.md
 DESIGN.md
 **/CONTEXT.md
+# 本地 ADR 草稿：只在本机留存，不提交，也不进入 VitePress 站点。
+# 代码注释与文档不得再写指向该目录的路径（会让 docs:build 产生死链）。
+/docs/adr/
+# 本地 RFC 指针：正文已移至 issue #326（https://github.com/vmoranv/jshookmcp/issues/326）。
+/TOOL_SEARCH_STANDARD.md
 
 # Other AI/tool local configs
 .augment/
