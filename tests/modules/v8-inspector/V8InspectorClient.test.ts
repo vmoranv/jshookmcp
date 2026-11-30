@@ -193,3 +193,128 @@ describe('V8InspectorClient.getObjectByObjectId', () => {
     });
   });
 });
+
+describe('V8InspectorClient heap object console helpers', () => {
+  it('maps a Runtime objectId to a heap snapshot object id', async () => {
+    const { client, session } = createClient(async (method) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'HeapProfiler.getHeapObjectId') return { heapSnapshotObjectId: '1:42' };
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await expect(client.getHeapObjectId('runtime-7')).resolves.toBe('1:42');
+    expect(session.send).toHaveBeenCalledWith('HeapProfiler.getHeapObjectId', {
+      objectId: 'runtime-7',
+    });
+  });
+
+  it('registers a heap object and verifies the $0 console reference', async () => {
+    const { client, session } = createClient(async (method) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'HeapProfiler.addInspectedHeapObject') return {};
+      if (method === 'Runtime.evaluate') {
+        return {
+          result: { type: 'object', className: 'JshookHeapProbe', description: 'JshookHeapProbe' },
+        };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await expect(client.addInspectedHeapObject('1:42')).resolves.toEqual({
+      added: true,
+      heapObjectId: '1:42',
+      verification: {
+        verified: true,
+        type: 'object',
+        className: 'JshookHeapProbe',
+        description: 'JshookHeapProbe',
+      },
+    });
+    expect(session.send).toHaveBeenCalledWith('HeapProfiler.addInspectedHeapObject', {
+      heapObjectId: '1:42',
+    });
+    expect(session.send).toHaveBeenCalledWith('Runtime.evaluate', {
+      expression: '$0',
+      includeCommandLineAPI: true,
+      returnByValue: false,
+      generatePreview: true,
+    });
+  });
+
+  it('returns added=false when addInspectedHeapObject is rejected', async () => {
+    const { client } = createClient(async (method) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'HeapProfiler.addInspectedHeapObject') {
+        throw new Error('heap object not found');
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await expect(client.addInspectedHeapObject('stale')).resolves.toEqual({
+      added: false,
+      error: 'heap object not found',
+    });
+  });
+});
+
+describe('V8InspectorClient expression-based heap mapping', () => {
+  it('evaluates then maps an object in one session', async () => {
+    const { client, session } = createClient(async (method) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'Runtime.evaluate') {
+        return {
+          result: { type: 'object', objectId: 'runtime-1', description: 'JshookHeapProbe' },
+        };
+      }
+      if (method === 'HeapProfiler.getHeapObjectId') return { heapSnapshotObjectId: '1:99' };
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await expect(client.getHeapObjectIdFromExpression('globalThis.__probe')).resolves.toEqual({
+      runtimeObjectId: 'runtime-1',
+      heapSnapshotObjectId: '1:99',
+    });
+    expect(session.send).toHaveBeenCalledWith('Runtime.evaluate', {
+      expression: 'globalThis.__probe',
+      returnByValue: false,
+      awaitPromise: true,
+    });
+    expect(session.send).toHaveBeenCalledWith('HeapProfiler.getHeapObjectId', {
+      objectId: 'runtime-1',
+    });
+  });
+
+  it('evaluates, maps and verifies an expression in addInspectedHeapObject', async () => {
+    let runtimeEvaluations = 0;
+    const { client } = createClient(async (method) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'HeapProfiler.startTrackingHeapObjects') return {};
+      if (method === 'HeapProfiler.disable') return {};
+      if (method === 'Runtime.evaluate') {
+        runtimeEvaluations += 1;
+        if (runtimeEvaluations === 1) {
+          return { result: { type: 'object', objectId: 'runtime-1' } };
+        }
+        return {
+          result: { type: 'object', className: 'JshookHeapProbe', description: 'JshookHeapProbe' },
+        };
+      }
+      if (method === 'HeapProfiler.getHeapObjectId') return { heapSnapshotObjectId: '1:99' };
+      if (method === 'HeapProfiler.addInspectedHeapObject') return {};
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await expect(
+      client.addInspectedHeapObject(undefined, 'globalThis.__jshookHeapProbe'),
+    ).resolves.toEqual({
+      added: true,
+      heapObjectId: '1:99',
+      verification: {
+        verified: true,
+        type: 'object',
+        className: 'JshookHeapProbe',
+        description: 'JshookHeapProbe',
+      },
+    });
+  });
+});

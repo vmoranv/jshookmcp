@@ -20,7 +20,7 @@ V8 inspector domain providing heap snapshot analysis, CPU profiling, and memory 
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## Full tool list (33)
+## Full tool list (34)
 
 | Tool | Description |
 | --- | --- |
@@ -28,7 +28,8 @@ V8 inspector domain providing heap snapshot analysis, CPU profiling, and memory 
 | `v8_heap_snapshot_analyze` | Analyze a heap snapshot: class histogram (object count/sizes by constructor), statistics (total objects, detached DOM nodes), optional dominator tree, and leak detection. Accepts a cached snapshotId or a .heapsnapshot filePath; snapshotId wins when both are supplied. filterName applies the DevTools named filters to the histogram. |
 | `v8_heap_diff` | Compare two heap snapshots to find allocation changes. Each side accepts a cached snapshot id or a .heapsnapshot filePath (the id wins when both are supplied). |
 | `v8_object_inspect` | Inspect a live JS object by objectId with property enumeration. |
-| `v8_heap_object_id` | Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Set inspect=true to resolve that id back to the heap object and return its properties in one call. |
+| `v8_heap_object_id` | Map a live JavaScript object to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Pass an expression to evaluate it in the page and map the result in the same CDP session (recommended; Runtime objectIds are session-scoped), or pass an objectId produced by that same session. Set inspect=true to resolve the heap object and return its properties in one call. |
+| `v8_heap_add_inspected_object` | Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. Pass an expression to evaluate the object in the page (recommended), or a heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating "$0" with the command-line API in the same session and returns added=true only after CDP acknowledges the registration. |
 | `v8_heap_collect_garbage` | Run V8 native garbage collection (HeapProfiler.collectGarbage). Use before a baseline heap snapshot or after a stress run so floating garbage does not distort retained sizes. |
 | `v8_heap_stats` | Report V8 heap statistics: used, total, external. |
 | `v8_bytecode_extract` | Extract V8 bytecode for a script by scriptId, with source fallback. |

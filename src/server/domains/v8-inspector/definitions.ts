@@ -16,10 +16,10 @@ const SNAPSHOT_SOURCE_DESC =
   'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.';
 const MAX_NAME_LENGTH_DESC = 'Truncate names longer than this (default: 100)';
 const FILTER_NAME_DESC =
-  'DevTools-compatible filter over retained-object categories. Native-context filters are ' +
-  'reported as unsupported (zero matches + limitations) instead of guessed.';
+  'DevTools-compatible filter over retained-object categories, including real native-context ' +
+  'attribution (shared, unattributed, or a specific NativeContext node).';
 const OBJECT_ID_DESC =
-  'Native-context node id; required when filterName is attributedToSpecificNativeContext';
+  'NativeContext heap node id; required when filterName is attributedToSpecificNativeContext';
 
 export const v8InspectorTools: Tool[] = [
   tool('v8_heap_snapshot_capture', (t) =>
@@ -80,13 +80,35 @@ export const v8InspectorTools: Tool[] = [
   tool('v8_heap_object_id', (t) =>
     t
       .desc(
-        'Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the ' +
-          'native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Set inspect=true ' +
-          'to resolve that id back to the heap object and return its properties in one call.',
+        'Map a live JavaScript object to the native V8 heap-snapshot object id via ' +
+          'HeapProfiler.getHeapObjectId. Pass an expression to evaluate it in the page and map ' +
+          'the result in the same CDP session (recommended; Runtime objectIds are session-scoped), ' +
+          'or pass an objectId produced by that same session. Set inspect=true to resolve the ' +
+          'heap object and return its properties in one call.',
       )
-      .string('objectId', 'Runtime objectId, e.g. from Runtime.evaluate or debugger inspection')
+      .string('objectId', 'Runtime objectId from the same CDP session')
+      .string(
+        'expression',
+        'JavaScript expression evaluated in the page; its result is mapped in the same session',
+      )
       .boolean('inspect', 'Resolve the heap object and return its properties', { default: false })
-      .required('objectId')
+      .query(),
+  ),
+  tool('v8_heap_add_inspected_object', (t) =>
+    t
+      .desc(
+        'Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. ' +
+          'Pass an expression to evaluate the object in the page (recommended), or a ' +
+          'heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating ' +
+          '"$0" with the command-line API in the same session and returns added=true only ' +
+          'after CDP acknowledges the registration.',
+      )
+      .string('heapObjectId', 'Heap-snapshot object id from v8_heap_object_id')
+      .string(
+        'expression',
+        'JavaScript expression evaluated in the page; its result is registered and verified',
+      )
+      .openWorld()
       .query(),
   ),
   tool('v8_heap_collect_garbage', (t) =>

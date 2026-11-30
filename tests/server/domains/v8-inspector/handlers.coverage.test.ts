@@ -12,6 +12,8 @@ const mockFindHiddenClasses = vi.fn();
 const mockTakeHeapSnapshot = vi.fn();
 const mockGetObjectByObjectId = vi.fn();
 const mockGetHeapObjectId = vi.fn();
+const mockGetHeapObjectIdFromExpression = vi.fn();
+const mockAddInspectedHeapObject = vi.fn();
 const mockCollectGarbage = vi.fn();
 const mockGetHeapUsage = vi.fn();
 const mockDetectV8Version = vi.fn();
@@ -36,6 +38,8 @@ vi.mock('@modules/v8-inspector/V8InspectorClient', () => {
       this.takeHeapSnapshot = mockTakeHeapSnapshot;
       this.getObjectByObjectId = mockGetObjectByObjectId;
       this.getHeapObjectId = mockGetHeapObjectId;
+      this.getHeapObjectIdFromExpression = mockGetHeapObjectIdFromExpression;
+      this.addInspectedHeapObject = mockAddInspectedHeapObject;
       this.collectGarbage = mockCollectGarbage;
       this.getHeapUsage = mockGetHeapUsage;
       this.dispose = vi.fn();
@@ -97,6 +101,8 @@ function createMockDeps(
     takeHeapSnapshot: mockTakeHeapSnapshot,
     getObjectByObjectId: mockGetObjectByObjectId,
     getHeapObjectId: mockGetHeapObjectId,
+    getHeapObjectIdFromExpression: mockGetHeapObjectIdFromExpression,
+    addInspectedHeapObject: mockAddInspectedHeapObject,
     collectGarbage: mockCollectGarbage,
     getHeapUsage: mockGetHeapUsage,
     dispose: vi.fn(),
@@ -118,6 +124,8 @@ function createMockDepsWithoutPage(): V8InspectorDomainDependencies {
     takeHeapSnapshot: mockTakeHeapSnapshot,
     getObjectByObjectId: mockGetObjectByObjectId,
     getHeapObjectId: mockGetHeapObjectId,
+    getHeapObjectIdFromExpression: mockGetHeapObjectIdFromExpression,
+    addInspectedHeapObject: mockAddInspectedHeapObject,
     collectGarbage: mockCollectGarbage,
     getHeapUsage: mockGetHeapUsage,
     dispose: vi.fn(),
@@ -527,6 +535,39 @@ describe('v8-inspector handler coverage', () => {
         expect(mockGetObjectByObjectId).toHaveBeenCalledWith('1:42');
       });
 
+      it('evaluates an expression and maps it in the same session', async () => {
+        mockGetHeapObjectIdFromExpression.mockResolvedValueOnce({
+          runtimeObjectId: 'runtime-from-expression',
+          heapSnapshotObjectId: '1:99',
+        });
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.v8_heap_object_id({ expression: 'globalThis.__probe' }),
+        );
+
+        expect(result).toMatchObject({
+          success: true,
+          expression: 'globalThis.__probe',
+          runtimeObjectId: 'runtime-from-expression',
+          heapSnapshotObjectId: '1:99',
+        });
+        expect(mockGetHeapObjectIdFromExpression).toHaveBeenCalledWith('globalThis.__probe');
+      });
+
+      it('rejects calls with both or neither of objectId and expression', async () => {
+        const handlers = new V8InspectorHandlers(createMockDeps());
+        const neither = parseBody(await handlers.v8_heap_object_id({}));
+        expect(neither.success).toBe(false);
+        expect(neither.code).toBe('VALIDATION');
+
+        const both = parseBody(
+          await handlers.v8_heap_object_id({ objectId: 'runtime-7', expression: 'window' }),
+        );
+        expect(both.success).toBe(false);
+        expect(both.code).toBe('VALIDATION');
+      });
+
       it('fails when the objectId cannot be mapped', async () => {
         mockGetHeapObjectId.mockResolvedValueOnce(null);
         const handlers = new V8InspectorHandlers(createMockDeps());
@@ -534,6 +575,69 @@ describe('v8-inspector handler coverage', () => {
         const result = parseBody(await handlers.v8_heap_object_id({ objectId: 'missing' }));
         expect(result.success).toBe(false);
         expect(String(result.error)).toContain('Could not map objectId');
+      });
+    });
+
+    describe('v8_heap_add_inspected_object', () => {
+      it('registers a heap object for console $x inspection', async () => {
+        mockAddInspectedHeapObject.mockResolvedValueOnce({
+          added: true,
+          verification: { verified: true, className: 'Object' },
+        });
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.handle('v8_heap_add_inspected_object', { heapObjectId: '1:42' }),
+        );
+
+        expect(result).toMatchObject({
+          success: true,
+          added: true,
+          heapObjectId: '1:42',
+          consoleExpression: '$0',
+        });
+        expect(mockAddInspectedHeapObject).toHaveBeenCalledWith('1:42');
+      });
+
+      it('evaluates an expression and registers its result', async () => {
+        mockAddInspectedHeapObject.mockResolvedValueOnce({
+          added: true,
+          heapObjectId: '1:99',
+          verification: { verified: true, className: 'JshookHeapProbe' },
+        });
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.v8_heap_add_inspected_object({
+            expression: 'globalThis.__jshookHeapProbe',
+          }),
+        );
+
+        expect(result).toMatchObject({
+          success: true,
+          added: true,
+          heapObjectId: '1:99',
+          expression: 'globalThis.__jshookHeapProbe',
+          verification: { verified: true, className: 'JshookHeapProbe' },
+        });
+        expect(mockAddInspectedHeapObject).toHaveBeenCalledWith(
+          undefined,
+          'globalThis.__jshookHeapProbe',
+        );
+      });
+
+      it('fails when CDP rejects the heap object id', async () => {
+        mockAddInspectedHeapObject.mockResolvedValueOnce({
+          added: false,
+          error: 'heap object not found',
+        });
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.v8_heap_add_inspected_object({ heapObjectId: 'stale-id' }),
+        );
+        expect(result.success).toBe(false);
+        expect(String(result.error)).toContain('heap object not found');
       });
     });
 

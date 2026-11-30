@@ -46,6 +46,8 @@ interface FixtureEdge {
   from: number;
   to: number;
   label: string;
+  /** Index into EDGE_TYPES; defaults to 'property'. */
+  typeIdx?: number;
 }
 
 const NODES: FixtureNode[] = [
@@ -61,6 +63,47 @@ const EDGES: FixtureEdge[] = [
   { from: 1, to: 3, label: 'detached' },
   { from: 1, to: 4, label: 'widget' },
   { from: 3, to: 5, label: 'payload' },
+];
+
+const NATIVE_CONTEXT_SNAPSHOT_ID = 'snap-native-context';
+const INTERNAL_EDGE = 3;
+
+/**
+ * Two NativeContexts, two objects reached through the real
+ * object -> map -> meta-map -> native_context chain, one shared object, and
+ * one orphan. Edge names matter: attribution only follows `map` and
+ * `native_context` internal edges.
+ */
+const NATIVE_CONTEXT_NODES: FixtureNode[] = [
+  { id: 1, name: '(GC roots)', typeIdx: 8, selfSize: 0 },
+  { id: 2, name: 'system / NativeContext / A', typeIdx: 7, selfSize: 100 },
+  { id: 3, name: 'system / NativeContext / B', typeIdx: 7, selfSize: 100 },
+  { id: 4, name: 'AObject', typeIdx: 3, selfSize: 10 },
+  { id: 5, name: 'BObject', typeIdx: 3, selfSize: 10 },
+  { id: 6, name: 'SharedObject', typeIdx: 3, selfSize: 10 },
+  { id: 7, name: 'Orphan', typeIdx: 3, selfSize: 10 },
+  { id: 8, name: 'MapA', typeIdx: 3, selfSize: 8 },
+  { id: 9, name: 'MetaMapA', typeIdx: 3, selfSize: 8 },
+  { id: 10, name: 'MapB', typeIdx: 3, selfSize: 8 },
+  { id: 11, name: 'MetaMapB', typeIdx: 3, selfSize: 8 },
+  { id: 12, name: 'MappedA', typeIdx: 3, selfSize: 10 },
+  { id: 13, name: 'MappedB', typeIdx: 3, selfSize: 10 },
+];
+
+const NATIVE_CONTEXT_EDGES: FixtureEdge[] = [
+  { from: 1, to: 2, label: 'root', typeIdx: INTERNAL_EDGE },
+  { from: 1, to: 3, label: 'root', typeIdx: INTERNAL_EDGE },
+  { from: 1, to: 7, label: 'root', typeIdx: INTERNAL_EDGE },
+  { from: 2, to: 4, label: 'contains', typeIdx: INTERNAL_EDGE },
+  { from: 2, to: 6, label: 'contains', typeIdx: INTERNAL_EDGE },
+  { from: 3, to: 5, label: 'contains', typeIdx: INTERNAL_EDGE },
+  { from: 3, to: 6, label: 'contains', typeIdx: INTERNAL_EDGE },
+  { from: 12, to: 8, label: 'map', typeIdx: INTERNAL_EDGE },
+  { from: 8, to: 9, label: 'map', typeIdx: INTERNAL_EDGE },
+  { from: 9, to: 2, label: 'native_context', typeIdx: INTERNAL_EDGE },
+  { from: 13, to: 10, label: 'map', typeIdx: INTERNAL_EDGE },
+  { from: 10, to: 11, label: 'map', typeIdx: INTERNAL_EDGE },
+  { from: 11, to: 3, label: 'native_context', typeIdx: INTERNAL_EDGE },
 ];
 
 /** Build a minimal standard-format V8 snapshot from the fixture arrays. */
@@ -92,9 +135,15 @@ function buildSnapshot(nodes: FixtureNode[], edges: FixtureEdge[]): string {
     );
   });
 
+  // V8 snapshots list edges grouped by their source node; the parser relies on
+  // that ordering to attribute edge counts.
+  const nodeOrdinal = new Map(nodes.map((node, index) => [node.id, index] as const));
+  const orderedEdges = edges.toSorted(
+    (left, right) => (nodeOrdinal.get(left.from) ?? 0) - (nodeOrdinal.get(right.from) ?? 0),
+  );
   const flatEdges: number[] = [];
-  for (const edge of edges) {
-    flatEdges.push(2, stringIndex(edge.label), offsetById.get(edge.to) ?? 0);
+  for (const edge of orderedEdges) {
+    flatEdges.push(edge.typeIdx ?? 2, stringIndex(edge.label), offsetById.get(edge.to) ?? 0);
   }
 
   return JSON.stringify({
@@ -245,24 +294,63 @@ describe('heap tool argument parity', () => {
       expect(body).not.toHaveProperty('limitations');
     });
 
-    it('reports native-context filters as unsupported without fabricating matches', async () => {
-      const body = await call('v8_heap_query_objects', {
-        snapshotId: SNAPSHOT_ID,
-        filterName: 'sharedNativeContext',
+    it('attributes objects through map/meta-map chains and marks shared ownership', async () => {
+      const chunk = buildSnapshot(NATIVE_CONTEXT_NODES, NATIVE_CONTEXT_EDGES);
+      storeSnapshot({
+        id: NATIVE_CONTEXT_SNAPSHOT_ID,
+        chunks: [chunk],
+        capturedAt: new Date(1_700_000_000_000).toISOString(),
+        sizeBytes: chunk.length,
       });
-      expect(body['success']).toBe(true);
-      expect(body['total']).toBe(0);
-      expect(body['nodes']).toEqual([]);
-      expect((body['limitations'] as string[])[0]).toMatch(/Native-context attribution/);
 
-      const attributed = await call('v8_heap_query_objects', {
-        snapshotId: SNAPSHOT_ID,
+      const shared = await call('v8_heap_query_objects', {
+        snapshotId: NATIVE_CONTEXT_SNAPSHOT_ID,
+        filterName: 'sharedNativeContext',
+        sortBy: 'id',
+      });
+      expect(shared['success']).toBe(true);
+      expect((shared['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([6]);
+      expect(shared['limitations']).toBeUndefined();
+
+      const unattributed = await call('v8_heap_query_objects', {
+        snapshotId: NATIVE_CONTEXT_SNAPSHOT_ID,
+        filterName: 'noNativeContext',
+        sortBy: 'id',
+      });
+      expect((unattributed['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([
+        1, 7,
+      ]);
+
+      const contextA = await call('v8_heap_query_objects', {
+        snapshotId: NATIVE_CONTEXT_SNAPSHOT_ID,
+        filterName: 'attributedToSpecificNativeContext',
+        objectId: 2,
+        sortBy: 'id',
+      });
+      expect((contextA['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([
+        2, 4, 8, 9, 12,
+      ]);
+
+      const contextB = await call('v8_heap_query_objects', {
+        snapshotId: NATIVE_CONTEXT_SNAPSHOT_ID,
+        filterName: 'attributedToSpecificNativeContext',
+        objectId: 3,
+        sortBy: 'id',
+      });
+      expect((contextB['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([
+        3, 5, 10, 11, 13,
+      ]);
+
+      const nonContext = await call('v8_heap_query_objects', {
+        snapshotId: NATIVE_CONTEXT_SNAPSHOT_ID,
         filterName: 'attributedToSpecificNativeContext',
         objectId: 4,
       });
-      expect(attributed['total']).toBe(0);
-      expect(attributed['limitations']).toBeInstanceOf(Array);
+      expect(nonContext['total']).toBe(0);
+      expect((nonContext['limitations'] as string[])[0]).toMatch(/not a NativeContext node/);
+    });
 
+    it('requires objectId for specific native-context attribution', async () => {
       const missingObjectId = await call('v8_heap_query_objects', {
         snapshotId: SNAPSHOT_ID,
         filterName: 'attributedToSpecificNativeContext',

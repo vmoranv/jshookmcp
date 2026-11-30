@@ -7,11 +7,17 @@
  * `ParsedNode`/`ParsedEdge` data.
  *
  * Native-context attribution (`sharedNativeContext`, `noNativeContext`,
- * `attributedToSpecificNativeContext`) requires the map/native_context edge
- * graph the DevTools worker builds; this parser does not expose it. Those
- * filters report `supported: false` and zero matches instead of guessing.
+ * `attributedToSpecificNativeContext`) is computed by
+ * NativeContextAttribution, which ports the DevTools worker algorithm over the
+ * parsed map/native_context edge graph.
  */
 
+import {
+  buildNativeContextAttribution,
+  NO_NATIVE_CONTEXT,
+  SHARED_NATIVE_CONTEXT,
+  type NativeContextAttribution,
+} from '@modules/v8-inspector/NativeContextAttribution';
 import type { ParsedEdge, ParsedNode } from '@modules/v8-inspector/HeapSnapshotParser';
 
 export const HEAP_FILTER_NAMES = new Set([
@@ -40,10 +46,6 @@ export interface HeapFilterResolution {
   /** Non-fatal notes about heuristics or unsupported filters. */
   limitations: string[];
 }
-
-const NATIVE_CONTEXT_LIMITATION =
-  'Native-context attribution is not available: the snapshot parser does not build the ' +
-  'map/native_context edge graph DevTools uses. Returning zero matches rather than a guess.';
 
 const DETACHED_DOM_LIMITATION =
   'Objects retained by detached DOM nodes are approximated from V8 name markers ' +
@@ -145,11 +147,88 @@ function collectRetained(
   return matchedIds;
 }
 
+function collectAttributionMatches(
+  nodes: ParsedNode[],
+  attribution: NativeContextAttribution,
+  owner: number,
+): Set<number> {
+  const matchedIds = new Set<number>();
+  for (let ordinal = 0; ordinal < nodes.length; ordinal += 1) {
+    const node = nodes[ordinal];
+    if (node && attribution.attribution[ordinal] === owner) {
+      matchedIds.add(node.id);
+    }
+  }
+  return matchedIds;
+}
+
+function resolveNativeContextFilter(
+  filterName: 'sharedNativeContext' | 'noNativeContext' | 'attributedToSpecificNativeContext',
+  nodes: ParsedNode[],
+  edges: ParsedEdge[],
+  objectId?: number,
+): HeapFilterResolution {
+  const attribution = buildNativeContextAttribution(nodes, edges);
+  const missingContexts = attribution.nativeContextOrdinals.length === 0;
+
+  if (filterName === 'sharedNativeContext') {
+    return {
+      matchedIds: collectAttributionMatches(nodes, attribution, SHARED_NATIVE_CONTEXT),
+      supported: true,
+      limitations: missingContexts
+        ? ['Snapshot contains no NativeContext nodes; no object can be shared between contexts.']
+        : [],
+    };
+  }
+
+  if (filterName === 'noNativeContext') {
+    return {
+      matchedIds: collectAttributionMatches(nodes, attribution, NO_NATIVE_CONTEXT),
+      supported: true,
+      limitations: missingContexts
+        ? ['Snapshot contains no NativeContext nodes; every node is unattributed.']
+        : [],
+    };
+  }
+
+  if (objectId === undefined) {
+    return {
+      matchedIds: new Set<number>(),
+      supported: false,
+      limitations: ['objectId is required when filterName is attributedToSpecificNativeContext.'],
+    };
+  }
+
+  const targetOrdinal = attribution.ordinalById.get(objectId);
+  if (targetOrdinal === undefined) {
+    return {
+      matchedIds: new Set<number>(),
+      supported: false,
+      limitations: [`Node ${objectId} is not present in this snapshot.`],
+    };
+  }
+  if (!attribution.nativeContextOrdinals.includes(targetOrdinal)) {
+    return {
+      matchedIds: new Set<number>(),
+      supported: true,
+      limitations: [
+        `Node ${objectId} is not a NativeContext node; no objects are attributed to it.`,
+      ],
+    };
+  }
+
+  return {
+    matchedIds: collectAttributionMatches(nodes, attribution, targetOrdinal),
+    supported: true,
+    limitations: [],
+  };
+}
+
 /**
  * Resolve a `filterName` to the node ids it keeps.
  *
- * `objectId` is only meaningful for `attributedToSpecificNativeContext`; the
- * filter is still reported as unsupported (see module header).
+ * `objectId` is only meaningful for `attributedToSpecificNativeContext`; it is
+ * the heap node id of a NativeContext node.
  */
 export function applyHeapFilter(
   filterName: HeapFilterName,
@@ -184,18 +263,7 @@ export function applyHeapFilter(
         supported: true,
         limitations: [EVENT_HANDLER_LIMITATION],
       };
-    default: {
-      const target =
-        filterName === 'attributedToSpecificNativeContext' && objectId !== undefined
-          ? ` for node ${objectId}`
-          : '';
-      return {
-        matchedIds: new Set<number>(),
-        supported: false,
-        limitations: [
-          `filterName "${filterName}"${target} is unsupported. ${NATIVE_CONTEXT_LIMITATION}`,
-        ],
-      };
-    }
+    default:
+      return resolveNativeContextFilter(filterName, nodes, edges, objectId);
   }
 }

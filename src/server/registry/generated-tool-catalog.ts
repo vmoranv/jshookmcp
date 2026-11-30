@@ -31310,6 +31310,40 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'v8_heap_add_inspected_object',
+      description:
+        'Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. Pass an expression to evaluate the object in the page (recommended), or a heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating "$0" with the command-line API in the same session and returns added=true only after CDP acknowledges the registration.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          heapObjectId: {
+            type: 'string',
+            description: 'Heap-snapshot object id from v8_heap_object_id',
+          },
+          expression: {
+            type: 'string',
+            description:
+              'JavaScript expression evaluated in the page; its result is registered and verified',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    domain: 'v8-inspector',
+    sceneKeywords: [
+      'add inspected heap object',
+      'console $x heap object',
+      '堆对象添加到控制台',
+      'console 引用堆对象',
+    ],
+  },
+  {
+    tool: {
       name: 'v8_heap_analyze_contexts',
       description:
         "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB, loaded and cached on first use) or a cached imported/captured snapshot; snapshotId wins when both are supplied. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
@@ -31418,12 +31452,12 @@ export const GENERATED_TOOL_CATALOG = [
               'attributedToSpecificNativeContext',
             ],
             description:
-              'DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.',
+              'DevTools-compatible filter over retained-object categories, including real native-context attribution (shared, unattributed, or a specific NativeContext node).',
           },
           objectId: {
             type: 'number',
             description:
-              'Native-context node id; required when filterName is attributedToSpecificNativeContext',
+              'NativeContext heap node id; required when filterName is attributedToSpecificNativeContext',
           },
           maxNameLength: {
             type: 'number',
@@ -31711,13 +31745,18 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_object_id',
       description:
-        'Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Set inspect=true to resolve that id back to the heap object and return its properties in one call.',
+        'Map a live JavaScript object to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Pass an expression to evaluate it in the page and map the result in the same CDP session (recommended; Runtime objectIds are session-scoped), or pass an objectId produced by that same session. Set inspect=true to resolve the heap object and return its properties in one call.',
       inputSchema: {
         type: 'object',
         properties: {
           objectId: {
             type: 'string',
-            description: 'Runtime objectId, e.g. from Runtime.evaluate or debugger inspection',
+            description: 'Runtime objectId from the same CDP session',
+          },
+          expression: {
+            type: 'string',
+            description:
+              'JavaScript expression evaluated in the page; its result is mapped in the same session',
           },
           inspect: {
             type: 'boolean',
@@ -31725,7 +31764,6 @@ export const GENERATED_TOOL_CATALOG = [
             default: false,
           },
         },
-        required: ['objectId'],
       },
       annotations: {
         readOnlyHint: true,
@@ -31813,12 +31851,12 @@ export const GENERATED_TOOL_CATALOG = [
               'attributedToSpecificNativeContext',
             ],
             description:
-              'DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.',
+              'DevTools-compatible filter over retained-object categories, including real native-context attribution (shared, unattributed, or a specific NativeContext node).',
           },
           objectId: {
             type: 'number',
             description:
-              'Native-context node id; required when filterName is attributedToSpecificNativeContext',
+              'NativeContext heap node id; required when filterName is attributedToSpecificNativeContext',
           },
           maxNameLength: {
             type: 'number',
@@ -32052,12 +32090,12 @@ export const GENERATED_TOOL_CATALOG = [
               'attributedToSpecificNativeContext',
             ],
             description:
-              'DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.',
+              'DevTools-compatible filter over retained-object categories, including real native-context attribution (shared, unattributed, or a specific NativeContext node).',
           },
           objectId: {
             type: 'number',
             description:
-              'Native-context node id; required when filterName is attributedToSpecificNativeContext',
+              'NativeContext heap node id; required when filterName is attributedToSpecificNativeContext',
           },
         },
       },

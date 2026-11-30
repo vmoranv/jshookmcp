@@ -20185,6 +20185,19 @@
         "required": ["pattern"],
         "type": "object"
       },
+      "v8_inspector_v8_heap_add_inspected_object": {
+        "properties": {
+          "expression": {
+            "description": "JavaScript expression evaluated in the page; its result is registered and verified",
+            "type": "string"
+          },
+          "heapObjectId": {
+            "description": "Heap-snapshot object id from v8_heap_object_id",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "v8_inspector_v8_heap_analyze_contexts": {
         "properties": {
           "filePath": {
@@ -20236,7 +20249,7 @@
             "type": "string"
           },
           "filterName": {
-            "description": "DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.",
+            "description": "DevTools-compatible filter over retained-object categories, including real native-context attribution (shared, unattributed, or a specific NativeContext node).",
             "enum": [
               "objectsRetainedByDetachedDomNodes",
               "objectsRetainedByConsole",
@@ -20268,7 +20281,7 @@
             "type": "number"
           },
           "objectId": {
-            "description": "Native-context node id; required when filterName is attributedToSpecificNativeContext",
+            "description": "NativeContext heap node id; required when filterName is attributedToSpecificNativeContext",
             "type": "number"
           },
           "offset": {
@@ -20466,17 +20479,20 @@
       },
       "v8_inspector_v8_heap_object_id": {
         "properties": {
+          "expression": {
+            "description": "JavaScript expression evaluated in the page; its result is mapped in the same session",
+            "type": "string"
+          },
           "inspect": {
             "default": false,
             "description": "Resolve the heap object and return its properties",
             "type": "boolean"
           },
           "objectId": {
-            "description": "Runtime objectId, e.g. from Runtime.evaluate or debugger inspection",
+            "description": "Runtime objectId from the same CDP session",
             "type": "string"
           }
         },
-        "required": ["objectId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_query_objects": {
@@ -20490,7 +20506,7 @@
             "type": "string"
           },
           "filterName": {
-            "description": "DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.",
+            "description": "DevTools-compatible filter over retained-object categories, including real native-context attribution (shared, unattributed, or a specific NativeContext node).",
             "enum": [
               "objectsRetainedByDetachedDomNodes",
               "objectsRetainedByConsole",
@@ -20530,7 +20546,7 @@
             "type": "string"
           },
           "objectId": {
-            "description": "Native-context node id; required when filterName is attributedToSpecificNativeContext",
+            "description": "NativeContext heap node id; required when filterName is attributedToSpecificNativeContext",
             "type": "number"
           },
           "offset": {
@@ -20680,7 +20696,7 @@
             "type": "string"
           },
           "filterName": {
-            "description": "DevTools-compatible filter over retained-object categories. Native-context filters are reported as unsupported (zero matches + limitations) instead of guessed.",
+            "description": "DevTools-compatible filter over retained-object categories, including real native-context attribution (shared, unattributed, or a specific NativeContext node).",
             "enum": [
               "objectsRetainedByDetachedDomNodes",
               "objectsRetainedByConsole",
@@ -20711,7 +20727,7 @@
             "type": "number"
           },
           "objectId": {
-            "description": "Native-context node id; required when filterName is attributedToSpecificNativeContext",
+            "description": "NativeContext heap node id; required when filterName is attributedToSpecificNativeContext",
             "type": "number"
           },
           "snapshotId": {
@@ -36474,7 +36490,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 811 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 812 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -36498,7 +36514,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 811 tools across 37 capability domains.",
+        "summary": "Search 812 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -45337,6 +45353,37 @@
         "x-domain": "v8-inspector"
       }
     },
+    "/v8-inspector/v8_heap_add_inspected_object": {
+      "post": {
+        "description": "Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. Pass an expression to evaluate the object in the page (recommended), or a heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating \"$0\" with the command-line API in the same session and returns added=true only after CDP acknowledges the registration.",
+        "operationId": "v8_heap_add_inspected_object",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_add_inspected_object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Register a live object for console inspection via HeapProfiler.addInspectedHeapObject.",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
     "/v8-inspector/v8_heap_analyze_contexts": {
       "post": {
         "description": "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB, loaded and cached on first use) or a cached imported/captured snapshot; snapshotId wins when both are supplied. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
@@ -45556,7 +45603,7 @@
     },
     "/v8-inspector/v8_heap_object_id": {
       "post": {
-        "description": "Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Set inspect=true to resolve that id back to the heap object and return its properties in one call.",
+        "description": "Map a live JavaScript object to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Pass an expression to evaluate it in the page and map the result in the same CDP session (recommended; Runtime objectIds are session-scoped), or pass an objectId produced by that same session. Set inspect=true to resolve the heap object and return its properties in one call.",
         "operationId": "v8_heap_object_id",
         "requestBody": {
           "content": {
@@ -45580,7 +45627,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the native V8 heap-snapshot object id ...",
+        "summary": "Map a live JavaScript object to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId.",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }

@@ -746,6 +746,7 @@ export const GENERATED_TOOL_DOMAIN_MAP: Readonly<Record<string, string>> = {
   v8_bytecode_extract: 'v8-inspector',
   v8_deopt_trace: 'v8-inspector',
   v8_function_retained: 'v8-inspector',
+  v8_heap_add_inspected_object: 'v8-inspector',
   v8_heap_analyze_contexts: 'v8-inspector',
   v8_heap_class_nodes: 'v8-inspector',
   v8_heap_collect_garbage: 'v8-inspector',

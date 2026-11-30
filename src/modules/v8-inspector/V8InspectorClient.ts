@@ -19,6 +19,19 @@ interface HeapSnapshotChunkEvent {
   chunk: string;
 }
 
+export interface AddInspectedHeapObjectResult {
+  added: boolean;
+  heapObjectId?: string;
+  error?: string;
+  verification?: {
+    verified: boolean;
+    error?: string;
+    type?: string | null;
+    className?: string | null;
+    description?: string | null;
+  };
+}
+
 interface RuntimeGetPropertiesResponse {
   result?: unknown[];
   internalProperties?: unknown[];
@@ -351,13 +364,60 @@ export class V8InspectorClient {
   async getHeapObjectId(objectId: string): Promise<string | null> {
     const session = await this.createSession();
     if (!session) return null;
+    await this.beginHeapTracking(session);
+    try {
+      return await this.mapHeapObjectId(session, objectId);
+    } finally {
+      await this.endHeapTracking(session);
+    }
+  }
 
+  /**
+   * Evaluate an expression in the current page, then map the resulting Runtime
+   * object to a heap-snapshot id in the same CDP session. Runtime object ids are
+   * session-scoped in Chrome, so an id produced by a different MCP browser tool
+   * cannot be passed to getHeapObjectId directly.
+   */
+  async getHeapObjectIdFromExpression(
+    expression: string,
+  ): Promise<{ runtimeObjectId: string; heapSnapshotObjectId: string } | null> {
+    const session = await this.createSession();
+    if (!session) return null;
+
+    await this.beginHeapTracking(session);
+    try {
+      const runtimeObjectId = await this.evaluateObjectId(session, expression);
+      if (!runtimeObjectId) return null;
+      const heapSnapshotObjectId = await this.mapHeapObjectId(session, runtimeObjectId);
+      return heapSnapshotObjectId ? { runtimeObjectId, heapSnapshotObjectId } : null;
+    } finally {
+      await this.endHeapTracking(session);
+    }
+  }
+
+  private async beginHeapTracking(session: CDPSessionLike): Promise<void> {
     try {
       await session.send('HeapProfiler.enable');
+      // Object ids are only populated while heap-object tracking is active or
+      // immediately after a snapshot. Without this, getHeapObjectId returns 0
+      // for live objects in a fresh CDP session.
+      await session.send('HeapProfiler.startTrackingHeapObjects', { trackAllocations: false });
     } catch {
       // Some CDP targets allow getHeapObjectId without an explicit enable.
     }
+  }
 
+  private async endHeapTracking(session: CDPSessionLike): Promise<void> {
+    try {
+      // Stops the stats timer and clears object ids; the caller has already
+      // captured the id it needs.
+      await session.send('HeapProfiler.disable');
+    } catch {
+      // Best-effort cleanup; the session is about to be detached.
+    }
+  }
+
+  private async mapHeapObjectId(session: CDPSessionLike, objectId: string): Promise<string | null> {
     try {
       const response = await session.send<Record<string, unknown>>('HeapProfiler.getHeapObjectId', {
         objectId,
@@ -366,6 +426,118 @@ export class V8InspectorClient {
       return typeof heapObjectId === 'string' && heapObjectId.length > 0 ? heapObjectId : null;
     } catch {
       return null;
+    }
+  }
+
+  private async evaluateObjectId(
+    session: CDPSessionLike,
+    expression: string,
+  ): Promise<string | null> {
+    try {
+      const response = await session.send<Record<string, unknown>>('Runtime.evaluate', {
+        expression,
+        returnByValue: false,
+        awaitPromise: true,
+      });
+      if (isRecord(response['exceptionDetails'])) return null;
+      const result = response['result'];
+      if (!isRecord(result)) return null;
+      const objectId = result['objectId'];
+      return typeof objectId === 'string' && objectId.length > 0 ? objectId : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Make a heap-snapshot object addressable from the console as `$0`.
+   *
+   * HeapProfiler.addInspectedHeapObject accepts the heap object id returned by
+   * getHeapObjectId (not a Runtime objectId). The CDP command only acknowledges
+   * registration, so this method also evaluates `$0` with the command-line
+   * API in the same session; that proves the console reference resolves and
+   * returns its RemoteObject description.
+   */
+  async addInspectedHeapObject(
+    heapObjectId?: string,
+    expression?: string,
+  ): Promise<AddInspectedHeapObjectResult> {
+    const session = await this.createSession();
+    if (!session) return { added: false, error: 'no CDP session' };
+
+    await this.beginHeapTracking(session);
+    try {
+      return await this.addInspectedHeapObjectInSession(session, heapObjectId, expression);
+    } finally {
+      await this.endHeapTracking(session);
+    }
+  }
+
+  private async addInspectedHeapObjectInSession(
+    session: CDPSessionLike,
+    heapObjectId?: string,
+    expression?: string,
+  ): Promise<AddInspectedHeapObjectResult> {
+    let targetHeapObjectId = heapObjectId;
+    if (expression !== undefined && expression.trim().length > 0) {
+      const runtimeObjectId = await this.evaluateObjectId(session, expression);
+      if (!runtimeObjectId) {
+        return { added: false, error: 'expression did not evaluate to an object' };
+      }
+      const mapped = await this.mapHeapObjectId(session, runtimeObjectId);
+      if (!mapped) {
+        return { added: false, error: 'could not map the expression result to a heap object id' };
+      }
+      targetHeapObjectId = mapped;
+    }
+
+    if (!targetHeapObjectId) {
+      return { added: false, error: 'heapObjectId or expression is required' };
+    }
+
+    try {
+      await session.send('HeapProfiler.addInspectedHeapObject', {
+        heapObjectId: targetHeapObjectId,
+      });
+    } catch (error) {
+      return { added: false, error: error instanceof Error ? error.message : String(error) };
+    }
+
+    try {
+      const response = await session.send<Record<string, unknown>>('Runtime.evaluate', {
+        expression: '$0',
+        includeCommandLineAPI: true,
+        returnByValue: false,
+        generatePreview: true,
+      });
+      const remote = isRecord(response['result']) ? response['result'] : null;
+      const exception = isRecord(response['exceptionDetails'])
+        ? String(response['exceptionDetails']['text'] ?? 'console reference failed')
+        : null;
+      return {
+        added: true,
+        heapObjectId: targetHeapObjectId,
+        verification: {
+          verified: exception === null && remote !== null && remote['type'] !== 'undefined',
+          ...(exception !== null ? { error: exception } : {}),
+          ...(remote !== null
+            ? {
+                type: typeof remote['type'] === 'string' ? remote['type'] : null,
+                className: typeof remote['className'] === 'string' ? remote['className'] : null,
+                description:
+                  typeof remote['description'] === 'string' ? remote['description'] : null,
+              }
+            : {}),
+        },
+      };
+    } catch (error) {
+      return {
+        added: true,
+        verification: {
+          verified: false,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      };
     }
   }
 

@@ -20,7 +20,7 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## 工具清单（33）
+## 工具清单（34）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -28,7 +28,8 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 | `v8_heap_snapshot_analyze` | 分析堆快照：类直方图（按构造函数统计对象数量/大小）、统计信息（总对象数、分离的 DOM 节点）、可选的支配树，以及泄漏检测。 |
 | `v8_heap_diff` | 比较两个堆快照以发现分配变化。 |
 | `v8_object_inspect` | 按 objectId 检查一个存活的 JS 对象，含属性枚举。 |
-| `v8_heap_object_id` | 把存活的 Runtime objectId 映射为原生 V8 堆快照对象 id（HeapProfiler.getHeapObjectId）。设置 inspect=true 可同时解析该堆对象并返回属性。 |
+| `v8_heap_object_id` | 把存活 JavaScript 对象映射为原生 V8 堆快照对象 id（HeapProfiler.getHeapObjectId）。推荐传 expression（同会话求值并映射），也可传同一 CDP 会话产生的 objectId；设置 inspect=true 可同时解析该堆对象并返回属性。 |
+| `v8_heap_add_inspected_object` | 通过 HeapProfiler.addInspectedHeapObject 把存活对象注册到控制台，随后在页面控制台用 $0 引用。推荐传 expression（在页面求值并在同一 CDP 会话注册），也可传 v8_heap_object_id 返回的 heapObjectId；工具会用 $0 实际求值验证并返回 verification。 |
 | `v8_heap_collect_garbage` | 通过 HeapProfiler.collectGarbage 触发 V8 原生垃圾回收。可在基线堆快照前或压力测试后清理浮动垃圾，避免影响 retained size 判断。 |
 | `v8_heap_stats` | 报告 V8 堆统计信息：已用、总量、外部内存。 |
 | `v8_bytecode_extract` | 按 scriptId 提取脚本的 V8 字节码，带源码回退。 |

@@ -12,7 +12,8 @@ import type {
 import { V8InspectorClient } from '@modules/v8-inspector/V8InspectorClient';
 import { bindByDepKey } from '@server/registry/bind-helpers';
 import { handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
-import { argStringRequired } from '@server/domains/shared/parse-args';
+import { argString, argStringRequired } from '@server/domains/shared/parse-args';
+import { ToolError } from '@errors/ToolError';
 import { v8InspectorTools } from '../definitions';
 import {
   readByteSizeRange,
@@ -194,6 +195,7 @@ export class V8InspectorHandlers {
       v8_heap_diff: (toolArgs) => this.v8_heap_diff(toolArgs),
       v8_object_inspect: (toolArgs) => this.v8_object_inspect(toolArgs),
       v8_heap_object_id: (toolArgs) => this.v8_heap_object_id(toolArgs),
+      v8_heap_add_inspected_object: (toolArgs) => this.v8_heap_add_inspected_object(toolArgs),
       v8_heap_collect_garbage: (toolArgs) => this.v8_heap_collect_garbage(toolArgs),
       v8_heap_stats: (toolArgs) => this.v8_heap_stats(toolArgs),
       v8_bytecode_extract: (toolArgs) => this.v8_bytecode_extract(toolArgs),
@@ -835,21 +837,81 @@ export class V8InspectorHandlers {
 
   async v8_heap_object_id(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const objectId = argStringRequired(args, 'objectId');
-      const heapSnapshotObjectId = await this.deps.client.getHeapObjectId(objectId);
-      if (!heapSnapshotObjectId) {
-        throw new Error(`Could not map objectId ${objectId} to a V8 heap snapshot object`);
+      const objectId = argString(args, 'objectId')?.trim();
+      const expression = argString(args, 'expression')?.trim();
+      if (
+        (objectId === undefined || objectId.length === 0) ===
+        (expression === undefined || expression.length === 0)
+      ) {
+        throw new ToolError('VALIDATION', 'Provide exactly one of objectId or expression', {
+          details: { objectId: objectId ?? null, expression: expression ?? null },
+        });
       }
 
+      let runtimeObjectId = objectId;
+      let heapSnapshotObjectId: string | null;
+      if (expression !== undefined && expression.length > 0) {
+        const mapped = await this.deps.client.getHeapObjectIdFromExpression(expression);
+        if (!mapped) {
+          throw new Error(
+            `Could not evaluate expression and map it to a V8 heap snapshot object: ${expression}`,
+          );
+        }
+        runtimeObjectId = mapped.runtimeObjectId;
+        heapSnapshotObjectId = mapped.heapSnapshotObjectId;
+      } else {
+        heapSnapshotObjectId = await this.deps.client.getHeapObjectId(objectId ?? '');
+      }
+      if (!heapSnapshotObjectId) {
+        throw new Error(
+          `Could not map objectId ${objectId ?? expression} to a V8 heap snapshot object`,
+        );
+      }
+
+      const identity = expression ? { expression, runtimeObjectId } : { objectId: runtimeObjectId };
       if (args.inspect !== true) {
-        return { objectId, heapSnapshotObjectId };
+        return { ...identity, heapSnapshotObjectId };
       }
 
       const objectData = await this.deps.client.getObjectByObjectId(heapSnapshotObjectId);
       if (!objectData) {
-        throw new Error(`Mapped ${objectId} to ${heapSnapshotObjectId}, but could not inspect it`);
+        throw new Error(
+          `Mapped ${objectId ?? expression} to ${heapSnapshotObjectId}, but could not inspect it`,
+        );
       }
-      return { objectId, heapSnapshotObjectId, objectData };
+      return { ...identity, heapSnapshotObjectId, objectData };
+    });
+  }
+
+  async v8_heap_add_inspected_object(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const heapObjectId = argString(args, 'heapObjectId')?.trim();
+      const expression = argString(args, 'expression')?.trim();
+      if (
+        (heapObjectId === undefined || heapObjectId.length === 0) ===
+        (expression === undefined || expression.length === 0)
+      ) {
+        throw new ToolError('VALIDATION', 'Provide exactly one of heapObjectId or expression', {
+          details: { heapObjectId: heapObjectId ?? null, expression: expression ?? null },
+        });
+      }
+
+      const result = expression
+        ? await this.deps.client.addInspectedHeapObject(undefined, expression)
+        : await this.deps.client.addInspectedHeapObject(heapObjectId);
+      if (!result.added) {
+        throw new Error(
+          `V8 refused addInspectedHeapObject: ${result.error ?? 'unknown error'}. ` +
+            'The object must be reachable, and Runtime object ids must be evaluated in the same CDP session (use expression)',
+        );
+      }
+      return {
+        added: true,
+        heapObjectId: result.heapObjectId ?? heapObjectId,
+        ...(expression ? { expression } : {}),
+        consoleExpression: '$0',
+        verification: result.verification ?? { verified: false },
+      };
     });
   }
 
@@ -1224,6 +1286,12 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'heap snapshot object id',
     'map runtime object to heap object',
     'native heap object id',
+  ],
+  v8_heap_add_inspected_object: [
+    'add inspected heap object',
+    'console $x heap object',
+    '堆对象添加到控制台',
+    'console 引用堆对象',
   ],
   v8_heap_collect_garbage: [
     'force garbage collection',
