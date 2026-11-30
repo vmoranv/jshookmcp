@@ -24,7 +24,12 @@ export const captureTools: Tool[] = [
   ),
   tool('network_get_requests', (t) =>
     t
-      .desc('Get captured network requests.')
+      .desc(
+        'Get captured network requests. Each request exposes hopCount and redirectChain ' +
+          '(previous URLs with their 3xx status and Location headers) when the request followed ' +
+          'redirects; pass includePreservedRequests=true to include archived main-frame ' +
+          'documents and their redirect chains.',
+      )
       .string('url', 'Filter by URL substring')
       .string('urlRegex', 'Filter by URL regex pattern')
       .string('method', 'Filter by HTTP method (GET, POST, PUT, DELETE)')
@@ -79,7 +84,9 @@ export const captureTools: Tool[] = [
       })
       .boolean(
         'includeStatic',
-        'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)',
+        'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other). ' +
+          'They are included by default so the request list matches network_get_stats; set false ' +
+          'to exclude them.',
         { default: true },
       )
       .boolean(
@@ -146,7 +153,15 @@ export const captureTools: Tool[] = [
       )
       .required('requestId'),
   ),
-  tool('network_get_stats', (t) => t.desc('Get network statistics.').query()),
+  tool('network_get_stats', (t) =>
+    t
+      .desc(
+        'Get network statistics over live and archived main-frame navigation records. Includes ' +
+          'method/status/type distributions plus redirects.requestCount, redirects.totalHops, ' +
+          'and redirects.maxHops.',
+      )
+      .query(),
+  ),
   tool('performance_get_metrics', (t) =>
     t
       .desc('Get page performance metrics.')

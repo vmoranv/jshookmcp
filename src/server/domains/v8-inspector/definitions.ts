@@ -77,6 +77,26 @@ export const v8InspectorTools: Tool[] = [
       .required('address')
       .query(),
   ),
+  tool('v8_heap_object_id', (t) =>
+    t
+      .desc(
+        'Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the ' +
+          'native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Set inspect=true ' +
+          'to resolve that id back to the heap object and return its properties in one call.',
+      )
+      .string('objectId', 'Runtime objectId, e.g. from Runtime.evaluate or debugger inspection')
+      .boolean('inspect', 'Resolve the heap object and return its properties', { default: false })
+      .required('objectId')
+      .query(),
+  ),
+  tool('v8_heap_collect_garbage', (t) =>
+    t
+      .desc(
+        'Run V8 native garbage collection (HeapProfiler.collectGarbage). Use before a baseline ' +
+          'heap snapshot or after a stress run so floating garbage does not distort retained sizes.',
+      )
+      .query(),
+  ),
   tool('v8_heap_stats', (t) => t.desc('Report V8 heap statistics: used, total, external.').query()),
   tool('v8_bytecode_extract', (t) =>
     t

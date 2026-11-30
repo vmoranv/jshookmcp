@@ -4,20 +4,9 @@
 
 // ── Constants ──
 
-/** Resource types excluded by default when no explicit filters are set. */
-export const EXCLUDED_RESOURCE_TYPES = new Set([
-  'Image',
-  'Font',
-  'Stylesheet',
-  'Media',
-  'Manifest',
-  'Ping',
-]);
-
 /**
  * Every static resource type (lower-cased for case-insensitive matching).
- * Used by the explicit `includeStatic=false` opt-out, which is wider than the
- * legacy default exclusion above: it also drops TextTrack and Other.
+ * Used by the explicit `includeStatic=false` opt-out.
  */
 export const STATIC_RESOURCE_TYPES: Readonly<Record<string, true>> = {
   image: true,

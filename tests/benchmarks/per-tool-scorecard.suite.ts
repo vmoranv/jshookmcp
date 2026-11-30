@@ -38,7 +38,7 @@ const COVERAGE_FILE = join(ROOT, 'coverage', 'coverage-final.json');
 const E2E_RESULTS_FILE = join(ROOT, 'artifacts/benchmarks/e2e-results.json');
 const RETRIEVAL_FILE = join(ROOT, 'artifacts/benchmarks/retrieval-metrics.json');
 
-// Preferred per-tool evidence source: the registry-corpus benchmark (809
+// Preferred per-tool evidence source: the registry-corpus benchmark (811
 // tools, real descriptions + expansion). Falls back to the legacy
 // has not been executed yet.
 const RETRIEVAL_PER_TOOL_EVIDENCE_FILE = join(
@@ -304,7 +304,7 @@ interface PerToolRetrievalEvidence {
 }
 
 function loadPerToolRetrievalEvidence(): Record<string, PerToolRetrievalEvidence> | null {
-  // Registry-corpus evidence first (809 tools, real descriptions); fall back
+  // Registry-corpus evidence first (811 tools, real descriptions); fall back
   // to the legacy search-quality evidence when the registry run has not been
   // executed in this checkout yet.
   for (const file of [RETRIEVAL_PER_TOOL_EVIDENCE_FILE, LEGACY_RETRIEVAL_PER_TOOL_EVIDENCE_FILE]) {
@@ -694,7 +694,7 @@ export function renderPerToolScorecardFrom(metrics: readonly ToolMetrics[]): {
   const fullyMeasured = metrics.filter((m) => m.evaluation === 'all layers measured').length;
 
   const lines: string[] = [
-    '# Per-Tool Benchmark Scorecard — native metrics (809 tools)',
+    '# Per-Tool Benchmark Scorecard — native metrics (811 tools)',
     '',
     `Generated: ${new Date().toISOString()}`,
     '',
@@ -767,7 +767,7 @@ export function createPerToolScorecardSuite(
         name: 'per-tool/complete-coverage',
         tool: '*all*',
         origin: 'homemade',
-        reference: 'registry 809 tools × native-metric columns',
+        reference: 'registry 811 tools × native-metric columns',
         run: async () => {
           refreshMeasurements();
           const metrics = perToolMetrics();
@@ -783,7 +783,7 @@ export function createPerToolScorecardSuite(
         validate: (v) => {
           const b = body(v);
           const total = Number(b.total ?? 0);
-          if (total !== 809) return `expected exactly 809 scored tools, got ${total}`;
+          if (total !== 811) return `expected exactly 811 scored tools, got ${total}`;
           const orphans = (b.orphans ?? []) as string[];
           return orphans.length === 0
             ? true
@@ -842,7 +842,7 @@ export function createPerToolScorecardSuite(
         tool: '*all*',
         origin: 'homemade',
         reference:
-          '809-row native-metric scorecard persisted to artifacts/benchmarks/per-tool-scorecard.{md,json}',
+          '811-row native-metric scorecard persisted to artifacts/benchmarks/per-tool-scorecard.{md,json}',
         run: async () => {
           const { md, stats } = renderPerToolScorecard();
           const outDir = join(ROOT, 'artifacts/benchmarks');
@@ -857,9 +857,9 @@ export function createPerToolScorecardSuite(
         validate: (v) => {
           const b = body(v);
           const rows = Number(b.rows ?? 0);
-          if (rows < 809) return `scorecard has ${rows} tool rows, expected 809`;
+          if (rows < 811) return `scorecard has ${rows} tool rows, expected 811`;
           const stats = b.stats as Record<string, number> | undefined;
-          if (!stats || Number(stats.total ?? 0) !== 809) return 'stats block missing/incorrect';
+          if (!stats || Number(stats.total ?? 0) !== 811) return 'stats block missing/incorrect';
           return true;
         },
       },

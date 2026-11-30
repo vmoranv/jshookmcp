@@ -339,7 +339,7 @@ export const DOMAIN_TOOL_COUNT_MAP: Readonly<Record<string, number>> = {
   'tls-inspector': 29,
   trace: 10,
   transform: 8,
-  'v8-inspector': 31,
+  'v8-inspector': 33,
   wasm: 17,
   webgpu: 10,
   workflow: 13,

@@ -2,7 +2,6 @@ import { R } from '@server/domains/shared/ResponseBuilder';
 import { NETWORK_SMART_HANDLE_THRESHOLD_BYTES } from '@src/constants';
 import type { ToolResponse } from '@server/types';
 import {
-  EXCLUDED_RESOURCE_TYPES,
   STATIC_RESOURCE_TYPES,
   TYPE_SORT_PRIORITY,
   DEFAULT_SORT_PRIORITY,
@@ -115,21 +114,17 @@ function hasAnyRequestFilter(filters: RequestFilterOptions): boolean {
 function filterRequestList(
   requests: NetworkRequestPayload[],
   filters: RequestFilterOptions,
-  hasAnyFilter: boolean,
 ): { filtered: NetworkRequestPayload[]; excludedStaticCount: number } {
   let filtered = requests;
   let excludedStaticCount = 0;
 
-  // Default type filtering: exclude static resources when no explicit filters are set.
-  // An explicit includeStatic=false widens that exclusion to every static type
-  // (including TextTrack/Other) and applies even alongside other filters.
+  // Static resources are part of an audit trail, so they are included by
+  // default. Only an explicit includeStatic=false drops them; this keeps the
+  // documented default (includeStatic=true) and `network_get_stats` counts in
+  // agreement.
   if (filters.includeStatic === false) {
     const beforeTypeFilter = filtered.length;
     filtered = filtered.filter((r) => !STATIC_RESOURCE_TYPES[(r.type ?? '').toLowerCase()]);
-    excludedStaticCount = beforeTypeFilter - filtered.length;
-  } else if (!hasAnyFilter) {
-    const beforeTypeFilter = filtered.length;
-    filtered = filtered.filter((r) => !r.type || !EXCLUDED_RESOURCE_TYPES.has(r.type));
     excludedStaticCount = beforeTypeFilter - filtered.length;
   }
 
@@ -267,7 +262,7 @@ export function applyRequestFilters(
   const allUrls = requests.map((r) => r.url);
   const hasAnyFilter = hasAnyRequestFilter(filters);
 
-  const { filtered, excludedStaticCount } = filterRequestList(requests, filters, hasAnyFilter);
+  const { filtered, excludedStaticCount } = filterRequestList(requests, filters);
   const beforeLimit = filtered.length;
   const paged = filtered.slice(offset, offset + limit);
   const hasMore = offset + paged.length < beforeLimit;
@@ -348,13 +343,9 @@ export function applyRequestFilters(
       ...(excludedStaticCount > 0 && {
         staticResourcesExcluded: excludedStaticCount,
         staticFilterNote:
-          includeStatic === false
-            ? `${excludedStaticCount} static resources ` +
-              `(Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other) ` +
-              `excluded because includeStatic=false.`
-            : `${excludedStaticCount} static resources (Image/Font/Stylesheet/Media) ` +
-              `excluded by default. Set any filter ` +
-              `to include all types.`,
+          `${excludedStaticCount} static resources ` +
+          `(Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other) ` +
+          `excluded because includeStatic=false.`,
       }),
       ...(originalCount > 100 &&
         !hasAnyFilter && {
@@ -492,6 +483,16 @@ export async function handleNetworkGetRequests(
     );
     return R.ok()
       .merge(processedResult as Record<string, unknown>)
+      .merge(
+        preservedNavigationCount > 0 && !includePreservedRequests
+          ? {
+              preservedNavigationHint:
+                `${preservedNavigationCount} archived main-frame navigation(s) are omitted. ` +
+                'Set includePreservedRequests=true to include document/redirect chains ' +
+                '(each request carries hopCount and redirectChain).',
+            }
+          : {},
+      )
       .json();
   } catch (error) {
     return R.fail(error).json();

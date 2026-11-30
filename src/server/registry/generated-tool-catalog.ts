@@ -23340,7 +23340,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'network_get_requests',
-      description: 'Get captured network requests.',
+      description:
+        'Get captured network requests. Each request exposes hopCount and redirectChain (previous URLs with their 3xx status and Location headers) when the request followed redirects; pass includePreservedRequests=true to include archived main-frame documents and their redirect chains.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -23434,7 +23435,7 @@ export const GENERATED_TOOL_CATALOG = [
           includeStatic: {
             type: 'boolean',
             description:
-              'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)',
+              'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other). They are included by default so the request list matches network_get_stats; set false to exclude them.',
             default: true,
           },
           includePreservedRequests: {
@@ -23529,7 +23530,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'network_get_stats',
-      description: 'Get network statistics.',
+      description:
+        'Get network statistics over live and archived main-frame navigation records. Includes method/status/type distributions plus redirects.requestCount, redirects.totalHops, and redirects.maxHops.',
       inputSchema: {
         type: 'object',
         properties: {},
@@ -23863,7 +23865,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'network_latency_stats',
-      description: 'Measure repeated latency and compute percentile stats.',
+      description:
+        'Measure repeated latency and compute percentile stats. For probeType=http the probe honors HTTPS_PROXY/HTTP_PROXY/ALL_PROXY plus NO_PROXY, matching curl/browser egress; tcp/tls probes stay direct by design.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -31467,6 +31470,29 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'v8_heap_collect_garbage',
+      description:
+        'Run V8 native garbage collection (HeapProfiler.collectGarbage). Use before a baseline heap snapshot or after a stress run so floating garbage does not distort retained sizes.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+    sceneKeywords: [
+      'force garbage collection',
+      'run gc before snapshot',
+      'collect floating garbage',
+    ],
+  },
+  {
+    tool: {
       name: 'v8_heap_diff',
       description:
         'Compare two heap snapshots to find allocation changes. Each side accepts a cached snapshot id or a .heapsnapshot filePath (the id wins when both are supplied).',
@@ -31680,6 +31706,40 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'v8-inspector',
     sceneKeywords: ['which objects are leaking', 'growing retained set', 'find the memory leak'],
+  },
+  {
+    tool: {
+      name: 'v8_heap_object_id',
+      description:
+        'Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Set inspect=true to resolve that id back to the heap object and return its properties in one call.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          objectId: {
+            type: 'string',
+            description: 'Runtime objectId, e.g. from Runtime.evaluate or debugger inspection',
+          },
+          inspect: {
+            type: 'boolean',
+            description: 'Resolve the heap object and return its properties',
+            default: false,
+          },
+        },
+        required: ['objectId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+    sceneKeywords: [
+      'heap snapshot object id',
+      'map runtime object to heap object',
+      'native heap object id',
+    ],
   },
   {
     tool: {

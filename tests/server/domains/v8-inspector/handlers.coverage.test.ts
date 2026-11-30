@@ -11,6 +11,8 @@ const mockDisassembleBytecode = vi.fn();
 const mockFindHiddenClasses = vi.fn();
 const mockTakeHeapSnapshot = vi.fn();
 const mockGetObjectByObjectId = vi.fn();
+const mockGetHeapObjectId = vi.fn();
+const mockCollectGarbage = vi.fn();
 const mockGetHeapUsage = vi.fn();
 const mockDetectV8Version = vi.fn();
 const bytecodeExtractorGetPages: Array<(() => Promise<unknown>) | undefined> = [];
@@ -33,6 +35,8 @@ vi.mock('@modules/v8-inspector/V8InspectorClient', () => {
     V8InspectorClient: vi.fn(function (this: any) {
       this.takeHeapSnapshot = mockTakeHeapSnapshot;
       this.getObjectByObjectId = mockGetObjectByObjectId;
+      this.getHeapObjectId = mockGetHeapObjectId;
+      this.collectGarbage = mockCollectGarbage;
       this.getHeapUsage = mockGetHeapUsage;
       this.dispose = vi.fn();
     }),
@@ -92,6 +96,8 @@ function createMockDeps(
   const client = {
     takeHeapSnapshot: mockTakeHeapSnapshot,
     getObjectByObjectId: mockGetObjectByObjectId,
+    getHeapObjectId: mockGetHeapObjectId,
+    collectGarbage: mockCollectGarbage,
     getHeapUsage: mockGetHeapUsage,
     dispose: vi.fn(),
   } as unknown as import('@modules/v8-inspector/V8InspectorClient').V8InspectorClient;
@@ -111,6 +117,8 @@ function createMockDepsWithoutPage(): V8InspectorDomainDependencies {
   const client = {
     takeHeapSnapshot: mockTakeHeapSnapshot,
     getObjectByObjectId: mockGetObjectByObjectId,
+    getHeapObjectId: mockGetHeapObjectId,
+    collectGarbage: mockCollectGarbage,
     getHeapUsage: mockGetHeapUsage,
     dispose: vi.fn(),
   } as unknown as import('@modules/v8-inspector/V8InspectorClient').V8InspectorClient;
@@ -485,6 +493,67 @@ describe('v8-inspector handler coverage', () => {
           snapshotCount: 0,
           heapUsage: { jsHeapSizeUsed: 100, jsHeapSizeTotal: 200, jsHeapSizeLimit: 300 },
         });
+      });
+    });
+
+    describe('v8_heap_object_id', () => {
+      it('maps a runtime objectId to a heap snapshot object id', async () => {
+        mockGetHeapObjectId.mockResolvedValueOnce('1:42');
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.handle('v8_heap_object_id', { objectId: 'runtime-7' }),
+        );
+
+        expect(result).toMatchObject({
+          success: true,
+          objectId: 'runtime-7',
+          heapSnapshotObjectId: '1:42',
+        });
+        expect(mockGetHeapObjectId).toHaveBeenCalledWith('runtime-7');
+      });
+
+      it('returns heap object properties when inspect=true', async () => {
+        mockGetHeapObjectId.mockResolvedValueOnce('1:42');
+        mockGetObjectByObjectId.mockResolvedValueOnce({ kind: 'runtime-object', properties: [] });
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.v8_heap_object_id({ objectId: 'runtime-7', inspect: true }),
+        );
+
+        expect(result.heapSnapshotObjectId).toBe('1:42');
+        expect(result.objectData).toEqual({ kind: 'runtime-object', properties: [] });
+        expect(mockGetObjectByObjectId).toHaveBeenCalledWith('1:42');
+      });
+
+      it('fails when the objectId cannot be mapped', async () => {
+        mockGetHeapObjectId.mockResolvedValueOnce(null);
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(await handlers.v8_heap_object_id({ objectId: 'missing' }));
+        expect(result.success).toBe(false);
+        expect(String(result.error)).toContain('Could not map objectId');
+      });
+    });
+
+    describe('v8_heap_collect_garbage', () => {
+      it('runs native GC through HeapProfiler.collectGarbage', async () => {
+        mockCollectGarbage.mockResolvedValueOnce(true);
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(await handlers.handle('v8_heap_collect_garbage', {}));
+
+        expect(result).toMatchObject({ success: true, collected: true });
+        expect(mockCollectGarbage).toHaveBeenCalledTimes(1);
+      });
+
+      it('fails when collection is unavailable', async () => {
+        mockCollectGarbage.mockResolvedValueOnce(false);
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(await handlers.v8_heap_collect_garbage({}));
+        expect(result.success).toBe(false);
       });
     });
 

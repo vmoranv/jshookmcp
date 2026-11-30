@@ -13,8 +13,11 @@ export async function handleNetworkGetStats(
       throw new Error('Network monitoring is not enabled. Use network_enable tool first');
     }
 
+    // Include archived main-frame navigations so stats agree with
+    // network_get_requests(includePreservedRequests=true); otherwise a redirect
+    // chain disappears from the totals as soon as the page navigates.
     const requests = deps.consoleMonitor
-      .getNetworkRequests()
+      .getNetworkRequests({ includePreservedRequests: true })
       .filter((req: unknown): req is NetworkRequestPayload => isNetworkRequestPayload(req));
     const responses = deps.consoleMonitor.getNetworkResponses().filter(isNetworkResponsePayload);
 
@@ -22,6 +25,18 @@ export async function handleNetworkGetStats(
     requests.forEach((req) => {
       byMethod[req.method] = (byMethod[req.method] || 0) + 1;
     });
+
+    let redirectedRequestCount = 0;
+    let totalRedirectHops = 0;
+    let maxRedirectHops = 0;
+    for (const req of requests) {
+      const hopCount = typeof req.hopCount === 'number' ? req.hopCount : 0;
+      if (hopCount > 0) {
+        redirectedRequestCount += 1;
+        totalRedirectHops += hopCount;
+        if (hopCount > maxRedirectHops) maxRedirectHops = hopCount;
+      }
+    }
 
     const byStatus: Record<number, number> = {};
     responses.forEach((res) => {
@@ -54,6 +69,11 @@ export async function handleNetworkGetStats(
         byMethod,
         byStatus,
         byType,
+        redirects: {
+          requestCount: redirectedRequestCount,
+          totalHops: totalRedirectHops,
+          maxHops: maxRedirectHops,
+        },
         timeStats,
         monitoringEnabled: true,
       },

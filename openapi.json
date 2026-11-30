@@ -15190,7 +15190,7 @@
           },
           "includeStatic": {
             "default": true,
-            "description": "Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)",
+            "description": "Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other). They are included by default so the request list matches network_get_stats; set false to exclude them.",
             "type": "boolean"
           },
           "limit": {
@@ -20311,6 +20311,10 @@
         "required": ["className"],
         "type": "object"
       },
+      "v8_inspector_v8_heap_collect_garbage": {
+        "properties": {},
+        "type": "object"
+      },
       "v8_inspector_v8_heap_diff": {
         "properties": {
           "afterFilePath": {
@@ -20458,6 +20462,21 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "v8_inspector_v8_heap_object_id": {
+        "properties": {
+          "inspect": {
+            "default": false,
+            "description": "Resolve the heap object and return its properties",
+            "type": "boolean"
+          },
+          "objectId": {
+            "description": "Runtime objectId, e.g. from Runtime.evaluate or debugger inspection",
+            "type": "string"
+          }
+        },
+        "required": ["objectId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_query_objects": {
@@ -36455,7 +36474,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 809 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 811 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -36479,7 +36498,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 809 tools across 37 capability domains.",
+        "summary": "Search 811 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -39399,7 +39418,7 @@
     },
     "/network/network_get_requests": {
       "post": {
-        "description": "Get captured network requests.",
+        "description": "Get captured network requests. Each request exposes hopCount and redirectChain (previous URLs with their 3xx status and Location headers) when the request followed redirects; pass includePreservedRequests=true to include archived main-frame documents and their redirect chains.",
         "operationId": "network_get_requests",
         "requestBody": {
           "content": {
@@ -39461,7 +39480,7 @@
     },
     "/network/network_get_stats": {
       "post": {
-        "description": "Get network statistics.",
+        "description": "Get network statistics over live and archived main-frame navigation records. Includes method/status/type distributions plus redirects.requestCount, redirects.totalHops, and redirects.maxHops.",
         "operationId": "network_get_stats",
         "requestBody": {
           "content": {
@@ -39485,7 +39504,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Get network statistics.",
+        "summary": "Get network statistics over live and archived main-frame navigation records.",
         "tags": ["network"],
         "x-domain": "network"
       }
@@ -39616,7 +39635,7 @@
     },
     "/network/network_latency_stats": {
       "post": {
-        "description": "Measure repeated latency and compute percentile stats.",
+        "description": "Measure repeated latency and compute percentile stats. For probeType=http the probe honors HTTPS_PROXY/HTTP_PROXY/ALL_PROXY plus NO_PROXY, matching curl/browser egress; tcp/tls probes stay direct by design.",
         "operationId": "network_latency_stats",
         "requestBody": {
           "content": {
@@ -45380,6 +45399,37 @@
         "x-domain": "v8-inspector"
       }
     },
+    "/v8-inspector/v8_heap_collect_garbage": {
+      "post": {
+        "description": "Run V8 native garbage collection (HeapProfiler.collectGarbage). Use before a baseline heap snapshot or after a stress run so floating garbage does not distort retained sizes.",
+        "operationId": "v8_heap_collect_garbage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_collect_garbage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Run V8 native garbage collection (HeapProfiler.collectGarbage).",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
     "/v8-inspector/v8_heap_diff": {
       "post": {
         "description": "Compare two heap snapshots to find allocation changes. Each side accepts a cached snapshot id or a .heapsnapshot filePath (the id wins when both are supplied).",
@@ -45500,6 +45550,37 @@
           }
         },
         "summary": "Find suspected memory leaks in a heap snapshot.",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
+    "/v8-inspector/v8_heap_object_id": {
+      "post": {
+        "description": "Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the native V8 heap-snapshot object id via HeapProfiler.getHeapObjectId. Set inspect=true to resolve that id back to the heap object and return its properties in one call.",
+        "operationId": "v8_heap_object_id",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_object_id"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Map a live Runtime objectId (from v8_object_inspect or debugger evaluation) to the native V8 heap-snapshot object id ...",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }

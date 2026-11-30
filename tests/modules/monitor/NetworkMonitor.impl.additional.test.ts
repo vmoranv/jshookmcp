@@ -304,6 +304,42 @@ describe('NetworkMonitor.impl – additional coverage', () => {
       expect(filtered).toHaveLength(1);
     });
 
+    it('records redirect hops when Chrome reuses a requestId', async () => {
+      const { session, emit } = createMockSession();
+      const monitor = new NetworkMonitor(session);
+      await monitor.enable();
+
+      const first = withPath(TEST_URLS.root, 'start');
+      const second = withPath(TEST_URLS.root, 'step');
+      const final = withPath(TEST_URLS.root, 'final');
+
+      emit('Network.requestWillBeSent', {
+        requestId: 'r1',
+        request: { url: first, method: 'GET' },
+        timestamp: 1,
+      });
+      emit('Network.requestWillBeSent', {
+        requestId: 'r1',
+        request: { url: second, method: 'GET' },
+        timestamp: 2,
+        redirectResponse: { url: first, status: 301, statusText: 'Moved Permanently' },
+      });
+      emit('Network.requestWillBeSent', {
+        requestId: 'r1',
+        request: { url: final, method: 'GET' },
+        timestamp: 3,
+        redirectResponse: { url: second, status: 302, statusText: 'Found' },
+      });
+
+      const [request] = monitor.getRequests();
+      expect(request?.url).toBe(final);
+      expect(request?.hopCount).toBe(2);
+      expect(request?.redirectChain?.map((hop) => [hop.url, hop.status])).toEqual([
+        [first, 301],
+        [second, 302],
+      ]);
+    });
+
     it('applies limit', async () => {
       const { session, emit } = createMockSession();
       const monitor = new NetworkMonitor(session);

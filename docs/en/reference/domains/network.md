@@ -29,10 +29,10 @@ Request capture, response extraction, HAR export, safe replay, and performance t
 | `network_disable` | Disable network request monitoring |
 | `network_get_status` | Get network monitoring status. |
 | `network_monitor` | Query and filter captured network traffic: filter HTTP requests by URL pattern, resource type, or status code; paginate through results; and incrementally fetch new requests since the last checkpoint. Requires network_enable first. |
-| `network_get_requests` | Get captured network requests. |
+| `network_get_requests` | Get captured network requests. Each request exposes hopCount and redirectChain (previous URLs with their 3xx status and Location headers) when the request followed redirects; pass includePreservedRequests=true to include archived main-frame documents and their redirect chains. |
 | `network_get_request` | Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body. When requestId is omitted, returns the latest captured request (there is no DevTools panel-selection concept). Set requestFilePath/responseFilePath to write the request body and response body to files instead of returning the response body inline. |
 | `network_get_response_body` | Get the response body for a captured request. |
-| `network_get_stats` | Get network statistics. |
+| `network_get_stats` | Get network statistics over live and archived main-frame navigation records. Includes method/status/type distributions plus redirects.requestCount, redirects.totalHops, and redirects.maxHops. |
 | `performance_get_metrics` | Get page performance metrics. |
 | `performance_trace` | Start or stop a Chrome performance trace. |
 | `profiler_cpu` | Start or stop CPU profiling. |
@@ -50,7 +50,7 @@ Request capture, response extraction, HAR export, safe replay, and performance t
 | `grpc_frame_parse` | Split a captured gRPC / gRPC-Web body into its length-prefixed messages. Each message is 1 compressed-flag byte + 4-byte big-endian length + payload. Detects gRPC-Web trailer frames (flag bit 7) and the compression flag (bit 0). Lenient: a truncated trailing message is still emitted with a warning. Each message exposes payloadHex and payloadBase64 — feed payloadBase64 directly to protobuf_decode_raw to complete the gRPC decode chain (capture body -&gt; grpc_frame_parse -&gt; protobuf_decode_raw). |
 | `grpc_frame_build` | Encode one or more messages into a gRPC / gRPC-Web length-prefixed body. Inverse of grpc_frame_parse — for constructing test or replay bodies. Each message takes payloadHex plus optional compressed / isTrailer flags. |
 | `network_rtt_measure` | Measure round-trip time to a target URL. |
-| `network_latency_stats` | Measure repeated latency and compute percentile stats. |
+| `network_latency_stats` | Measure repeated latency and compute percentile stats. For probeType=http the probe honors HTTPS_PROXY/HTTP_PROXY/ALL_PROXY plus NO_PROXY, matching curl/browser egress; tcp/tls probes stay direct by design. |
 | `network_traceroute` | Run an ICMP traceroute. |
 | `network_icmp_probe` | Run an ICMP echo probe. |
 | `dns_resolve` | Resolve a hostname to DNS records using the system resolver or an optional DNS server. |

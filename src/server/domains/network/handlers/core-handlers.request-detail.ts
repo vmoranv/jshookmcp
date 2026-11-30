@@ -159,6 +159,30 @@ function getNestedResponse(
   return isObjectRecord(nested) ? nested : undefined;
 }
 
+function redirectMetadata(
+  record: NetworkRequestPayload | undefined,
+  activityRequest: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const recordHop = record?.hopCount;
+  const activityHop = activityRequest?.hopCount;
+  const hopCount =
+    typeof recordHop === 'number'
+      ? recordHop
+      : typeof activityHop === 'number'
+        ? activityHop
+        : undefined;
+  const redirectChain = Array.isArray(record?.redirectChain)
+    ? record.redirectChain
+    : Array.isArray(activityRequest?.redirectChain)
+      ? activityRequest.redirectChain
+      : undefined;
+
+  return {
+    ...(hopCount !== undefined ? { hopCount } : {}),
+    ...(redirectChain ? { redirectChain } : {}),
+  };
+}
+
 function getStatus(
   record: NetworkRequestPayload | undefined,
   request: Record<string, unknown> | undefined,
@@ -488,6 +512,7 @@ export async function handleNetworkGetRequest(
       available: true,
       ...(latest ? { selection: 'latest' } : {}),
       ...fields,
+      ...redirectMetadata(record, activityRequest),
     };
 
     const requestBody =

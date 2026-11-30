@@ -342,6 +342,51 @@ export class V8InspectorClient {
   }
 
   /**
+   * Map a live Runtime objectId to its heap-snapshot object id.
+   *
+   * HeapProfiler.getHeapObjectId is the native V8 bridge between the Runtime
+   * object graph and the snapshot graph; the reverse direction already exists
+   * in getObjectByObjectId.
+   */
+  async getHeapObjectId(objectId: string): Promise<string | null> {
+    const session = await this.createSession();
+    if (!session) return null;
+
+    try {
+      await session.send('HeapProfiler.enable');
+    } catch {
+      // Some CDP targets allow getHeapObjectId without an explicit enable.
+    }
+
+    try {
+      const response = await session.send<Record<string, unknown>>('HeapProfiler.getHeapObjectId', {
+        objectId,
+      });
+      const heapObjectId = response.heapSnapshotObjectId;
+      return typeof heapObjectId === 'string' && heapObjectId.length > 0 ? heapObjectId : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Run V8's native garbage collector through HeapProfiler.collectGarbage.
+   * Useful before a baseline heap snapshot to remove floating garbage.
+   */
+  async collectGarbage(): Promise<boolean> {
+    const session = await this.createSession();
+    if (!session) return false;
+
+    try {
+      await session.send('HeapProfiler.enable');
+      await session.send('HeapProfiler.collectGarbage');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Detach the underlying CDP session and release resources.
    */
   async dispose(): Promise<void> {

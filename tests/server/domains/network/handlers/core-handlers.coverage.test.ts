@@ -234,7 +234,7 @@ describe('CoreHandlers', () => {
       expect(body.page.offset).toBe(2);
     });
 
-    it('excludes static resources when no filters', async () => {
+    it('includes static resources when no filters', async () => {
       deps.consoleMonitor.getNetworkRequests.mockReturnValue([
         { requestId: '1', url: 'a.png', method: 'GET', type: 'Image', timestamp: 100 },
         { requestId: '2', url: 'b.css', method: 'GET', type: 'Stylesheet', timestamp: 100 },
@@ -243,9 +243,9 @@ describe('CoreHandlers', () => {
       ]);
       const r = await handlers.handleNetworkGetRequests({});
       const body = parseBody(r);
-      expect(body.requests).toHaveLength(1);
-      expect(body.requests[0].requestId).toBe('4');
-      expect(body.staticResourcesExcluded).toBe(3);
+      expect(body.requests).toHaveLength(4);
+      expect(body.requests.map((request: any) => request.requestId)).toEqual(['4', '1', '2', '3']);
+      expect(body.staticResourcesExcluded).toBeUndefined();
     });
 
     it('shows filterMiss hint when filters match nothing', async () => {

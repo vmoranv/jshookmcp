@@ -304,7 +304,7 @@ describe('network_get_request', () => {
     expect(body.staticFilterNote).toContain('includeStatic=false');
   });
 
-  it('leaves the default static-resource behavior unchanged when includeStatic is absent', async () => {
+  it('includes static resources by default when includeStatic is absent', async () => {
     consoleMonitor.getNetworkRequests.mockReturnValue([
       requestRecord({ requestId: 'xhr', type: 'XHR' }),
       requestRecord({ requestId: 'img', type: 'Image' }),
@@ -312,7 +312,7 @@ describe('network_get_request', () => {
 
     const body = parseJson<RequestsResponse>(await handler.handleNetworkGetRequests({}));
 
-    expect(body.requests.map((request) => request.requestId)).toEqual(['xhr']);
-    expect(body.staticResourcesExcluded).toBe(1);
+    expect(body.requests.map((request) => request.requestId)).toEqual(['xhr', 'img']);
+    expect(body.staticResourcesExcluded).toBeUndefined();
   });
 });

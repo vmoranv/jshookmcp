@@ -283,7 +283,11 @@ export const transportTools: Tool[] = [
   ),
   tool('network_latency_stats', (t) =>
     t
-      .desc('Measure repeated latency and compute percentile stats.')
+      .desc(
+        'Measure repeated latency and compute percentile stats. For probeType=http the probe ' +
+          'honors HTTPS_PROXY/HTTP_PROXY/ALL_PROXY plus NO_PROXY, matching curl/browser egress; ' +
+          'tcp/tls probes stay direct by design.',
+      )
       .string('url', 'Target URL to measure')
       .enum('probeType', ['tcp', 'tls', 'http'], 'Probe type', { default: 'http' })
       .number('iterations', 'Number of probes', { default: 20, minimum: 5, maximum: 100 })

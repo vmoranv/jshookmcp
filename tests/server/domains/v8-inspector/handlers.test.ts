@@ -40,6 +40,8 @@ describe('V8InspectorHandlers', () => {
       expect(typeof handlers.v8_heap_snapshot_analyze).toBe('function');
       expect(typeof handlers.v8_heap_diff).toBe('function');
       expect(typeof handlers.v8_object_inspect).toBe('function');
+      expect(typeof handlers.v8_heap_object_id).toBe('function');
+      expect(typeof handlers.v8_heap_collect_garbage).toBe('function');
       expect(typeof handlers.v8_heap_stats).toBe('function');
       expect(typeof handlers.v8_heap_snapshot_list).toBe('function');
       expect(typeof handlers.v8_heap_snapshot_delete).toBe('function');

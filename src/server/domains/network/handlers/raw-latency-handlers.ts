@@ -2,6 +2,7 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
 import * as tls from 'node:tls';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { EventBus, ServerEventMap } from '@server/EventBus';
 import { R } from '@server/domains/shared/ResponseBuilder';
 import {
@@ -25,6 +26,66 @@ function parseProbeType(rawValue: unknown, fallback: ProbeType): ProbeType {
     return value;
   }
   throw new Error('probeType must be one of: tcp, tls, http');
+}
+
+function readEnv(name: string): string | undefined {
+  const value = process.env[name];
+  return value && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function isNoProxyHost(hostname: string, noProxy: string | undefined): boolean {
+  if (!noProxy) return false;
+  const host = hostname.toLowerCase();
+  return noProxy
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean)
+    .some((entry) => {
+      if (entry === '*') return true;
+      if (entry.includes('/')) return false; // CIDR entries are ignored for hostnames.
+      const clean = entry.replace(/^\./, '');
+      return host === clean || host.endsWith(`.${clean}`);
+    });
+}
+
+/**
+ * Resolve the proxy used by latency probes.
+ *
+ * Raw TCP/TLS probes intentionally stay direct: measuring a proxy's RTT would
+ * not answer the question the tool asks. HTTP probes, however, must follow the
+ * same egress path as curl/browsers or a blocked direct route reports false
+ * timeouts while the machine's configured proxy works.
+ */
+function resolveProbeProxy(hostname: string, useHttps: boolean): string | undefined {
+  if (
+    isNoProxyHost(
+      hostname,
+      readEnv('NO_PROXY') ?? readEnv('no_proxy') ?? readEnv('ALL_PROXY_BYPASS'),
+    )
+  ) {
+    return undefined;
+  }
+  const raw = useHttps
+    ? (readEnv('HTTPS_PROXY') ?? readEnv('https_proxy'))
+    : (readEnv('HTTP_PROXY') ?? readEnv('http_proxy'));
+  const candidate = raw ?? readEnv('ALL_PROXY') ?? readEnv('all_proxy');
+  if (!candidate) return undefined;
+  try {
+    const proxy = new URL(candidate);
+    return proxy.protocol === 'http:' || proxy.protocol === 'https:' ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function redactProxyUrl(proxyUrl: string | undefined): string | undefined {
+  if (!proxyUrl) return undefined;
+  try {
+    const proxy = new URL(proxyUrl);
+    return `${proxy.protocol}//${proxy.host}`;
+  } catch {
+    return undefined;
+  }
 }
 
 function isLookupAllOptions(value: unknown): value is { all: true } {
@@ -86,23 +147,30 @@ export class RawLatencyHandlers {
     const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
     const resolvedIp = target.resolvedAddress ?? hostname;
     const useHttps = url.protocol === 'https:';
+    const proxyUrl = probeType === 'http' ? resolveProbeProxy(hostname, useHttps) : undefined;
+    const proxyAgent = proxyUrl ? new HttpsProxyAgent(proxyUrl, { keepAlive: true }) : undefined;
     const samples: number[] = [];
     const errors: string[] = [];
 
-    for (let index = 0; index < iterations; index += 1) {
-      try {
-        const rtt = await this.measureSingleRtt(
-          hostname,
-          resolvedIp,
-          port,
-          probeType,
-          timeoutMs,
-          useHttps,
-        );
-        samples.push(rtt);
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : String(err));
+    try {
+      for (let index = 0; index < iterations; index += 1) {
+        try {
+          const rtt = await this.measureSingleRtt(
+            hostname,
+            resolvedIp,
+            port,
+            probeType,
+            timeoutMs,
+            useHttps,
+            proxyAgent,
+          );
+          samples.push(rtt);
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
+        }
       }
+    } finally {
+      proxyAgent?.destroy();
     }
 
     const stats = computeRttStats(samples);
@@ -119,7 +187,13 @@ export class RawLatencyHandlers {
 
     return R.ok()
       .merge({
-        target: { hostname, port, resolvedIp, probeType },
+        target: {
+          hostname,
+          port,
+          resolvedIp,
+          probeType,
+          ...(proxyUrl ? { proxy: redactProxyUrl(proxyUrl) } : {}),
+        },
         stats,
         samples,
         errors: errors.length > 0 ? errors : undefined,
@@ -232,38 +306,62 @@ export class RawLatencyHandlers {
     const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
     const resolvedIp = target.resolvedAddress ?? hostname;
     const useHttps = url.protocol === 'https:';
+    const proxyUrl = probeType === 'http' ? resolveProbeProxy(hostname, useHttps) : undefined;
+    const proxyAgent = proxyUrl
+      ? new HttpsProxyAgent(proxyUrl, { keepAlive: true, maxSockets: concurrency })
+      : undefined;
     const samples: number[] = [];
     const errors: string[] = [];
 
-    for (let i = 0; i < iterations; i += concurrency) {
-      const batch = Array.from(
-        { length: Math.min(concurrency, iterations - i) },
-        (_, idx) => idx + i,
-      );
-      const results = await Promise.allSettled(
-        batch.map(() =>
-          this.measureSingleRtt(hostname, resolvedIp, port, probeType, timeoutMs, useHttps),
-        ),
-      );
-      for (const result of results) {
-        if (result.status === 'fulfilled') {
-          samples.push(result.value);
-        } else {
-          errors.push(
-            result.reason instanceof Error ? result.reason.message : String(result.reason),
-          );
+    try {
+      for (let i = 0; i < iterations; i += concurrency) {
+        const batch = Array.from(
+          { length: Math.min(concurrency, iterations - i) },
+          (_, idx) => idx + i,
+        );
+        const results = await Promise.allSettled(
+          batch.map(() =>
+            this.measureSingleRtt(
+              hostname,
+              resolvedIp,
+              port,
+              probeType,
+              timeoutMs,
+              useHttps,
+              proxyAgent,
+            ),
+          ),
+        );
+        for (const result of results) {
+          if (result.status === 'fulfilled') {
+            samples.push(result.value);
+          } else {
+            errors.push(
+              result.reason instanceof Error ? result.reason.message : String(result.reason),
+            );
+          }
         }
       }
+    } finally {
+      proxyAgent?.destroy();
     }
 
     const stats = computeRttStats(samples);
 
     return R.ok().json({
       url: urlRaw,
-      target: { hostname, port, resolvedIp, probeType },
+      target: {
+        hostname,
+        port,
+        resolvedIp,
+        probeType,
+        ...(proxyUrl ? { proxy: redactProxyUrl(proxyUrl) } : {}),
+      },
       iterations,
       concurrency,
       stats,
+      successCount: samples.length,
+      errorCount: errors.length,
       errors: errors.length > 0 ? errors : undefined,
     });
   }
@@ -327,6 +425,7 @@ export class RawLatencyHandlers {
     probeType: 'tcp' | 'tls' | 'http',
     timeoutMs: number,
     useHttps: boolean,
+    agent?: http.Agent,
   ): Promise<number> {
     switch (probeType) {
       case 'tcp':
@@ -334,7 +433,9 @@ export class RawLatencyHandlers {
       case 'tls':
         return this.probeTls(hostname, address, port, timeoutMs);
       case 'http':
-        return this.probeHttp(hostname, address, port, timeoutMs, useHttps);
+        return agent
+          ? this.probeHttp(hostname, address, port, timeoutMs, useHttps, agent)
+          : this.probeHttp(hostname, address, port, timeoutMs, useHttps);
     }
   }
 
@@ -427,18 +528,21 @@ export class RawLatencyHandlers {
     port: number,
     timeoutMs: number,
     useHttps: boolean,
+    agent?: http.Agent,
   ): Promise<number> {
     return new Promise((resolve, reject) => {
       const start = performance.now();
       let settled = false;
       let request: http.ClientRequest | null = null;
-      const finish = (callback: () => void): void => {
+      const finish = (callback: () => void, destroyRequest = true): void => {
         if (settled) {
           return;
         }
         settled = true;
         clearTimeout(timer);
-        request?.destroy();
+        // On success keep an agent-managed socket alive so repeated probes reuse
+        // the proxy/TLS connection instead of reconnecting into a flaky route.
+        if (destroyRequest) request?.destroy();
         callback();
       };
       const timer = setTimeout(() => {
@@ -451,12 +555,17 @@ export class RawLatencyHandlers {
           port,
           path: '/',
           method: 'HEAD',
+          headers: {
+            'user-agent': 'jshookmcp-latency-probe/1.0',
+            accept: '*/*',
+          },
           lookup: this.createPinnedLookup(address),
+          ...(agent ? { agent } : {}),
           ...(useHttps && net.isIP(hostname) === 0 ? { servername: hostname } : {}),
         },
         (response) => {
           response.resume();
-          finish(() => resolve(roundMs(performance.now() - start)));
+          finish(() => resolve(roundMs(performance.now() - start)), false);
         },
       );
       request.on('error', (error) => {

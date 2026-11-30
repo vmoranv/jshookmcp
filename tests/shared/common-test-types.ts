@@ -228,6 +228,11 @@ export interface NetworkStatsResponse extends CommonSuccessResponse {
     byMethod: Record<string, number>;
     byStatus: Record<string, number>;
     byType: Record<string, number>;
+    redirects?: {
+      requestCount: number;
+      totalHops: number;
+      maxHops: number;
+    };
     timeStats: {
       earliest: number;
       latest: number;

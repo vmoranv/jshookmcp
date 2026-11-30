@@ -273,7 +273,7 @@ describe('CoreHandlers (composition, ex-runtime-requests)', () => {
       expect(body.filtered).toBe(false);
     });
 
-    it('excludes static resource types by default when no filters are set', async () => {
+    it('includes static resource types by default when no filters are set', async () => {
       consoleMonitor.isNetworkEnabled.mockReturnValue(true);
       consoleMonitor.getNetworkRequests.mockReturnValue([
         { requestId: '1', url: `${testUrls.TEST_URLS.root}/api/data`, method: 'GET', type: 'XHR' },
@@ -311,11 +311,10 @@ describe('CoreHandlers (composition, ex-runtime-requests)', () => {
 
       const body = parseJson<NetworkRequestsResponse>(await handler.handleNetworkGetRequests({}));
       expect(body.success).toBe(true);
-      expect(body.total).toBe(2);
-      expect(body.requests).toHaveLength(2);
-      expect(body.requests.map((r: any) => r.requestId)).toEqual(['1', '6']);
-      expect(body.staticResourcesExcluded).toBe(4);
-      expect(body.staticFilterNote).toContain('4 static resources');
+      expect(body.total).toBe(6);
+      expect(body.requests).toHaveLength(6);
+      expect(body.requests.map((r: any) => r.requestId)).toEqual(['1', '6', '2', '3', '4', '5']);
+      expect(body.staticResourcesExcluded).toBeUndefined();
     });
 
     it('includes static resources when an explicit filter is set', async () => {
@@ -847,6 +846,19 @@ describe('CoreHandlers (composition, ex-runtime-requests)', () => {
       expect(body.stats.byMethod).toEqual({ GET: 2, POST: 1 });
       expect(body.stats.byStatus).toEqual({ '200': 2, '404': 1 });
       expect(body.stats.byType).toEqual({ Document: 1, Script: 1, XHR: 1 });
+    });
+
+    it('reports redirect hop counts across request chains', async () => {
+      consoleMonitor.isNetworkEnabled.mockReturnValue(true);
+      consoleMonitor.getNetworkRequests.mockReturnValue([
+        { url: testUrls.TEST_URLS.a, method: 'GET', type: 'Document', hopCount: 2 },
+        { url: testUrls.TEST_URLS.b, method: 'GET', type: 'Document', hopCount: 1 },
+        { url: testUrls.TEST_URLS.c, method: 'GET', type: 'Fetch' },
+      ]);
+      consoleMonitor.getNetworkResponses.mockReturnValue([]);
+
+      const body = parseJson<NetworkStatsResponse>(await handler.handleNetworkGetStats({}));
+      expect(body.stats.redirects).toEqual({ requestCount: 2, totalHops: 3, maxHops: 2 });
     });
 
     it('handles empty request and response sets', async () => {

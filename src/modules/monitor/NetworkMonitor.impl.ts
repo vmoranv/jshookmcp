@@ -51,6 +51,12 @@ interface CDPRequestWillBeSentPayload {
   timestamp: number;
   type?: string;
   initiator?: unknown;
+  redirectResponse?: {
+    url: string;
+    status: number;
+    statusText?: string;
+    headers?: UnknownRecord;
+  };
 }
 
 interface CDPResponseReceivedPayload {
@@ -309,6 +315,21 @@ export class NetworkMonitor implements NetworkMonitorLike {
         }
 
         const scopedRequestId = this.toScopedRequestId(params.requestId);
+        const previous = this.requests.get(scopedRequestId);
+        const redirectChain = [...(previous?.redirectChain ?? [])];
+        const redirect = params.redirectResponse;
+
+        if (redirect) {
+          // Chrome reuses one requestId for a redirect chain: each new
+          // requestWillBeSent carries the response that redirected the previous
+          // request. Keep the earlier URLs so hop counts survive the overwrite.
+          redirectChain.push({
+            url: redirect.url,
+            status: redirect.status,
+            ...(typeof redirect.statusText === 'string' ? { statusText: redirect.statusText } : {}),
+            ...(redirect.headers ? { headers: asStringRecord(redirect.headers) } : {}),
+          });
+        }
 
         const request: NetworkRequest = {
           requestId: scopedRequestId,
@@ -325,6 +346,7 @@ export class NetworkMonitor implements NetworkMonitorLike {
           type: params.type,
           httpVersion: params.request.httpVersion,
           initiator: params.initiator,
+          ...(redirectChain.length > 0 ? { redirectChain, hopCount: redirectChain.length } : {}),
         };
 
         this.requests.set(scopedRequestId, request);

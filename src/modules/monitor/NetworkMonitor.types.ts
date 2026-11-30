@@ -1,6 +1,13 @@
 export type NetworkInitiator = unknown;
 export type NetworkTiming = unknown;
 
+export interface NetworkRedirectHop {
+  url: string;
+  status: number;
+  statusText?: string;
+  headers?: Record<string, string>;
+}
+
 export interface NetworkRequest {
   requestId: string;
   rawRequestId?: string;
@@ -16,6 +23,10 @@ export interface NetworkRequest {
   type?: string;
   httpVersion?: string;
   initiator?: NetworkInitiator;
+  /** Earlier responses in this redirect chain, oldest first. */
+  redirectChain?: NetworkRedirectHop[];
+  /** Number of redirects followed before the final request (redirectChain.length). */
+  hopCount?: number;
 }
 
 export interface NetworkSecurityDetails {

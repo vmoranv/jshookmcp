@@ -807,5 +807,7 @@
   "browser_trace_categories": "列出 CDP Tracing.getCategories 返回的可用 Chrome 追踪类别，可按大小写不敏感的子串过滤。Chrome 仅在追踪进行时返回类别，因此请在 browser_trace_start 之后（或已有追踪运行时）调用。",
   "browser_trace_marker": "通过 CDP Tracing.recordClockSyncMarker 向当前追踪插入命名时钟同步标记。录制外部时钟时使用相同 syncId 以便对齐两条时间线。需要先运行 browser_trace_start。",
   "browser_trace_status": "报告性能追踪是否运行、开始时间、已用时长以及启动时请求的类别。只读，不会修改追踪。",
-  "browser_profiler_status": "报告 CDP CPU 性能分析是否运行、开始时间、已用时长以及启动时请求的采样间隔。只读，不会修改 profile。"
+  "browser_profiler_status": "报告 CDP CPU 性能分析是否运行、开始时间、已用时长以及启动时请求的采样间隔。只读，不会修改 profile。",
+  "v8_heap_object_id": "把存活的 Runtime objectId 映射为原生 V8 堆快照对象 id（HeapProfiler.getHeapObjectId）。设置 inspect=true 可同时解析该堆对象并返回属性。",
+  "v8_heap_collect_garbage": "通过 HeapProfiler.collectGarbage 触发 V8 原生垃圾回收。可在基线堆快照前或压力测试后清理浮动垃圾，避免影响 retained size 判断。"
 }

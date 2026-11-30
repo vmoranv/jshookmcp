@@ -193,6 +193,8 @@ export class V8InspectorHandlers {
       v8_heap_snapshot_analyze: (toolArgs) => this.v8_heap_snapshot_analyze(toolArgs),
       v8_heap_diff: (toolArgs) => this.v8_heap_diff(toolArgs),
       v8_object_inspect: (toolArgs) => this.v8_object_inspect(toolArgs),
+      v8_heap_object_id: (toolArgs) => this.v8_heap_object_id(toolArgs),
+      v8_heap_collect_garbage: (toolArgs) => this.v8_heap_collect_garbage(toolArgs),
       v8_heap_stats: (toolArgs) => this.v8_heap_stats(toolArgs),
       v8_bytecode_extract: (toolArgs) => this.v8_bytecode_extract(toolArgs),
       v8_version_detect: (toolArgs) => this.v8_version_detect(toolArgs),
@@ -831,6 +833,36 @@ export class V8InspectorHandlers {
     });
   }
 
+  async v8_heap_object_id(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const objectId = argStringRequired(args, 'objectId');
+      const heapSnapshotObjectId = await this.deps.client.getHeapObjectId(objectId);
+      if (!heapSnapshotObjectId) {
+        throw new Error(`Could not map objectId ${objectId} to a V8 heap snapshot object`);
+      }
+
+      if (args.inspect !== true) {
+        return { objectId, heapSnapshotObjectId };
+      }
+
+      const objectData = await this.deps.client.getObjectByObjectId(heapSnapshotObjectId);
+      if (!objectData) {
+        throw new Error(`Mapped ${objectId} to ${heapSnapshotObjectId}, but could not inspect it`);
+      }
+      return { objectId, heapSnapshotObjectId, objectData };
+    });
+  }
+
+  async v8_heap_collect_garbage(_args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const collected = await this.deps.client.collectGarbage();
+      if (!collected) {
+        throw new Error('V8 garbage collection failed: no CDP session or HeapProfiler error');
+      }
+      return { collected: true };
+    });
+  }
+
   async v8_heap_stats(_args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
       requirePageController(this.deps.ctx);
@@ -1188,6 +1220,16 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   ],
   v8_heap_snapshot_list: ['snapshots taken so far', 'list heap dumps', 'list the heap snapshots'],
   v8_heap_stats: ['heap size numbers', 'memory totals by space', 'heap statistics'],
+  v8_heap_object_id: [
+    'heap snapshot object id',
+    'map runtime object to heap object',
+    'native heap object id',
+  ],
+  v8_heap_collect_garbage: [
+    'force garbage collection',
+    'run gc before snapshot',
+    'collect floating garbage',
+  ],
   v8_object_compare: ['diff two js objects', 'object state delta', 'compare the two objects'],
   v8_object_inspect: [
     'deep inspect this runtime object',

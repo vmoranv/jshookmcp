@@ -134,6 +134,11 @@ const allowedRawProcessEnvironment = new Set([
   'src/server/observability/OtlpInstrumentation.ts:OTEL_EXPORTER_OTLP_PROTOCOL',
   'src/server/observability/OtlpInstrumentation.ts:OTEL_EXPORTER_OTLP_TRACES_ENDPOINT',
   'src/server/observability/OtlpInstrumentation.ts:OTEL_EXPORTER_OTLP_TRACES_PROTOCOL',
+  // Latency probes deliberately follow the process-wide proxy environment so
+  // they use the same egress path as curl/browser instead of measuring a
+  // blocked direct route. Keys are resolved dynamically (HTTPS_PROXY,
+  // HTTP_PROXY, ALL_PROXY and their lowercase forms).
+  'src/server/domains/network/handlers/raw-latency-handlers.ts:<dynamic>',
   'src/server/observability/OtlpInstrumentation.ts:all_proxy',
   'src/server/observability/OtlpInstrumentation.ts:https_proxy',
   'src/server/observability/OtlpInstrumentation.ts:no_proxy',
