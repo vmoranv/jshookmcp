@@ -282,144 +282,26 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
     // The recency tracker has no reset, so a case that declares usage history
     // must be scored on its own engine; otherwise its tools leak into every
     // later case and the ablation measures the leak.
-    const needsPerCaseEngine = corpus.cases.some(
-      (testCase) => ((testCase as ContextualEvalCase).recentTools?.length ?? 0) > 0,
-    );
-
-    const baseEtag = typeof engine.extensionEtag === 'string' ? engine.extensionEtag : '';
-    // Warmup is discarded: it absorbs JIT and lazy-index cost so measured
-    // latency reflects steady-state search, matching the evaluation contract.
-    bustCache(engine, baseEtag, -1);
-    const warmupCases = corpus.cases.slice(0, Math.min(15, corpus.cases.length));
-    for (const warmupCase of warmupCases) {
-      try {
-        await engine.search(warmupCase.query, topK, activeFor(warmupCase.id));
-      } catch {
-        // Warmup failures are surfaced by the measured pass.
-      }
-    }
-    const rankedByCase = new Map<string, RankedResult[]>();
-    const latencyByCase = new Map<string, number[]>();
-    const hashes: string[] = [];
-
-    for (let repeat = 0; repeat < repeats; repeat += 1) {
-      bustCache(engine, baseEtag, repeat);
-      const names: string[] = [];
-      for (const testCase of corpus.cases) {
-        const started = performance.now();
-        try {
-          const context = testCase as ContextualEvalCase;
-          const caseEngine =
-            needsPerCaseEngine && (context.recentTools?.length ?? 0) > 0
-              ? await buildEngine(corpus, request)
-              : engine;
-          for (const usedTool of context.recentTools ?? []) {
-            caseEngine.recordToolCallFeedback?.(usedTool, '');
-          }
-          const visibleDomains = context.visibleDomains
-            ? new Set(context.visibleDomains)
-            : undefined;
-          const results = await caseEngine.search(
-            testCase.query,
-            topK,
-            activeFor(testCase.id),
-            visibleDomains,
-            context.profile,
-          );
-          const elapsed = performance.now() - started;
-          // Production routes through the policy rerank (ToolRouter.ts:304);
-          // evaluating pre-rerank results measures a pipeline that never ships.
-          const reranked = rerankResultsForContext(
-            results.map((result) => ({
-              name: result.name,
-              domain: result.domain ?? null,
-              shortDescription: '',
-              score: result.score,
-              isActive: false,
-            })),
-            testCase.query,
-            null,
-            context.rerankState ?? COLD_SESSION_STATE,
-          );
-          const ranked = reranked.map((result): RankedResult => ({
-            name: result.name,
-            score: result.score,
-            domain: result.domain ?? null,
-          }));
-          names.push(ranked[0]?.name ?? '');
-          if (repeat === 0) rankedByCase.set(testCase.id, ranked);
-          const samples = latencyByCase.get(testCase.id) ?? [];
-          samples.push(elapsed);
-          latencyByCase.set(testCase.id, samples);
-        } catch (error) {
-          blockers.push(`case-error:${testCase.id}:${errorMessage(error)}`);
-          if (repeat === 0) rankedByCase.set(testCase.id, []);
-        }
-      }
-      hashes.push(hashText(names.join('\n')));
-    }
-    restoreEtag(engine, baseEtag);
-
-    const caseMetrics = corpus.cases.map((testCase) =>
-      evaluateCase(rankedByCase.get(testCase.id) ?? [], testCase),
-    );
-    const aggregate = aggregateSearchMetrics(caseMetrics);
-    const latency = summarizeLatency([...latencyByCase.values()].flat());
-    const rankedHash = hashes[0] ?? '';
-    const repeatHash = hashes[1];
-    const identical = repeatHash === undefined ? undefined : rankedHash === repeatHash;
-    if (identical === false) blockers.push('nondeterministic-repeat');
-
-    const perCase = request.include?.perCase
-      ? corpus.cases.map((testCase) => ({
-          id: testCase.id,
-          query: testCase.query,
-          ranked: rankedByCase.get(testCase.id) ?? [],
-          latencyMs: latencyByCase.get(testCase.id) ?? [],
-        }))
-      : undefined;
-
-    const delta =
-      request.compareTo && request.include?.significance !== false
-        ? buildDelta(corpus.cases, caseMetrics, request.compareTo, blockers)
-        : undefined;
-
-    let ledger: ComplexityCounts | undefined;
-    if (request.include?.ledger) {
-      try {
-        ledger = await computeComplexityLedger(request.ledgerSource);
-      } catch (error) {
-        blockers.push(`ledger-unavailable:${errorMessage(error)}`);
-      }
-    }
-
-    const failedCases = blockers.filter((blocker) => blocker.startsWith('case-error:')).length;
-    const status: EvaluationStatus =
-      failedCases >= corpus.cases.length ? 'blocked' : blockers.length > 0 ? 'partial' : 'ok';
-
-    return {
-      status,
+    const needsPerCaseEngine = hasContextualCases(corpus.cases);
+    await warmUpEngine({ engine, corpus, topK, activeFor });
+    const measurement = await measureRepeats({
+      engine,
+      corpus,
+      request,
+      topK,
+      repeats,
+      needsPerCaseEngine,
+      activeFor,
       blockers,
-      corpus: {
-        kind: corpus.kind,
-        toolCount: request.engine ? (request.toolCountHint ?? 0) : corpus.tools.length,
-        caseCount: corpus.cases.length,
-      },
-      config: {
-        paramsHash: paramsHash(request, activeByCase?.size ?? 0),
-        paramOverrides: request.paramOverrides ?? {},
-        mechanisms: request.mechanismOverrides ?? [],
-        activeToolNames: sortedActiveToolNames(request.activeToolNames),
-        perCaseActiveSets: activeByCase?.size ?? 0,
-      },
-      aggregate,
-      latency,
-      perCase,
-      delta,
-      ledger,
-      determinism: { rankedHash, repeatHash, identical },
+    });
+    return buildEvaluationReport({
+      request,
+      corpus,
       createdAt,
-    };
+      blockers,
+      measurement,
+      activeByCase,
+    });
   };
 
   try {
@@ -427,6 +309,223 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
   } finally {
     if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+interface RepeatMeasurement {
+  readonly rankedByCase: Map<string, RankedResult[]>;
+  readonly latencyByCase: Map<string, number[]>;
+  /** One determinism hash per repeat, over the per-case top-1 sequence. */
+  readonly hashes: string[];
+}
+
+interface MeasurementOptions {
+  readonly engine: SearchEngineLike;
+  readonly corpus: LoadedCorpus;
+  readonly request: EvaluationRequest;
+  readonly topK: number;
+  readonly repeats: number;
+  readonly needsPerCaseEngine: boolean;
+  readonly activeFor: (caseId: string) => ReadonlySet<string> | undefined;
+  readonly blockers: string[];
+}
+
+interface CaseMeasurement {
+  readonly ranked: RankedResult[];
+  readonly topName: string;
+  readonly elapsedMs: number;
+}
+
+function hasContextualCases(cases: readonly SearchEvalCase[]): boolean {
+  return cases.some((testCase) => ((testCase as ContextualEvalCase).recentTools?.length ?? 0) > 0);
+}
+
+/**
+ * Warmup is discarded: it absorbs JIT and lazy-index cost so measured latency
+ * reflects steady-state search, matching the evaluation contract.
+ */
+async function warmUpEngine(opts: {
+  engine: SearchEngineLike;
+  corpus: LoadedCorpus;
+  topK: number;
+  activeFor: (caseId: string) => ReadonlySet<string> | undefined;
+}): Promise<void> {
+  const { engine, corpus, topK, activeFor } = opts;
+  const baseEtag = typeof engine.extensionEtag === 'string' ? engine.extensionEtag : '';
+  bustCache(engine, baseEtag, -1);
+  const warmupCases = corpus.cases.slice(0, Math.min(15, corpus.cases.length));
+  for (const warmupCase of warmupCases) {
+    try {
+      await engine.search(warmupCase.query, topK, activeFor(warmupCase.id));
+    } catch {
+      // Warmup failures are surfaced by the measured pass.
+    }
+  }
+}
+
+/** Score the corpus `repeats` times, recording top-1 hashes for determinism. */
+async function measureRepeats(opts: MeasurementOptions): Promise<RepeatMeasurement> {
+  const { engine, corpus, request, topK, repeats, needsPerCaseEngine, activeFor, blockers } = opts;
+  const baseEtag = typeof engine.extensionEtag === 'string' ? engine.extensionEtag : '';
+  const rankedByCase = new Map<string, RankedResult[]>();
+  const latencyByCase = new Map<string, number[]>();
+  const hashes: string[] = [];
+
+  for (let repeat = 0; repeat < repeats; repeat += 1) {
+    bustCache(engine, baseEtag, repeat);
+    const names: string[] = [];
+    for (const testCase of corpus.cases) {
+      try {
+        const scored = await scoreCase({
+          engine,
+          corpus,
+          request,
+          testCase,
+          topK,
+          needsPerCaseEngine,
+          activeFor,
+        });
+        names.push(scored.topName);
+        if (repeat === 0) rankedByCase.set(testCase.id, scored.ranked);
+        const samples = latencyByCase.get(testCase.id) ?? [];
+        samples.push(scored.elapsedMs);
+        latencyByCase.set(testCase.id, samples);
+      } catch (error) {
+        blockers.push(`case-error:${testCase.id}:${errorMessage(error)}`);
+        if (repeat === 0) rankedByCase.set(testCase.id, []);
+      }
+    }
+    hashes.push(hashText(names.join('\n')));
+  }
+  restoreEtag(engine, baseEtag);
+  return { rankedByCase, latencyByCase, hashes };
+}
+
+/** Score one case under its session context, then apply the shipped rerank. */
+async function scoreCase(opts: {
+  engine: SearchEngineLike;
+  corpus: LoadedCorpus;
+  request: EvaluationRequest;
+  testCase: SearchEvalCase;
+  topK: number;
+  needsPerCaseEngine: boolean;
+  activeFor: (caseId: string) => ReadonlySet<string> | undefined;
+}): Promise<CaseMeasurement> {
+  const { engine, corpus, request, testCase, topK, needsPerCaseEngine, activeFor } = opts;
+  const started = performance.now();
+  const context = testCase as ContextualEvalCase;
+  const caseEngine =
+    needsPerCaseEngine && (context.recentTools?.length ?? 0) > 0
+      ? await buildEngine(corpus, request)
+      : engine;
+  for (const usedTool of context.recentTools ?? []) {
+    caseEngine.recordToolCallFeedback?.(usedTool, '');
+  }
+  const visibleDomains = context.visibleDomains ? new Set(context.visibleDomains) : undefined;
+  const results = await caseEngine.search(
+    testCase.query,
+    topK,
+    activeFor(testCase.id),
+    visibleDomains,
+    context.profile,
+  );
+  const elapsedMs = performance.now() - started;
+  // Production routes through the policy rerank (ToolRouter.ts:304);
+  // evaluating pre-rerank results measures a pipeline that never ships.
+  const reranked = rerankResultsForContext(
+    results.map((result) => ({
+      name: result.name,
+      domain: result.domain ?? null,
+      shortDescription: '',
+      score: result.score,
+      isActive: false,
+    })),
+    testCase.query,
+    null,
+    context.rerankState ?? COLD_SESSION_STATE,
+  );
+  const ranked = reranked.map((result): RankedResult => ({
+    name: result.name,
+    score: result.score,
+    domain: result.domain ?? null,
+  }));
+  return { ranked, topName: ranked[0]?.name ?? '', elapsedMs };
+}
+
+async function resolveLedger(
+  source: LedgerSource | undefined,
+  blockers: string[],
+): Promise<ComplexityCounts | undefined> {
+  try {
+    return await computeComplexityLedger(source);
+  } catch (error) {
+    blockers.push(`ledger-unavailable:${errorMessage(error)}`);
+    return undefined;
+  }
+}
+
+/** Fold a measurement into the report contract (metrics, delta, ledger, status). */
+async function buildEvaluationReport(opts: {
+  request: EvaluationRequest;
+  corpus: LoadedCorpus;
+  createdAt: string;
+  blockers: string[];
+  measurement: RepeatMeasurement;
+  activeByCase: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+}): Promise<EvaluationReport> {
+  const { request, corpus, createdAt, blockers, measurement, activeByCase } = opts;
+  const { rankedByCase, latencyByCase, hashes } = measurement;
+  const caseMetrics = corpus.cases.map((testCase) =>
+    evaluateCase(rankedByCase.get(testCase.id) ?? [], testCase),
+  );
+  const aggregate = aggregateSearchMetrics(caseMetrics);
+  const latency = summarizeLatency([...latencyByCase.values()].flat());
+  const rankedHash = hashes[0] ?? '';
+  const repeatHash = hashes[1];
+  const identical = repeatHash === undefined ? undefined : rankedHash === repeatHash;
+  if (identical === false) blockers.push('nondeterministic-repeat');
+
+  const perCase = request.include?.perCase
+    ? corpus.cases.map((testCase) => ({
+        id: testCase.id,
+        query: testCase.query,
+        ranked: rankedByCase.get(testCase.id) ?? [],
+        latencyMs: latencyByCase.get(testCase.id) ?? [],
+      }))
+    : undefined;
+  const delta =
+    request.compareTo && request.include?.significance !== false
+      ? buildDelta(corpus.cases, caseMetrics, request.compareTo, blockers)
+      : undefined;
+  const ledger = request.include?.ledger
+    ? await resolveLedger(request.ledgerSource, blockers)
+    : undefined;
+  const failedCases = blockers.filter((blocker) => blocker.startsWith('case-error:')).length;
+  const status: EvaluationStatus =
+    failedCases >= corpus.cases.length ? 'blocked' : blockers.length > 0 ? 'partial' : 'ok';
+
+  return {
+    status,
+    blockers,
+    corpus: {
+      kind: corpus.kind,
+      toolCount: request.engine ? (request.toolCountHint ?? 0) : corpus.tools.length,
+      caseCount: corpus.cases.length,
+    },
+    config: {
+      paramsHash: paramsHash(request, activeByCase?.size ?? 0),
+      paramOverrides: request.paramOverrides ?? {},
+      mechanisms: request.mechanismOverrides ?? [],
+      activeToolNames: sortedActiveToolNames(request.activeToolNames),
+      perCaseActiveSets: activeByCase?.size ?? 0,
+    },
+    aggregate,
+    latency,
+    perCase,
+    delta,
+    ledger,
+    determinism: { rankedHash, repeatHash, identical },
+    createdAt,
+  };
 }
 
 async function resolveCorpus(request: EvaluationRequest): Promise<LoadedCorpus> {
