@@ -208,6 +208,18 @@ describe('V8InspectorClient heap object console helpers', () => {
     });
   });
 
+  it('treats V8 unknown-object id 0 as an unmapped object', async () => {
+    const { client } = createClient(async (method) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'HeapProfiler.startTrackingHeapObjects') return {};
+      if (method === 'HeapProfiler.disable') return {};
+      if (method === 'HeapProfiler.getHeapObjectId') return { heapSnapshotObjectId: '0' };
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await expect(client.getHeapObjectId('runtime-7')).resolves.toBeNull();
+  });
+
   it('registers a heap object and verifies the $0 console reference', async () => {
     const { client, session } = createClient(async (method) => {
       if (method === 'HeapProfiler.enable') return {};
@@ -281,6 +293,33 @@ describe('V8InspectorClient expression-based heap mapping', () => {
     });
     expect(session.send).toHaveBeenCalledWith('HeapProfiler.getHeapObjectId', {
       objectId: 'runtime-1',
+    });
+  });
+
+  it('inspects the mapped heap object before clearing tracking state', async () => {
+    const { client, session } = createClient(async (method) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'HeapProfiler.startTrackingHeapObjects') return {};
+      if (method === 'HeapProfiler.disable') return {};
+      if (method === 'Runtime.evaluate') {
+        return { result: { type: 'object', objectId: 'runtime-1' } };
+      }
+      if (method === 'HeapProfiler.getHeapObjectId') return { heapSnapshotObjectId: '1:99' };
+      if (method === 'HeapProfiler.getObjectByHeapObjectId') {
+        return { result: { type: 'object', className: 'JshookHeapProbe' } };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await expect(client.getHeapObjectIdFromExpression('globalThis.__probe', true)).resolves.toEqual(
+      {
+        runtimeObjectId: 'runtime-1',
+        heapSnapshotObjectId: '1:99',
+        objectData: { result: { type: 'object', className: 'JshookHeapProbe' } },
+      },
+    );
+    expect(session.send).toHaveBeenCalledWith('HeapProfiler.getObjectByHeapObjectId', {
+      objectId: '1:99',
     });
   });
 

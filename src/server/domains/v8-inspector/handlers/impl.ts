@@ -850,8 +850,12 @@ export class V8InspectorHandlers {
 
       let runtimeObjectId = objectId;
       let heapSnapshotObjectId: string | null;
+      let expressionObjectData: Record<string, unknown> | undefined;
       if (expression !== undefined && expression.length > 0) {
-        const mapped = await this.deps.client.getHeapObjectIdFromExpression(expression);
+        const mapped = await this.deps.client.getHeapObjectIdFromExpression(
+          expression,
+          args.inspect === true,
+        );
         if (!mapped) {
           throw new Error(
             `Could not evaluate expression and map it to a V8 heap snapshot object: ${expression}`,
@@ -859,6 +863,7 @@ export class V8InspectorHandlers {
         }
         runtimeObjectId = mapped.runtimeObjectId;
         heapSnapshotObjectId = mapped.heapSnapshotObjectId;
+        expressionObjectData = mapped.objectData;
       } else {
         heapSnapshotObjectId = await this.deps.client.getHeapObjectId(objectId ?? '');
       }
@@ -873,7 +878,10 @@ export class V8InspectorHandlers {
         return { ...identity, heapSnapshotObjectId };
       }
 
-      const objectData = await this.deps.client.getObjectByObjectId(heapSnapshotObjectId);
+      const objectData =
+        expression !== undefined && expression.length > 0
+          ? expressionObjectData
+          : await this.deps.client.getObjectByObjectId(heapSnapshotObjectId);
       if (!objectData) {
         throw new Error(
           `Mapped ${objectId ?? expression} to ${heapSnapshotObjectId}, but could not inspect it`,

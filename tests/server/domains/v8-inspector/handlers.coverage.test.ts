@@ -552,7 +552,32 @@ describe('v8-inspector handler coverage', () => {
           runtimeObjectId: 'runtime-from-expression',
           heapSnapshotObjectId: '1:99',
         });
-        expect(mockGetHeapObjectIdFromExpression).toHaveBeenCalledWith('globalThis.__probe');
+        expect(mockGetHeapObjectIdFromExpression).toHaveBeenCalledWith('globalThis.__probe', false);
+      });
+
+      it('inspects the expression result in the mapping session', async () => {
+        mockGetHeapObjectIdFromExpression.mockResolvedValueOnce({
+          runtimeObjectId: 'runtime-from-expression',
+          heapSnapshotObjectId: '1:99',
+          objectData: { kind: 'runtime-object', properties: [{ name: 'marker' }] },
+        });
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.v8_heap_object_id({
+            expression: 'globalThis.__probe',
+            inspect: true,
+          }),
+        );
+
+        expect(result).toMatchObject({
+          success: true,
+          expression: 'globalThis.__probe',
+          runtimeObjectId: 'runtime-from-expression',
+          heapSnapshotObjectId: '1:99',
+          objectData: { kind: 'runtime-object' },
+        });
+        expect(mockGetHeapObjectIdFromExpression).toHaveBeenCalledWith('globalThis.__probe', true);
       });
 
       it('rejects calls with both or neither of objectId and expression', async () => {

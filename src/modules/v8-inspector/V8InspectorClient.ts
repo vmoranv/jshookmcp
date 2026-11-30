@@ -274,14 +274,17 @@ export class V8InspectorClient {
       // Fall through to graceful null below.
     }
 
+    return this.getObjectByHeapObjectIdInSession(session, _objectId);
+  }
+
+  private async getObjectByHeapObjectIdInSession(
+    session: CDPSessionLike,
+    heapObjectId: string,
+  ): Promise<Record<string, unknown> | null> {
     try {
-      const heapResponse = await session.send<Record<string, unknown>>(
-        'HeapProfiler.getObjectByHeapObjectId',
-        {
-          objectId: _objectId,
-        },
-      );
-      return heapResponse;
+      return await session.send<Record<string, unknown>>('HeapProfiler.getObjectByHeapObjectId', {
+        objectId: heapObjectId,
+      });
     } catch {
       return null;
     }
@@ -380,7 +383,12 @@ export class V8InspectorClient {
    */
   async getHeapObjectIdFromExpression(
     expression: string,
-  ): Promise<{ runtimeObjectId: string; heapSnapshotObjectId: string } | null> {
+    inspect = false,
+  ): Promise<{
+    runtimeObjectId: string;
+    heapSnapshotObjectId: string;
+    objectData?: Record<string, unknown>;
+  } | null> {
     const session = await this.createSession();
     if (!session) return null;
 
@@ -389,7 +397,15 @@ export class V8InspectorClient {
       const runtimeObjectId = await this.evaluateObjectId(session, expression);
       if (!runtimeObjectId) return null;
       const heapSnapshotObjectId = await this.mapHeapObjectId(session, runtimeObjectId);
-      return heapSnapshotObjectId ? { runtimeObjectId, heapSnapshotObjectId } : null;
+      if (!heapSnapshotObjectId) return null;
+      const objectData = inspect
+        ? await this.getObjectByHeapObjectIdInSession(session, heapSnapshotObjectId)
+        : undefined;
+      return {
+        runtimeObjectId,
+        heapSnapshotObjectId,
+        ...(objectData ? { objectData } : {}),
+      };
     } finally {
       await this.endHeapTracking(session);
     }
@@ -423,7 +439,9 @@ export class V8InspectorClient {
         objectId,
       });
       const heapObjectId = response.heapSnapshotObjectId;
-      return typeof heapObjectId === 'string' && heapObjectId.length > 0 ? heapObjectId : null;
+      return typeof heapObjectId === 'string' && heapObjectId.length > 0 && heapObjectId !== '0'
+        ? heapObjectId
+        : null;
     } catch {
       return null;
     }
