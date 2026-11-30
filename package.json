@@ -149,6 +149,8 @@
     "mutation:tasks": "fallow mutation tasks",
     "typecheck:search-tune": "tsc --noEmit -p tsconfig.search-tune.json",
     "search:tune:baseline": "tsx scripts/search-tune/run-baseline.ts",
+    "search:tune:realtime": "tsx scripts/search-tune/run-realtime-baseline.ts",
+    "search:tune:etl": "tsx scripts/search-tune/run-telemetry-etl.ts",
     "search:tune:ablation": "tsx scripts/search-tune/run-ablation.ts"
   },
   "dependencies": {

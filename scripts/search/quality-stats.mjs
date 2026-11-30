@@ -54,8 +54,12 @@ async function main() {
     return { range: hi === Infinity ? `>=${lo}` : `${lo}-${hi}`, count };
   });
 
+  // Same rule as SearchQualityTracker.computeMetrics: only a positive rank is
+  // usable. Legacy snapshots written by the 0-based ETL carry 0 for top-1,
+  // which made MRR `1/0` = Infinity; skip them instead of reporting ∞.
   const used = records.filter(
-    (r) => typeof r.usedTool === 'string' && typeof r.usedToolRank === 'number',
+    (r) =>
+      typeof r.usedTool === 'string' && typeof r.usedToolRank === 'number' && r.usedToolRank > 0,
   );
 
   const summary = {

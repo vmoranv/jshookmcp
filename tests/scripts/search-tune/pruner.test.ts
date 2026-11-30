@@ -141,9 +141,10 @@ describe('search-tune/pruner', () => {
 
     it('covers every tunable param key', () => {
       const keys = Object.keys(SEARCH_TUNE_DEFAULTS);
-      // 20 phase-1 lexical keys + 4 profile + 9 rerank. SEARCH_VECTOR_*
-      // keys left the space with the dense path (see search-space.ts).
-      expect(keys.length).toBeGreaterThanOrEqual(33);
+      // 18 phase-1 lexical keys + 4 profile + 9 rerank. The SEARCH_VECTOR_*
+      // keys left with the dense path and the two SEARCH_TRIGRAM_* keys left
+      // with the trigram index (see search-space.ts).
+      expect(keys.length).toBeGreaterThanOrEqual(31);
       for (const key of keys) {
         expect(typeof SEARCH_TUNE_DEFAULTS[key as TunableParamKey]).toBe('number');
       }

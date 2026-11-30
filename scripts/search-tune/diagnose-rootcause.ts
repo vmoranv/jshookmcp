@@ -59,23 +59,6 @@ async function main() {
   const engine = new ToolSearchEngine(allTools, domainMap, undefined, undefined, undefined);
   // 等向量预热完成，避免 self-RAG quick path 之外的信号未就绪
 
-  // ── trigram threshold 对 typo 的灵敏度验证 ──
-  // "nagivate page" vs page_navigate 的 trigram Jaccard 手算 ≈ 0.167，
-  // 默认 threshold 0.47 会把它过滤掉。验证降低 threshold 是否能召回。
-  console.log('=== trigram threshold probe (nagivate → page_navigate) ===');
-  const triIdx = new (await import('../../src/server/search/TrigramIndex')).TrigramIndex([
-    'page_navigate',
-    'tab_workflow',
-  ]);
-  for (const th of [0.47, 0.3, 0.2, 0.15, 0.1]) {
-    const scores = triIdx.search('nagivate page', th);
-    const nav = scores.get(0); // page_navigate 在 index 0
-    const tab = scores.get(1);
-    console.log(
-      `  th=${th}: page_navigate=${nav?.toFixed(3) ?? '-'} tab_workflow=${tab?.toFixed(3) ?? '-'}`,
-    );
-  }
-
   for (const c of CASES) {
     const results = await engine.search(c.query, 8);
     const acceptHit = results.findIndex((r) => c.acceptTop.includes(r.name));

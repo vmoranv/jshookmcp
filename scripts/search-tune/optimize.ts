@@ -43,6 +43,7 @@ import {
 } from './search-space';
 import { deriveFrozenParams, regularizedScore } from './pruner';
 import { isDuplicateRegion, loadHistory, DEFAULT_TOLERANCE_STEPS } from './regression-history';
+import { splitTuneFrozen } from './frozen-split';
 
 const scriptDir = pathResolve(fileURLToPath(import.meta.url), '..');
 const ROOT = pathResolve(scriptDir, '..', '..');
@@ -87,7 +88,17 @@ async function runWorker(): Promise<void> {
   }
   const fullEngine = new ToolSearchEngine(allTools, fullDomainMap, undefined, undefined, undefined);
 
-  const lexicalCases = fixture.cases;
+  // Governance boundary: the frozen slice is never read here — not for
+  // selection, not for the holdout check, not for tag filters. Only the gate
+  // (SearchQuality.frozen.test.ts) may score it.
+  const frozenIds = new Set(splitTuneFrozen(fixture.cases).frozen.map((c) => c.id));
+  const tuneCases = fixture.cases.filter((c) => !frozenIds.has(c.id));
+  if (tuneCases.length === 0) {
+    process.stdout.write(JSON.stringify({ error: 'frozen-split: tune slice is empty' }) + '\n');
+    process.exit(1);
+  }
+
+  const lexicalCases = tuneCases;
   const profileCases = [
     {
       id: 'p-search-tls',
@@ -225,7 +236,7 @@ async function runWorker(): Promise<void> {
     // scores are comparable — scoring evolve on the full fixture and holdout
     // on a subset would make the gap meaningless.
     const { splitEvolveHoldout } = await import('./holdout');
-    const split = splitEvolveHoldout(fixture.cases, { evolveRatio: 0.7, seed: 42 });
+    const split = splitEvolveHoldout(tuneCases, { evolveRatio: 0.7, seed: 42 });
     evolveSlice = [...split.evolve] as EvalCaseExt[];
     holdoutSlice = [...split.holdout] as EvalCaseExt[];
     evalCases = evolveSlice;
@@ -256,7 +267,24 @@ async function runWorker(): Promise<void> {
       process.stdout.write(JSON.stringify({ error: 'realtime: no usable cases' }) + '\n');
       process.exit(1);
     }
-    evalCases = usable.map((c) => ({ ...c, useFullEngine: true })) as EvalCaseExt[];
+    if (spec.evaluateHoldout === true) {
+      // Traffic replay grows between sessions, so the boundary must be a
+      // function of the case id: positional splits would move cases every run
+      // and turn a holdout regression into noise.
+      const { splitEvolveHoldoutByHash } = await import('./holdout');
+      const split = splitEvolveHoldoutByHash(usable);
+      if (split.holdout.length === 0 || split.evolve.length === 0) {
+        process.stdout.write(
+          JSON.stringify({ error: 'realtime: holdout split needs >= 2 usable cases' }) + '\n',
+        );
+        process.exit(1);
+      }
+      evolveSlice = split.evolve.map((c) => ({ ...c, useFullEngine: true })) as EvalCaseExt[];
+      holdoutSlice = split.holdout.map((c) => ({ ...c, useFullEngine: true })) as EvalCaseExt[];
+      evalCases = evolveSlice;
+    } else {
+      evalCases = usable.map((c) => ({ ...c, useFullEngine: true })) as EvalCaseExt[];
+    }
   } else {
     // Phase 4: rerank-state only
     evalCases = rerankStateCases as EvalCaseExt[];
@@ -264,7 +292,7 @@ async function runWorker(): Promise<void> {
 
   if (spec.onlyTags !== undefined && spec.onlyTags.length > 0) {
     const wanted = new Set(spec.onlyTags);
-    const tagged = ([...fixture.cases] as EvalCaseExt[]).filter((c) =>
+    const tagged = ([...tuneCases] as EvalCaseExt[]).filter((c) =>
       (c as { tags?: readonly string[] }).tags?.some((t) => wanted.has(t)),
     );
     if (tagged.length === 0) {
@@ -278,23 +306,37 @@ async function runWorker(): Promise<void> {
 
   const caseMetrics: CaseMetrics[] = [];
 
-  for (const tc of evalCases) {
-    const actualEngine = tc.rerankState
-      ? fullEngine
-      : tc.useFullEngine
-        ? fullEngine
-        : fixtureEngine;
+  // Cases carrying rerank state or real registry tool names need the full
+  // registry engine; fixture cases use the fixture engine. The holdout pass
+  // must follow the same rule — scoring it on the fixture engine silently
+  // measured a different corpus.
+  const engineForCase = (tc: EvalCaseExt) =>
+    tc.rerankState || tc.useFullEngine ? fullEngine : fixtureEngine;
+
+  // One scoring path for evolve and holdout: passing visibleDomains / profile in
+  // only one of them would make the two scores incomparable.
+  const scoreCase = async (tc: EvalCaseExt): Promise<CaseMetrics> => {
     const profile = tc.baseTier as 'search' | 'workflow' | 'full' | undefined;
     const vd = tc.visibleDomains;
     const visibleSet = vd ? new Set(vd) : undefined;
-    const results = await actualEngine.search(tc.query, tc.topK, undefined, visibleSet, profile);
+    const results = await engineForCase(tc).search(
+      tc.query,
+      tc.topK,
+      undefined,
+      visibleSet,
+      profile,
+    );
     const reranked = rerankResultsForContext(
       results,
       tc.query,
       null,
       tc.rerankState ?? { hasActivePage: false, networkEnabled: false, capturedRequestCount: 0 },
     );
-    caseMetrics.push(evaluateCase(reranked, tc));
+    return evaluateCase(reranked, tc);
+  };
+
+  for (const tc of evalCases) {
+    caseMetrics.push(await scoreCase(tc));
   }
 
   // RRSI regularization: when the trial carries a holdout split, the SAME
@@ -306,13 +348,7 @@ async function runWorker(): Promise<void> {
   if (holdoutSlice !== null) {
     const holdoutCaseMetrics: CaseMetrics[] = [];
     for (const tc of holdoutSlice) {
-      const results = await fixtureEngine.search(tc.query, tc.topK);
-      const reranked = rerankResultsForContext(results, tc.query, null, {
-        hasActivePage: false,
-        networkEnabled: false,
-        capturedRequestCount: 0,
-      });
-      holdoutCaseMetrics.push(evaluateCase(reranked, tc));
+      holdoutCaseMetrics.push(await scoreCase(tc));
     }
     holdoutMetrics = aggregateMetrics(holdoutCaseMetrics);
   }
@@ -408,8 +444,6 @@ interface TrialSpec {
   seed: number;
   /** RRSI regularization: also score the candidate on the held-out slice. */
   evaluateHoldout?: boolean;
-  /** Source trial id when this spec is a holdout-verification re-run. */
-  sourceTrialId?: string;
   /**
    * Restrict scoring to cases carrying one of these tags. Used by the OOD
    * domain holdout so the trial measures domains the candidate was never
@@ -768,16 +802,11 @@ async function runRrsiHoldoutVerification(
   const holdoutSpecs: TrialSpec[] = allLexical.slice(0, holdoutVerifyCount).map((trial, i) => ({
     trialId: `h${String(i).padStart(2, '0')}`,
     phase: 2,
-    dataset: 'search-quality',
+    dataset: datasetArg(ctx.options, 'search-quality'),
     params: trial.params,
     seed: ctx.options.seed + 40000 + i,
     evaluateHoldout: true,
-    sourceTrialId: trial.trialId,
   }));
-  const sourceByHoldoutId = new Map(holdoutSpecs.map((s) => [s.trialId, s.sourceTrialId] as const));
-  const evolveScoreByTrialId = new Map(
-    allLexical.map((t) => [t.trialId, t.metrics.objectiveScore] as const),
-  );
   const holdoutResults = await runTrials(
     holdoutSpecs,
     Math.max(1, Math.floor(ctx.options.concurrency / 2)),
@@ -789,9 +818,7 @@ async function runRrsiHoldoutVerification(
   const acceptScores: TrialResult[] = [];
   for (const trial of holdoutResults) {
     if (!trial.holdoutMetrics) continue;
-    const sourceTrialId = sourceByHoldoutId.get(trial.trialId);
-    const evolveScore =
-      (sourceTrialId !== undefined ? evolveScoreByTrialId.get(sourceTrialId) : undefined) ?? 0;
+    const evolveScore = trial.metrics.objectiveScore;
     const holdoutScore = trial.holdoutMetrics.objectiveScore;
     const gap = evolveScore - holdoutScore;
     const reasons: string[] = [];

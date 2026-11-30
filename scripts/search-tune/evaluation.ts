@@ -20,6 +20,7 @@ import { DEFAULT_SEARCH_CONFIG } from '../../src/config/search-defaults';
 import type { SearchConfig } from '../../src/types/config';
 import type { SearchEvalCase } from '../../tests/server/search/fixtures/search-quality.fixture';
 import { buildSearchQualityFixture } from '../../tests/server/search/fixtures/search-quality.fixture';
+import { rerankResultsForContext } from '../../src/server/ToolRouter.policy';
 import { computeComplexityLedger } from './complexity-ledger';
 import type { ComplexityCounts, LedgerSource } from './complexity-ledger';
 import { aggregateSearchMetrics, evaluateCase } from './metrics';
@@ -32,14 +33,23 @@ import type {
   WinLossTie,
 } from './significance';
 
-export type CorpusKind = 'fixture' | 'registry';
+export type CorpusKind = 'fixture' | 'registry' | 'probes' | 'realtime';
 export type EvaluationStatus = 'ok' | 'blocked' | 'partial';
 
 /** Structural engine interface; the real engine satisfies it, tests stub it. */
 export interface SearchEngineLike {
+  /**
+   * Mirrors `ToolSearchEngine.search`: the third argument carries the tools the
+   * host has already activated. Offline evaluation must pass it, otherwise
+   * transition priors and `isActive` are always empty and no activation-policy
+   * change can be measured.
+   */
   search(
     query: string,
     topK?: number,
+    activeToolNames?: ReadonlySet<string>,
+    visibleDomains?: ReadonlySet<string>,
+    profile?: 'search' | 'workflow' | 'full',
   ): Promise<
     ReadonlyArray<{
       readonly name: string;
@@ -47,8 +57,39 @@ export interface SearchEngineLike {
       readonly domain?: string | null;
     }>
   >;
+  /** Mirrors the engine's usage recorder; required to measure the recency stage. */
+  recordToolCallFeedback?(toolName: string, lastQuery: string): void;
   extensionEtag?: string;
 }
+
+/**
+ * Per-case session context.
+ *
+ * A ranking stage only exists when the session gives it something to act on:
+ * the tier penalty needs a profile, recency needs usage history, the policy
+ * rerank needs page/network state. Scoring every case statelessly makes those
+ * stages structurally inert, so the ablation cannot tell «no effect» from «not
+ * exercised». These fields carry the state a case is meant to be scored under.
+ */
+export interface SearchCaseContext {
+  /** Tools the session invoked, oldest first. Applied on a per-case engine. */
+  readonly recentTools?: readonly string[];
+  /** Router state for the policy rerank stage. Defaults to a cold session. */
+  readonly rerankState?: {
+    readonly hasActivePage: boolean;
+    readonly networkEnabled: boolean;
+    readonly capturedRequestCount: number;
+  };
+}
+
+/** Cases that carry session context; the quality fixture never does. */
+export type ContextualEvalCase = SearchEvalCase & SearchCaseContext;
+
+const COLD_SESSION_STATE = {
+  hasActivePage: false,
+  networkEnabled: false,
+  capturedRequestCount: 0,
+} as const;
 
 export interface EvaluationCaseResult {
   readonly id: string;
@@ -88,6 +129,19 @@ export interface BaselineProvenance {
     readonly singleTagCases: number;
   };
   readonly datasetHash: string;
+  /**
+   * Present on artifacts that record the tune/frozen boundary. `measured` names
+   * the slice the artifact's aggregate was computed on, so two artifacts are
+   * never paired across different slices by accident.
+   */
+  readonly frozenSplit?: {
+    readonly salt: string;
+    readonly frozenRatio: number;
+    readonly tune: number;
+    readonly frozen: number;
+    readonly frozenIds: readonly string[];
+    readonly measured: 'all' | 'tune' | 'frozen';
+  };
   readonly budgetTruncated: boolean;
   readonly tuningBudgetMs: number;
   readonly winnerTrialId?: string;
@@ -136,6 +190,21 @@ export interface EvaluationRequest {
   readonly paramOverrides?: Readonly<Record<string, number>>;
   readonly searchConfigOverrides?: Partial<SearchConfig>;
   readonly mechanismOverrides?: readonly string[];
+  /**
+   * Tools already exposed/activated in the session being simulated. Applied to
+   * every case — tuning trials need one uniform policy, so this stays a single
+   * set.
+   */
+  readonly activeToolNames?: readonly string[];
+  /**
+   * Per-case session state, keyed by case id; wins over `activeToolNames`.
+   *
+   * Only mechanism ablations use it: a query's plausible prior state depends on
+   * which tool the session just used, which differs per case. Tuning must NOT
+   * use it — a policy scored against per-case hand-picked states is not the
+   * policy the server ships.
+   */
+  readonly activeToolNamesByCase?: Readonly<Record<string, readonly string[]>>;
   readonly latencyRepeats?: number;
   readonly topK?: number;
   readonly compareTo?: BaselineArtifact;
@@ -161,6 +230,10 @@ export interface EvaluationReport {
     readonly paramsHash: string;
     readonly paramOverrides: Readonly<Record<string, number>>;
     readonly mechanisms: readonly string[];
+    /** Normalised (sorted, de-duplicated) active set used for every query. */
+    readonly activeToolNames: readonly string[];
+    /** Number of cases that ran with their own session state. */
+    readonly perCaseActiveSets: number;
   };
   readonly aggregate: AggregateMetrics;
   readonly latency: LatencySummary;
@@ -190,6 +263,10 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
   const repeats = clampInt(request.latencyRepeats ?? 3, 1, 5);
 
   const corpus = await resolveCorpus(request);
+  const activeToolNames = normalizeActiveToolNames(request.activeToolNames);
+  const activeByCase = normalizeActiveByCase(request.activeToolNamesByCase, corpus.cases);
+  const activeFor = (caseId: string): ReadonlySet<string> | undefined =>
+    activeByCase?.get(caseId) ?? activeToolNames;
   if (corpus.cases.length === 0) {
     return emptyReport(request, blockers.concat('insufficient-cases'), createdAt);
   }
@@ -202,6 +279,12 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
 
   const run = async (): Promise<EvaluationReport> => {
     const engine = request.engine ?? (await buildEngine(corpus, request));
+    // The recency tracker has no reset, so a case that declares usage history
+    // must be scored on its own engine; otherwise its tools leak into every
+    // later case and the ablation measures the leak.
+    const needsPerCaseEngine = corpus.cases.some(
+      (testCase) => ((testCase as ContextualEvalCase).recentTools?.length ?? 0) > 0,
+    );
 
     const baseEtag = typeof engine.extensionEtag === 'string' ? engine.extensionEtag : '';
     // Warmup is discarded: it absorbs JIT and lazy-index cost so measured
@@ -210,7 +293,7 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
     const warmupCases = corpus.cases.slice(0, Math.min(15, corpus.cases.length));
     for (const warmupCase of warmupCases) {
       try {
-        await engine.search(warmupCase.query, topK);
+        await engine.search(warmupCase.query, topK, activeFor(warmupCase.id));
       } catch {
         // Warmup failures are surfaced by the measured pass.
       }
@@ -225,9 +308,40 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
       for (const testCase of corpus.cases) {
         const started = performance.now();
         try {
-          const results = await engine.search(testCase.query, topK);
+          const context = testCase as ContextualEvalCase;
+          const caseEngine =
+            needsPerCaseEngine && (context.recentTools?.length ?? 0) > 0
+              ? await buildEngine(corpus, request)
+              : engine;
+          for (const usedTool of context.recentTools ?? []) {
+            caseEngine.recordToolCallFeedback?.(usedTool, '');
+          }
+          const visibleDomains = context.visibleDomains
+            ? new Set(context.visibleDomains)
+            : undefined;
+          const results = await caseEngine.search(
+            testCase.query,
+            topK,
+            activeFor(testCase.id),
+            visibleDomains,
+            context.profile,
+          );
           const elapsed = performance.now() - started;
-          const ranked = results.map((result): RankedResult => ({
+          // Production routes through the policy rerank (ToolRouter.ts:304);
+          // evaluating pre-rerank results measures a pipeline that never ships.
+          const reranked = rerankResultsForContext(
+            results.map((result) => ({
+              name: result.name,
+              domain: result.domain ?? null,
+              shortDescription: '',
+              score: result.score,
+              isActive: false,
+            })),
+            testCase.query,
+            null,
+            context.rerankState ?? COLD_SESSION_STATE,
+          );
+          const ranked = reranked.map((result): RankedResult => ({
             name: result.name,
             score: result.score,
             domain: result.domain ?? null,
@@ -292,9 +406,11 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
         caseCount: corpus.cases.length,
       },
       config: {
-        paramsHash: paramsHash(request),
+        paramsHash: paramsHash(request, activeByCase?.size ?? 0),
         paramOverrides: request.paramOverrides ?? {},
         mechanisms: request.mechanismOverrides ?? [],
+        activeToolNames: sortedActiveToolNames(request.activeToolNames),
+        perCaseActiveSets: activeByCase?.size ?? 0,
       },
       aggregate,
       latency,
@@ -315,7 +431,26 @@ export async function runSearchEvaluation(request: EvaluationRequest): Promise<E
 
 async function resolveCorpus(request: EvaluationRequest): Promise<LoadedCorpus> {
   const fixture = buildSearchQualityFixture();
-  const cases = request.cases ?? fixture.cases;
+  if (request.corpus === 'probes') {
+    const { buildMechanismProbeFixture } =
+      await import('../../tests/server/search/fixtures/mechanism-probes.fixture');
+    const probes = buildMechanismProbeFixture();
+    return {
+      kind: 'probes',
+      tools: fixture.tools,
+      domainByToolName: fixture.domainByToolName,
+      cases: request.cases ?? probes.cases,
+    };
+  }
+  // Real traffic is the only slice that is not written by the tuner: it is
+  // recorded usage (`~/.jshookmcp/state/search-quality.json`) scored against the
+  // shipped registry, so it measures the product on queries nobody curated.
+  let cases = request.cases;
+  if (cases === undefined && request.corpus === 'realtime') {
+    const { loadRealtimeDataset } = await import('./datasets/realtime');
+    cases = (await loadRealtimeDataset()).cases;
+  }
+  cases ??= fixture.cases;
   if (request.engine) {
     return {
       kind: request.corpus,
@@ -345,7 +480,9 @@ async function resolveCorpus(request: EvaluationRequest): Promise<LoadedCorpus> 
     }
   }
   return {
-    kind: 'registry',
+    // Only the *tools* come from the registry; the label stays the caller's so a
+    // realtime run is never reported as a curated registry run.
+    kind: request.corpus,
     tools,
     domainByToolName,
     sceneKeywords: catalog.sceneKeywordsByToolName,
@@ -357,7 +494,7 @@ async function buildEngine(
   corpus: LoadedCorpus,
   request: EvaluationRequest,
 ): Promise<SearchEngineLike> {
-  if (corpus.kind === 'fixture') {
+  if (corpus.kind === 'fixture' || corpus.kind === 'probes') {
     const { initRegistry } = await import('../../src/server/registry/index');
     await initRegistry();
   }
@@ -446,14 +583,53 @@ function summarizeLatency(samples: readonly number[]): LatencySummary {
   };
 }
 
-function paramsHash(request: EvaluationRequest): string {
+function paramsHash(request: EvaluationRequest, perCaseActiveSets: number): string {
   return hashText(
     stableStringify({
       paramOverrides: request.paramOverrides ?? {},
       searchConfigOverrides: request.searchConfigOverrides ?? {},
       mechanismOverrides: request.mechanismOverrides ?? [],
+      // Sorted so set order never splits an otherwise identical run.
+      activeToolNames: sortedActiveToolNames(request.activeToolNames),
+      perCaseActiveSets,
     }),
   );
+}
+
+/**
+ * Sorted, de-duplicated active set, or `undefined` when nothing is active.
+ * `undefined` (not an empty set) is what the engine's fast paths test for.
+ */
+function normalizeActiveToolNames(
+  names: readonly string[] | undefined,
+): ReadonlySet<string> | undefined {
+  const sorted = sortedActiveToolNames(names);
+  return sorted.length === 0 ? undefined : new Set(sorted);
+}
+
+/**
+ * Build per-case Sets, dropping entries that do not correspond to a case in the
+ * run (a stale key must not silently change the params hash) and entries that
+ * resolve to nothing.
+ */
+function normalizeActiveByCase(
+  byCase: Readonly<Record<string, readonly string[]>> | undefined,
+  cases: readonly SearchEvalCase[],
+): ReadonlyMap<string, ReadonlySet<string>> | undefined {
+  if (!byCase) return undefined;
+  const known = new Set(cases.map((testCase) => testCase.id));
+  const out = new Map<string, ReadonlySet<string>>();
+  for (const [id, names] of Object.entries(byCase)) {
+    if (!known.has(id)) continue;
+    const sorted = sortedActiveToolNames(names);
+    if (sorted.length > 0) out.set(id, new Set(sorted));
+  }
+  return out.size > 0 ? out : undefined;
+}
+
+function sortedActiveToolNames(names: readonly string[] | undefined): string[] {
+  if (!names || names.length === 0) return [];
+  return [...new Set(names)].toSorted();
 }
 
 function bustCache(engine: SearchEngineLike, baseEtag: string, repeat: number): void {
@@ -496,9 +672,11 @@ function emptyReport(
     blockers,
     corpus: { kind: request.corpus, toolCount: request.toolCountHint ?? 0, caseCount: 0 },
     config: {
-      paramsHash: paramsHash(request),
+      paramsHash: paramsHash(request, 0),
       paramOverrides: request.paramOverrides ?? {},
       mechanisms: request.mechanismOverrides ?? [],
+      activeToolNames: sortedActiveToolNames(request.activeToolNames),
+      perCaseActiveSets: 0,
     },
     aggregate: emptyAggregate,
     latency: { p50: 0, p90: 0, p95: 0, p99: 0, max: 0, samples: 0 },

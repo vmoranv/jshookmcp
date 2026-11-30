@@ -48,10 +48,6 @@ const PARAM_SETS: ParamSet[] = [
     label: 'low exact match',
     env: { SEARCH_EXACT_NAME_MATCH_MULTIPLIER: '1.5' },
   },
-  {
-    label: 'high trigram',
-    env: { SEARCH_TRIGRAM_WEIGHT: '0.3', SEARCH_TRIGRAM_THRESHOLD: '0.2' },
-  },
 ];
 
 async function buildEngine() {

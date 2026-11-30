@@ -3,11 +3,22 @@
  * under a parameter set. Env overrides are applied before the engine module is
  * imported, because constants are read at module load.
  *
+ * The case slice is explicit: `--split tune` measures what the optimizer was
+ * allowed to see, `--split frozen` measures the governance gate (cases the
+ * optimizer never reads), `--split all` (default) keeps the historical
+ * whole-fixture artifact.
+ *
  * Usage:
  *   tsx scripts/search-tune/run-baseline.ts --corpus fixture \
  *     --params scripts/search-tune/baselines/params-2026-11-23-h03.json \
  *     --out scripts/search-tune/baselines/fixture.defaults.json \
  *     --winner h03 --optimizer-score 0.8554 --tuning-ms 520000
+ *   tsx scripts/search-tune/run-baseline.ts --split frozen \
+ *     --out scripts/search-tune/baselines/fixture.frozen.json
+ *   tsx scripts/search-tune/run-baseline.ts --corpus realtime \
+ *     --out artifacts/search-tuning/realtime.json   # recorded usage, deduped
+ *
+ *   --corpus realtime ignores --split: the tuner never wrote that slice.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -20,7 +31,28 @@ import { pathToFileURL } from 'node:url';
 import { buildSearchQualityFixture } from '../../tests/server/search/fixtures/search-quality.fixture';
 import type { SearchEvalCase } from '../../tests/server/search/fixtures/search-quality.fixture';
 import type { BaselineProvenance, CorpusKind } from './evaluation';
+import { describeFrozenSplit, splitTuneFrozen } from './frozen-split';
+
+/**
+ * Recorded real queries, deduplicated by text: the tracker logs one record per
+ * search click, so the same phrasing appears once per use and would otherwise
+ * weight the corpus by popularity.
+ */
+async function loadRealtimeCases(): Promise<{ cases: readonly SearchEvalCase[] }> {
+  const { loadRealtimeDataset } = await import('./datasets/realtime');
+  const dataset = await loadRealtimeDataset();
+  const seen = new Set<string>();
+  const cases = dataset.cases.filter((testCase) => {
+    if (seen.has(testCase.query)) return false;
+    seen.add(testCase.query);
+    return true;
+  });
+  return { cases };
+}
 import { splitEvolveHoldout } from './holdout';
+
+/** Which slice of the fixture a baseline measures. */
+export type BaselineSplit = 'all' | 'tune' | 'frozen';
 
 export interface BaselineRunOptions {
   readonly corpus: CorpusKind;
@@ -29,11 +61,22 @@ export interface BaselineRunOptions {
   readonly latencyRepeats?: number;
   readonly seed?: number;
   readonly evolveRatio?: number;
+  /** Case slice to measure; defaults to the whole fixture. */
+  readonly split?: BaselineSplit;
   readonly budgetTruncated?: boolean;
   readonly tuningBudgetMs?: number;
   readonly winnerTrialId?: string;
   readonly optimizerScore?: number;
   readonly note?: string;
+}
+
+/**
+ * A typo in `--split` must not silently fall back to the whole fixture: the
+ * resulting artifact would claim a governance slice it never measured.
+ */
+function assertSplit(value: string): BaselineSplit {
+  if (value === 'all' || value === 'tune' || value === 'frozen') return value;
+  throw new Error(`--split must be all|tune|frozen, got "${value}"`);
 }
 
 export async function buildBaseline(options: BaselineRunOptions): Promise<void> {
@@ -47,7 +90,22 @@ export async function buildBaseline(options: BaselineRunOptions): Promise<void> 
   const fixture = buildSearchQualityFixture();
   const seed = options.seed ?? 42;
   const evolveRatio = options.evolveRatio ?? 0.7;
-  const split = splitEvolveHoldout(fixture.cases, { evolveRatio, seed });
+  const frozenSplit = splitTuneFrozen(fixture.cases);
+  // `realtime` is recorded usage, not the curated fixture: it has no tune/frozen
+  // boundary (the tuner never wrote it), so `--split` does not apply.
+  const cases =
+    options.corpus === 'realtime'
+      ? (await loadRealtimeCases()).cases
+      : options.split === 'tune'
+        ? frozenSplit.tune
+        : options.split === 'frozen'
+          ? frozenSplit.frozen
+          : fixture.cases;
+  if (cases.length === 0) throw new Error(`baseline split ${options.split} is empty`);
+  const split = splitEvolveHoldout(options.corpus === 'realtime' ? cases : fixture.cases, {
+    evolveRatio,
+    seed,
+  });
   const provenance: BaselineProvenance = {
     gitSha: readGitSha(),
     nodeVersion: process.version,
@@ -60,7 +118,8 @@ export async function buildBaseline(options: BaselineRunOptions): Promise<void> 
       holdout: split.holdout.length,
       singleTagCases: split.singleTagCases.length,
     },
-    datasetHash: hashCases(fixture.cases),
+    datasetHash: hashCases(cases),
+    frozenSplit: { ...describeFrozenSplit(frozenSplit), measured: options.split ?? 'all' },
     budgetTruncated: options.budgetTruncated ?? false,
     tuningBudgetMs: options.tuningBudgetMs ?? 0,
     winnerTrialId: options.winnerTrialId,
@@ -69,7 +128,7 @@ export async function buildBaseline(options: BaselineRunOptions): Promise<void> 
   };
   const report = await runSearchEvaluation({
     corpus: options.corpus,
-    cases: fixture.cases,
+    cases,
     paramOverrides,
     latencyRepeats: options.latencyRepeats ?? 3,
     include: { perCase: true, ledger: true, significance: false },
@@ -77,7 +136,7 @@ export async function buildBaseline(options: BaselineRunOptions): Promise<void> 
   if (report.status === 'blocked') {
     throw new Error(`baseline blocked: ${report.blockers.join(', ')}`);
   }
-  const artifact = toBaselineArtifact(report, fixture.cases, provenance);
+  const artifact = toBaselineArtifact(report, cases, provenance);
   await mkdir(dirname(options.outPath), { recursive: true });
   await writeFile(options.outPath, `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
   console.log(
@@ -145,6 +204,7 @@ if (invokedDirectly) {
     latencyRepeats: Number(get('repeats', '3')),
     seed: Number(get('seed', '42')),
     evolveRatio: Number(get('evolve-ratio', '0.7')),
+    split: assertSplit(get('split', 'all')),
     budgetTruncated: get('truncated', 'false') === 'true',
     tuningBudgetMs: Number(get('tuning-ms', '0')),
     winnerTrialId: get('winner', '') || undefined,

@@ -13,6 +13,7 @@
  */
 
 import type { SearchEvalCase } from '../../tests/server/search/fixtures/search-quality.fixture';
+import { caseHashBucket } from './frozen-split';
 
 // ── public types ──
 
@@ -58,6 +59,62 @@ export const EVOLVE_HOLDOUT_DEFAULT_RATIO = 0.7;
 
 /** Default PRNG seed — matches the `--seed` default used by optimize.ts. */
 const DEFAULT_SEED = 42;
+
+// ── hash split ──
+
+export interface HashHoldoutSplit {
+  readonly evolve: readonly SearchEvalCase[];
+  readonly holdout: readonly SearchEvalCase[];
+  readonly holdoutRatio: number;
+}
+
+/**
+ * Split by hashed case id instead of by PRNG position.
+ *
+ * `splitEvolveHoldout` re-draws its boundary on every run and every case set,
+ * which is right for a single tuning session and wrong for anything that grows
+ * between sessions: replayed traffic is appended continuously, and a positional
+ * split would silently move yesterday's deny-list cases into today's holdout.
+ * Hashing the id keeps a case on the same side forever, so a drop in holdout
+ * score is a regression rather than a reshuffle.
+ *
+ * Cases with no tag cannot be stratified; hashing covers them uniformly.
+ */
+export function splitEvolveHoldoutByHash(
+  cases: readonly SearchEvalCase[],
+  options: { readonly holdoutRatio?: number; readonly salt?: string } = {},
+): HashHoldoutSplit {
+  const ratio = Math.min(
+    0.9,
+    Math.max(0.1, options.holdoutRatio ?? 1 - EVOLVE_HOLDOUT_DEFAULT_RATIO),
+  );
+  const salt = options.salt ?? 'search-realtime-holdout-v1';
+  const buckets = new Map<string, number>();
+  for (const testCase of cases) buckets.set(testCase.id, caseHashBucket(testCase.id, salt));
+
+  let holdout = cases.filter((testCase) => buckets.get(testCase.id)! < ratio);
+  let evolve = cases.filter((testCase) => buckets.get(testCase.id)! >= ratio);
+
+  if (cases.length >= 2 && holdout.length === 0) {
+    const promote = [...cases].toSorted(
+      (a, b) => buckets.get(b.id)! - buckets.get(a.id)! || a.id.localeCompare(b.id),
+    )[0]!;
+    holdout = [promote];
+    evolve = cases.filter((testCase) => testCase.id !== promote.id);
+  } else if (cases.length >= 2 && evolve.length === 0) {
+    const release = [...cases].toSorted(
+      (a, b) => buckets.get(a.id)! - buckets.get(b.id)! || a.id.localeCompare(b.id),
+    )[0]!;
+    evolve = [release];
+    holdout = cases.filter((testCase) => testCase.id !== release.id);
+  }
+
+  return {
+    evolve: sortById(evolve),
+    holdout: sortById(holdout),
+    holdoutRatio: ratio,
+  };
+}
 
 // ── public API ──
 

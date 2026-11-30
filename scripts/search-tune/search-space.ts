@@ -10,8 +10,6 @@ export const SEARCH_TUNE_PARAM_KEYS = [
   // every SEARCH_VECTOR_* dimension was removed with the dense path and stays
   // out of the tuning space. VECTOR_TUNABLE_PARAM_KEYS below is a historical
   // denylist for old trials.jsonl files, not a sampling surface.
-  'SEARCH_TRIGRAM_WEIGHT',
-  'SEARCH_TRIGRAM_THRESHOLD',
   'SEARCH_RRF_BM25_BLEND',
   'SEARCH_RRF_K',
   'SEARCH_RRF_RESCALE_FACTOR',
@@ -74,8 +72,6 @@ export const VECTOR_TUNABLE_PARAM_KEYS = [
  * second argument of each float()/int() call), not current env values.
  */
 export const SEARCH_TUNE_DEFAULTS: Readonly<Record<TunableParamKey, number>> = {
-  SEARCH_TRIGRAM_WEIGHT: 0.02,
-  SEARCH_TRIGRAM_THRESHOLD: 0.47,
   SEARCH_RRF_BM25_BLEND: 0.39,
   SEARCH_RRF_K: 18,
   SEARCH_RRF_RESCALE_FACTOR: 2100,
@@ -124,8 +120,6 @@ export type TrialParams = Readonly<Partial<Record<TunableParamKey, number>>>;
 
 export const PARAM_DEFS: readonly TunableParamDef[] = [
   // Phase 1: lexical + boost signals (20 scoring params)
-  { key: 'SEARCH_TRIGRAM_WEIGHT', type: 'float', min: 0.01, max: 0.3, step: 0.01, phase: 1 },
-  { key: 'SEARCH_TRIGRAM_THRESHOLD', type: 'float', min: 0.15, max: 0.55, step: 0.01, phase: 1 },
   { key: 'SEARCH_RRF_BM25_BLEND', type: 'float', min: 0.1, max: 0.8, step: 0.01, phase: 1 },
   { key: 'SEARCH_RRF_K', type: 'int', min: 10, max: 120, step: 2, phase: 1 },
   { key: 'SEARCH_RRF_RESCALE_FACTOR', type: 'float', min: 100, max: 5000, step: 100, phase: 1 },
