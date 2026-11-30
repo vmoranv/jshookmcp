@@ -177,6 +177,59 @@ const SEARCH_TOPK_ATTR_LIMIT = 5;
 /** A single CJK ideograph — the tokenization unit produced for Chinese text. */
 const CJK_CHAR_TOKEN = /^[\u4e00-\u9fff]$/;
 
+/**
+ * Task verbs/nouns that name an action but not a reverse-engineering
+ * capability. Matching one of these alone cannot establish that a result is
+ * on-topic: "summarize this PDF" matches `tls_keylog_summarize` on the verb,
+ * while the object (`pdf`) is absent from the catalog. Used only by the
+ * out-of-domain gate, never for ranking.
+ */
+const GENERIC_TASK_TOKENS: ReadonlySet<string> = new Set([
+  'add',
+  'book',
+  'build',
+  'calculate',
+  'call',
+  'check',
+  'choose',
+  'close',
+  'create',
+  'delete',
+  'download',
+  'edit',
+  'find',
+  'get',
+  'go',
+  'install',
+  'list',
+  'make',
+  'move',
+  'next',
+  'open',
+  'order',
+  'previous',
+  'read',
+  'remove',
+  'run',
+  'save',
+  'schedule',
+  'search',
+  'send',
+  'set',
+  'show',
+  'start',
+  'stop',
+  'summarize',
+  'take',
+  'translate',
+  'update',
+  'upload',
+  'use',
+  'view',
+  'wait',
+  'write',
+]);
+
 const EMPTY_DOMAIN_WORDS: ReadonlySet<string> = new Set<string>();
 
 export class ToolSearchEngine {
@@ -808,6 +861,107 @@ export class ToolSearchEngine {
     return inVocab / uniqueContentTokens.length < 0.3 || unknownCount >= 4;
   }
 
+  /**
+   * Post-projection companion to the vocabulary gate.
+   *
+   * The early gate only sees the query; this one sees what actually won. It is
+   * for queries whose object is mostly unknown but whose generic task verb
+   * still matches a tool name ("summarize this PDF" -> `tls_keylog_summarize`).
+   * Reject only when the query is at least one-third unknown AND the top hit
+   * has no capability match (name, domain, parameter, or a capability synonym)
+   * and no three independent non-generic query terms. Measured on 86
+   * frontier/holdout positives (max 25% unknown) and 8 negatives (min 33%
+   * unknown); the 3-token floor protects short typo queries such as
+   * "nagivate page" and "capture everything".
+   */
+  private shouldRejectWeakOutOfDomainMatch(
+    query: string,
+    contentTokens: readonly string[],
+    results: readonly ToolSearchResult[],
+    intentToolBonuses: ReadonlyMap<string, number> | undefined,
+    explicitToolMention: string | null,
+  ): boolean {
+    if (!this.strategyFlags.enableOutOfDomainGating || results.length === 0) return false;
+    if (explicitToolMention || this.isExactNameQuery(query)) return false;
+    if (intentToolBonuses && intentToolBonuses.size > 0) return false;
+
+    const uniqueContentTokens = [...new Set(contentTokens)].filter(
+      (token) => !CJK_CHAR_TOKEN.test(token),
+    );
+    if (uniqueContentTokens.length < 3) return false;
+    if (this.countUnknownTokens(uniqueContentTokens) / uniqueContentTokens.length <= 0.3) {
+      return false;
+    }
+
+    const top = results[0]!;
+    const docIndex = this.docNameIndex.get(top.name);
+    const doc = docIndex === undefined ? undefined : this.docs[docIndex];
+    if (!doc) return true;
+    if (this.hasCapabilityMatch(doc, uniqueContentTokens)) return false;
+    return this.countDescriptionMatches(doc, uniqueContentTokens) < 3;
+  }
+
+  /** Unknown content tokens, with the same inflection fallback the early gate uses. */
+  private countUnknownTokens(tokens: readonly string[]): number {
+    let unknown = 0;
+    for (const token of tokens) {
+      if (this.invertedIndex.has(token)) continue;
+      const inflected = QueryNormalizer.inflectWord(token);
+      if (!inflected || !this.invertedIndex.has(inflected)) unknown++;
+    }
+    return unknown;
+  }
+
+  private isGenericTaskToken(token: string): boolean {
+    const folded = foldTokenSetWithMode(token, this.stemMode);
+    return GENERIC_TASK_TOKENS.has(token) || GENERIC_TASK_TOKENS.has(folded);
+  }
+
+  private hasCapabilityMatch(doc: ToolDocument, uniqueContentTokens: readonly string[]): boolean {
+    // Synonyms are part of the engine's lexical vocabulary: "plugins" is an
+    // unknown surface form but expands to `extension`, which names the hit.
+    // They only establish a capability match; the unknown ratio stays raw so a
+    // synonym cloud cannot mask an out-of-domain object. Generic verbs are not
+    // expanded: "next" -> "step" must not rescue `debugger_step`.
+    const expandableTokens = uniqueContentTokens.filter((token) => !this.isGenericTaskToken(token));
+    const capabilityTokens = new Set([
+      ...uniqueContentTokens,
+      ...(expandableTokens.length > 0
+        ? this.bm25Scorer.tokenise(expandableTokens.join(' '), { expandSynonyms: true })
+        : []),
+    ]);
+    for (const token of capabilityTokens) {
+      const folded = foldTokenSetWithMode(token, this.stemMode);
+      if (!doc.tokenSet.has(folded) || this.isGenericTaskToken(token)) continue;
+      // The capability must belong to THIS hit, not merely exist somewhere in
+      // the catalog: `snapshot_create` matching the query word "request" does
+      // not make it a request tool.
+      if (doc.nameTokenSet.has(token) || doc.nameTokenSet.has(folded)) return true;
+      if (this.domainWords(doc.domain).has(token) || this.domainWords(doc.domain).has(folded)) {
+        return true;
+      }
+      if (doc.paramNames.has(token) || doc.paramNames.has(folded)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Sparse catalogs may carry no schema and no capability word in the name
+   * (the curated fixture's sourcemap_lookup is one): three independent
+   * non-generic query terms in the document are enough evidence. Two are not
+   * — "create a GitHub pull request" matches `git` + `request` on
+   * snapshot_create and must still be rejected.
+   */
+  private countDescriptionMatches(doc: ToolDocument, tokens: readonly string[]): number {
+    let matches = 0;
+    for (const token of tokens) {
+      const folded = foldTokenSetWithMode(token, this.stemMode);
+      if (!doc.tokenSet.has(folded) || this.isGenericTaskToken(token)) continue;
+      matches++;
+    }
+    return matches;
+  }
+
   private scoreLexicalQueryTokens(
     queryTokens: readonly string[],
     scores: Float64Array,
@@ -1263,6 +1417,31 @@ export class ToolSearchEngine {
     );
     stages.mark('project');
 
+    // A generic task verb can still match a tool name while the query's object
+    // is absent from the catalog. Reject only when the top hit has no
+    // capability-name match; see shouldRejectWeakOutOfDomainMatch.
+    if (
+      this.shouldRejectWeakOutOfDomainMatch(
+        query,
+        contentTokens,
+        results,
+        intentToolBonuses,
+        explicitToolMention,
+      )
+    ) {
+      const latencyMs = performance.now() - searchStartTime;
+      stages.mark('weak_match_floor');
+      telemetrySpan.end({
+        'search.result_count': 0,
+        'search.latency_ms': Math.round(latencyMs),
+        ...stages.attrs(),
+      });
+      instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
+        outcome: 'out_of_domain_weak_match',
+      });
+      return [];
+    }
+
     // Calibrated Relevance Confidence Floor (Platt / Sigmoid calibrated):
     // If no explicit tool was mentioned, no intent rules fired,
     // and the top candidate fails the query-length adaptive confidence floor,
@@ -1338,6 +1517,7 @@ export class ToolSearchEngine {
   ): ToolSearchResult[] {
     const scores = materializeScores(entry.preAdjust, this.docCount);
     const explicit = entry.kind === 'full' ? this.findExplicitToolMention(query) : null;
+    const intentToolBonuses = entry.intentBonuses ? new Map(entry.intentBonuses) : undefined;
     const { results } = this.projectScores(
       scores,
       entry.kind,
@@ -1347,8 +1527,19 @@ export class ToolSearchEngine {
       visibleDomains,
       profile,
       explicit,
-      entry.intentBonuses ? new Map(entry.intentBonuses) : undefined,
+      intentToolBonuses,
     );
+    if (
+      this.shouldRejectWeakOutOfDomainMatch(
+        query,
+        QueryNormalizer.filterQueryStopwords(this.bm25Scorer.tokenise(query)),
+        results,
+        intentToolBonuses,
+        explicit,
+      )
+    ) {
+      return [];
+    }
     return results;
   }
 

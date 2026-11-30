@@ -53,6 +53,38 @@ describe('frontier evaluation fixture', () => {
     expect(results[0]?.name).toBe('wasm_to_c');
   });
 
+  it('rejects out-of-domain queries while keeping near-miss positives', async () => {
+    const catalog = await loadSearchCatalog();
+    const engine = new ToolSearchEngine(
+      [...catalog.toolByName.values()],
+      catalog.domainByToolName,
+      undefined,
+      undefined,
+      undefined,
+      catalog.sceneKeywordsByToolName,
+    );
+
+    for (const query of FRONTIER_NEGATIVE_QUERIES) {
+      // Twice: the second call exercises the cache-replay branch.
+      expect(await engine.search(query, 10), query).toEqual([]);
+      expect(await engine.search(query, 10), `${query} (cached)`).toEqual([]);
+    }
+
+    // Guards for the three shapes the gate must not reject: a one-third
+    // unknown UI word, a synonym ("plugins" -> extension), and a description
+    // match whose schema is the only capability witness.
+    const kept: ReadonlyArray<readonly [query: string, top1: string]> = [
+      ['hover over a menu item', 'page_hover'],
+      ['what plugins do I currently have installed', 'extension_list_installed'],
+      ['which original source file does this minified line come from', 'sourcemap_lookup'],
+    ];
+    for (const [query, top1] of kept) {
+      const results = await engine.search(query, 10);
+      expect(results.length, query).toBeGreaterThan(0);
+      expect(results[0]?.name, query).toBe(top1);
+    }
+  });
+
   it('keeps negative queries unique and non-empty', () => {
     expect(new Set(FRONTIER_NEGATIVE_QUERIES).size).toBe(FRONTIER_NEGATIVE_QUERIES.length);
     for (const query of FRONTIER_NEGATIVE_QUERIES) {

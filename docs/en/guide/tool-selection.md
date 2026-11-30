@@ -26,6 +26,8 @@ Eleven meta-tools are resident in every profile. Domain tools are discovered, ac
 
 `search_tools` returns `results[].score` as a **final relevance score in [0,1]**: the blended re-rank score on the full path, and a top-normalised retrieval score on the exact-name quick path. Raw retrieval scores stay internal. Scores are non-increasing within the list (an MMR diversity pick ties its predecessor). `top_k` is only a candidate budget: the returned list is cut at the relevance floor and may be shorter (at least 3 by default).
 
+Out-of-domain requests (for example `book a flight to Tokyo`) return `results: []` instead of the nearest-named RE tools. A match on only a generic task verb (`send`, `create`, `summarize`) or a description-only word does not establish relevance; the query must also identify a tool-name, domain, parameter, or synonym-linked capability. Short queries (fewer than three content words) are exempt, so typo recovery such as `nagivate page` still works.
+
 `route_tool` uses the same [0,1] contract for `recommendations[].score`: search-derived hits keep their blended score, structurally routed tools are pinned at `1`, and the list is clamped non-increasing.
 
 `plan` keeps `candidates[].score` on the same blended [0,1] scale: seeds carry their blended score, closure candidates decay it by hop / transition edge, and legacy raw seed magnitudes (>1) are rescaled by the maximum seed before discounting. `steps[].score` mirrors the matching candidate's score so a caller can render per-step confidence directly.
