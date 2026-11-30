@@ -11,6 +11,20 @@ vi.mock('@src/constants', () => ({
   BREAKPOINT_TRACE_MAX_HITS: 10,
 }));
 
+// Whether koffi is loaded when this file runs depends on what else the process
+// did first (a bare run vs. the pre-push hook differ), so the native debug API
+// is withheld deterministically: only Win32Debug fails, the engine selection
+// under test stays real.
+vi.mock('@native/Win32Debug', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@native/Win32Debug')>();
+  return {
+    ...actual,
+    DebugActiveProcess: () => {
+      throw new Error('Win32Debug unavailable in test env');
+    },
+  };
+});
+
 describe('CrossPlatformBreakpointEngine — engine selection', () => {
   describe('on win32', () => {
     it('selects HardwareBreakpointEngine', async () => {
