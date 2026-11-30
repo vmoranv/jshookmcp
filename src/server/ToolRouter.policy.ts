@@ -26,6 +26,7 @@ import {
   isStatelessComputeTask,
 } from '@server/ToolRouter.intent';
 import { isToolActive, getToolDomainFromContext } from '@server/ToolRouter.probe';
+import { promoteActionCoverage } from '@server/search/ActionCoverage';
 
 // ── Prerequisite Types ──
 
@@ -349,5 +350,7 @@ export function rerankResultsForContext(
   });
 
   reranked.sort((a, b) => b.score - a.score);
-  return reranked;
+  // Final ordering funnel (this is what ships): a workflow query keeps its best
+  // single answer at rank 1 and shows one tool per named action after it.
+  return promoteActionCoverage(reranked, task);
 }

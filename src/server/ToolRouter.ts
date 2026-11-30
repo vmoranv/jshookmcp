@@ -133,6 +133,7 @@ import {
   buildRouteMatchMetadata,
   rerankResultsForContext,
 } from '@server/ToolRouter.policy';
+import { promoteActionCoverage } from '@server/search/ActionCoverage';
 
 import { buildCallToolCommand, generateExampleArgs } from '@server/ToolRouter.renderer';
 
@@ -311,6 +312,9 @@ export async function routeToolRequest(
         result.domain === context.preferredDomain ? result.score * domainBoostFactor : result.score,
     }));
     finalResults.sort((a, b) => b.score - a.score);
+    // The domain boost re-sorts by score and would undo the action coverage
+    // applied by rerankResultsForContext; the coverage step is idempotent.
+    finalResults = promoteActionCoverage(finalResults, task);
   }
 
   const recommendationLimit = Math.max(maxRecommendations, presetPlannedToolNames?.size ?? 0);
