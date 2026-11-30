@@ -3,6 +3,7 @@ import type { SnapshotSource } from '@server/persistence/RuntimeSnapshotSchedule
 import {
   getGlobalInstrumentation,
   MetricNames,
+  SpanNames,
 } from '@server/observability/InstrumentationContract';
 
 /**
@@ -13,7 +14,19 @@ import {
  * choke point BOTH the engine wrapper and the production execution path go
  * through.
  */
-function emitSearchFeedbackMetric(rank0Based: number, toolName: string, searchId: string): void {
+/**
+ * `ok` is the call outcome, threaded in from the only place that knows it —
+ * the execution path, after the handler has run. It is OPTIONAL because the
+ * association happens when the tool is CALLED, and a caller that reaches this
+ * before the outcome exists must not fabricate a true: a missing `ok` says
+ * "unknown", while `ok:true` on a failing tool is a wrong measurement.
+ */
+function emitSearchFeedbackMetric(
+  rank0Based: number,
+  toolName: string,
+  searchId: string,
+  ok?: boolean,
+): void {
   const instrumentation = getGlobalInstrumentation();
   const bucket =
     rank0Based === 0
@@ -25,11 +38,23 @@ function emitSearchFeedbackMetric(rank0Based: number, toolName: string, searchId
           : rank0Based < 10
             ? 'top10'
             : 'beyond';
-  instrumentation.emitMetric(MetricNames.searchFeedbackUsed, 1, 'counter', {
+  const attrs = {
     rank_bucket: bucket,
     tool: toolName,
     search_id: searchId,
-  });
+    // The worker maps `success` to its `ok` column, so this lands as a
+    // boolean next to the rank — the join that separates "the agent adopted
+    // a result that worked" from "it adopted one that failed".
+    ...(ok === undefined ? {} : { success: ok }),
+  };
+  instrumentation.emitMetric(MetricNames.searchFeedbackUsed, 1, 'counter', attrs);
+  // Same observation, second sink: the worker's metric table has no parent
+  // edge, so an adoption recorded ONLY as a metric cannot be placed in the
+  // trace that produced it. The span is emitted with the identical attrs so
+  // the two can never disagree, and it inherits the enclosing tool.execute
+  // span through runWithSpan (a zero-length marker; its value is the EDGE).
+  const span = instrumentation.startSpan(SpanNames.searchFeedback, attrs);
+  span.end({ ok: ok ?? null });
 }
 
 export interface SearchQueryRecord {
@@ -140,7 +165,7 @@ export class SearchQualityTracker implements SnapshotSource {
    * production execution path calls this tracker directly, bypassing the
    * engine; the metric must fire on both paths.
    */
-  associateLastSearch(toolName: string): number | undefined {
+  associateLastSearch(toolName: string, ok?: boolean): number | undefined {
     if (!this.lastRecordId) return undefined;
     const arr = this.records.toArray();
     for (let i = arr.length - 1; i >= 0; i--) {
@@ -151,7 +176,7 @@ export class SearchQualityTracker implements SnapshotSource {
           record.usedTool = toolName;
           record.usedToolRank = rank + 1;
           this.dirty = true;
-          emitSearchFeedbackMetric(rank, toolName, record.id);
+          emitSearchFeedbackMetric(rank, toolName, record.id, ok);
           return rank;
         }
         return undefined;

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   getGlobalInstrumentation,
   MetricNames,
+  SpanNames,
 } from '@server/observability/InstrumentationContract';
 import { SearchQualityTracker } from '@server/search/SearchQualityTracker';
 
@@ -69,6 +70,42 @@ describe('SearchQualityTracker', () => {
     });
   });
 
+  describe('search.feedback span', () => {
+    it('mirrors the metric attributes into a span, so the adoption has a trace edge', () => {
+      const instrumentation = getGlobalInstrumentation();
+      const started: Array<{ name: string; attrs?: Record<string, unknown> }> = [];
+      const ended: Array<Record<string, unknown> | undefined> = [];
+      const spanSpy = vi.spyOn(instrumentation, 'startSpan').mockImplementation((name, attrs) => {
+        started.push({ name, attrs });
+        return {
+          name,
+          startTime: Date.now(),
+          end: (endAttrs) => ended.push(endAttrs),
+          addEvent: () => undefined,
+        };
+      });
+
+      const id = tracker.recordSearch('hook fetch', ['fetch_hook'], [0.9], 5);
+      tracker.associateLastSearch('fetch_hook', false);
+
+      expect(started).toEqual([
+        {
+          name: SpanNames.searchFeedback,
+          attrs: expect.objectContaining({
+            search_id: id,
+            tool: 'fetch_hook',
+            rank_bucket: 'top1',
+            success: false,
+          }),
+        },
+      ]);
+      // The outcome is also the span's end status: a marker span whose end()
+      // says nothing would leave `ok` readable only from attributes.
+      expect(ended[0]).toEqual({ ok: false });
+      spanSpy.mockRestore();
+    });
+  });
+
   describe('associateLastSearch', () => {
     it('associates the most recent search with a tool call', () => {
       tracker.recordSearch('hook fetch', ['fetch_hook', 'xhr_hook'], [0.9, 0.8], 5);
@@ -96,6 +133,27 @@ describe('SearchQualityTracker', () => {
         'counter',
         expect.objectContaining({ search_id: id, tool: 'xhr_hook' }),
       );
+      spy.mockRestore();
+    });
+
+    it('carries the call outcome as success, and omits it when unknown', () => {
+      const instrumentation = getGlobalInstrumentation();
+      const spy = vi.spyOn(instrumentation, 'emitMetric').mockImplementation(() => {});
+      tracker.recordSearch('hook fetch', ['fetch_hook'], [0.9], 5);
+      tracker.associateLastSearch('fetch_hook', false);
+      expect(spy).toHaveBeenCalledWith(
+        MetricNames.searchFeedbackUsed,
+        1,
+        'counter',
+        expect.objectContaining({ tool: 'fetch_hook', success: false }),
+      );
+
+      // Unknown is NOT success: a caller that has not seen the outcome must
+      // not hand the worker a true that turns into a wrong adoption win.
+      spy.mockClear();
+      tracker.recordSearch('hook fetch again', ['fetch_hook'], [0.9], 5);
+      tracker.associateLastSearch('fetch_hook');
+      expect(spy.mock.calls[0]![3]).not.toHaveProperty('success');
       spy.mockRestore();
     });
 

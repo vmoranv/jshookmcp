@@ -123,6 +123,15 @@ export class InMemoryInstrumentation implements InstrumentationContract {
     };
   }
 
+  /**
+   * Records carry no ids and there is no context mechanism to set, so
+   * "child of" cannot be expressed here — runs `fn` untouched. Explicit rather
+   * than omitted so the backend stays a full implementation of the contract.
+   */
+  runWithSpan<T>(_span: SpanLike, fn: () => T): T {
+    return fn();
+  }
+
   emitMetric(
     name: string,
     value: number,

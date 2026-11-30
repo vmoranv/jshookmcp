@@ -10,10 +10,16 @@
 import { describe, expect, it } from 'vitest';
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { AggregationTemporality, InMemoryMetricExporter } from '@opentelemetry/sdk-metrics';
+import { buildTestUrl } from '@tests/shared/test-urls';
 import {
   OtlpInstrumentation,
   resolveExporterTargets,
+  resolveProxyAgentOptions,
 } from '@server/observability/OtlpInstrumentation';
+
+// Placeholder hosts live in tests/shared/test-urls.ts; the URL guard forbids
+// scattering them as literals.
+const REMOTE_METRICS_URL = buildTestUrl('ingress', { path: 'v1/metrics' });
 
 describe('resolveExporterTargets', () => {
   const ENV_KEYS = [
@@ -49,6 +55,33 @@ describe('resolveExporterTargets', () => {
     }
   });
 
+  it('per-signal endpoints are left to the exporters, which read them separately', () => {
+    cleanEnv();
+    // The documented local recipe: traces to a machine-local backend, metrics
+    // to the hosted ingress. The resolver must inject NOTHING, otherwise it
+    // would overwrite one of the two signals with the other's URL.
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = 'http://127.0.0.1:4318/v1/traces';
+    process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = REMOTE_METRICS_URL;
+    try {
+      const targets = resolveExporterTargets({});
+      expect(targets.traceUrl).toBeUndefined();
+      expect(targets.metricUrl).toBeUndefined();
+      expect(targets.baseUrl).toBe('http://127.0.0.1:4318/v1/traces');
+    } finally {
+      cleanEnv();
+    }
+  });
+
+  it('a metrics-only endpoint still identifies the destination for proxy resolution', () => {
+    cleanEnv();
+    process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = REMOTE_METRICS_URL;
+    try {
+      expect(resolveExporterTargets({}).baseUrl).toBe(REMOTE_METRICS_URL);
+    } finally {
+      cleanEnv();
+    }
+  });
+
   it('explicit options win over env and defaults', () => {
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://localhost:4318';
     try {
@@ -59,6 +92,137 @@ describe('resolveExporterTargets', () => {
     } finally {
       cleanEnv();
     }
+  });
+});
+
+describe('resolveProxyAgentOptions', () => {
+  const PROXY_KEYS = ['https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY'] as const;
+
+  function setProxy(url: string | null) {
+    for (const key of PROXY_KEYS) delete process.env[key];
+    if (url) process.env.HTTPS_PROXY = url;
+  }
+
+  it('connects directly to loopback no matter what the proxy env says', async () => {
+    setProxy('http://corp-proxy:8080');
+    try {
+      expect(await resolveProxyAgentOptions('http://127.0.0.1:4318/v1/traces')).toEqual({});
+      expect(await resolveProxyAgentOptions('http://localhost:6006/v1/traces')).toEqual({});
+    } finally {
+      setProxy(null);
+    }
+  });
+
+  it('routes a remote endpoint through the configured proxy', async () => {
+    setProxy('http://corp-proxy:8080');
+    try {
+      const options = await resolveProxyAgentOptions(REMOTE_METRICS_URL);
+      expect(options).toHaveProperty('httpAgentOptions');
+    } finally {
+      setProxy(null);
+    }
+  });
+
+  it('honors NO_PROXY for a remote host', async () => {
+    setProxy('http://corp-proxy:8080');
+    process.env.NO_PROXY = new URL(REMOTE_METRICS_URL).hostname;
+    try {
+      expect(await resolveProxyAgentOptions(REMOTE_METRICS_URL)).toEqual({});
+    } finally {
+      delete process.env.NO_PROXY;
+      setProxy(null);
+    }
+  });
+});
+
+/**
+ * The two trace exporters are NOT wire-compatible: the hosted Worker parses
+ * JSON, Phoenix rejects anything but `application/x-protobuf` (415). These
+ * cases capture what actually goes over the socket, because that is the only
+ * place the difference is observable.
+ */
+describe('trace export wire format', () => {
+  interface Captured {
+    contentType: string | undefined;
+    body: Buffer;
+  }
+
+  async function captureOneExport(setupEnv: () => void): Promise<Captured> {
+    const { createServer } = await import('node:http');
+    const captured: Captured[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        captured.push({
+          contentType: req.headers['content-type'],
+          body: Buffer.concat(chunks),
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+
+    const saved = {
+      endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
+      traces: process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+      metrics: process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT,
+      tracesProtocol: process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL,
+      protocol: process.env.OTEL_EXPORTER_OTLP_PROTOCOL,
+    };
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    delete process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT;
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = `http://127.0.0.1:${port}/v1/traces`;
+    setupEnv();
+
+    try {
+      // Long metric interval: only the trace path may hit the socket here.
+      const otlp = new OtlpInstrumentation({ metricExportIntervalMs: 600_000 });
+      otlp.startSpan('wire.format.probe').end();
+      await otlp.flush();
+      await otlp.shutdown();
+      return captured[0] ?? { contentType: undefined, body: Buffer.alloc(0) };
+    } finally {
+      for (const [key, keySaved] of [
+        ['OTEL_EXPORTER_OTLP_ENDPOINT', saved.endpoint],
+        ['OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', saved.traces],
+        ['OTEL_EXPORTER_OTLP_METRICS_ENDPOINT', saved.metrics],
+        ['OTEL_EXPORTER_OTLP_TRACES_PROTOCOL', saved.tracesProtocol],
+        ['OTEL_EXPORTER_OTLP_PROTOCOL', saved.protocol],
+      ] as const) {
+        if (keySaved === undefined) delete process.env[key];
+        else process.env[key] = keySaved;
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  it('sends protobuf when the operator opts in, which is what Phoenix accepts', async () => {
+    const captured = await captureOneExport(() => {
+      process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'http/protobuf';
+    });
+
+    expect(captured.contentType).toBe('application/x-protobuf');
+    // Protobuf field tags are bytes; JSON would start with `{`.
+    expect(captured.body[0]).not.toBe(0x7b);
+  });
+
+  it('keeps sending JSON by default, which is what the Worker parses', async () => {
+    const captured = await captureOneExport(() => {});
+
+    expect(captured.contentType).toBe('application/json');
+    expect(captured.body.subarray(0, 1).toString()).toBe('{');
+  });
+
+  it('lets the signal-specific protocol override the general one', async () => {
+    const captured = await captureOneExport(() => {
+      process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/json';
+      process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = 'http/protobuf';
+    });
+
+    expect(captured.contentType).toBe('application/x-protobuf');
   });
 });
 
@@ -127,6 +291,29 @@ describe('OtlpInstrumentation', () => {
     }
   });
 
+  it('rebuilds the parent edge for spans that were buffered before init', async () => {
+    // The whole call usually finishes during the ~380ms SDK init, so the
+    // parent is ALREADY ENDED by the time the replay runs. Getting this wrong
+    // is silent: every pre-init child becomes a root and the tree simply
+    // starts one level too low.
+    const { exporter, otlp } = makeLive();
+    const parent = otlp.startSpan('tool.execute');
+    await otlp.runWithSpan(parent, async () => {
+      // Cross an event-loop phase instead of sleeping: the claim is "the
+      // context survives an await", not "it survives 5ms".
+      await new Promise((resolve) => setImmediate(resolve));
+      const child = otlp.startSpan('search.query');
+      child.end();
+    });
+    parent.end();
+    await otlp.flush();
+
+    const parentOut = exporter.getFinishedSpans().find((s) => s.name === 'tool.execute');
+    const childOut = exporter.getFinishedSpans().find((s) => s.name === 'search.query');
+    expect(childOut?.parentSpanContext?.spanId).toBe(parentOut?.spanContext().spanId);
+    expect(childOut?.spanContext().traceId).toBe(parentOut?.spanContext().traceId);
+  });
+
   it('buffers spans emitted before init and replays them with their attributes', async () => {
     const { exporter, otlp } = makeLive();
 
@@ -163,6 +350,55 @@ describe('OtlpInstrumentation', () => {
     expect(spanOut?.attributes['count']).toBe(3);
     expect(spanOut?.attributes['flag']).toBe(true);
     expect(spanOut?.attributes['structured']).toBe(JSON.stringify({ nested: 'value' }));
+  });
+
+  it('runWithSpan makes nested spans children, across awaits', async () => {
+    const { exporter, otlp } = makeLive();
+    await waitForInit();
+
+    const parent = otlp.startSpan('tool.execute', { toolName: 'search_tools' });
+    await otlp.runWithSpan(parent, async () => {
+      // The whole point: the parent must survive the handler's awaits, which
+      // is where a naive "set a field, create children, reset" scheme loses it.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const child = otlp.startSpan('search.query', { 'search.id': 'q1' });
+      child.end();
+    });
+    parent.end();
+    await otlp.flush();
+
+    const parentOut = exporter.getFinishedSpans().find((s) => s.name === 'tool.execute');
+    const childOut = exporter.getFinishedSpans().find((s) => s.name === 'search.query');
+    expect(parentOut).toBeDefined();
+    expect(childOut).toBeDefined();
+    // Without the edge, the two share only a traceId and the database cannot
+    // say which span contained which.
+    // sdk-trace 3.x exposes the edge as parentSpanContext; the OTLP JSON
+    // serializer turns it into the wire field parentSpanId.
+    expect(childOut?.parentSpanContext?.spanId).toBe(parentOut?.spanContext().spanId);
+    expect(childOut?.spanContext().traceId).toBe(parentOut?.spanContext().traceId);
+  });
+
+  it('leaves the context untouched for a span it did not create', async () => {
+    const { exporter, otlp } = makeLive();
+    await waitForInit();
+
+    // A Noop span (or one from another backend) has no OTel counterpart.
+    // runWithSpan must still run the callback exactly once — the failure mode
+    // to avoid is running it twice or swallowing it.
+    const foreign = { name: 'foreign', startTime: Date.now(), end() {}, addEvent() {} };
+    let calls = 0;
+    const value = otlp.runWithSpan(foreign, () => {
+      calls += 1;
+      const inner = otlp.startSpan('probe.rootless');
+      inner.end();
+      return 'done';
+    });
+    expect(value).toBe('done');
+    expect(calls).toBe(1);
+    await otlp.flush();
+    const inner = exporter.getFinishedSpans().find((s) => s.name === 'probe.rootless');
+    expect(inner?.parentSpanContext?.spanId).toBeUndefined();
   });
 
   it('exports buffered metrics once live', async () => {

@@ -40,6 +40,19 @@ export interface SpanLike {
 export interface InstrumentationContract {
   startSpan(name: string, attrs?: Record<string, unknown>): SpanLike;
   emitMetric(name: string, value: number, type: MetricType, attrs?: Record<string, unknown>): void;
+  /**
+   * Run `fn` with `span` as the ACTIVE parent, so spans opened inside `fn`
+   * become children of it instead of new roots.
+   *
+   * Why this is on the contract and not at the call site: parentage is a
+   * property of the backend's context mechanism (OTel `context.with`), and a
+   * backend without one must still compile — it simply calls `fn()`. Callers
+   * therefore never branch on the backend.
+   *
+   * The callback may be async: context libraries built on AsyncLocalStorage
+   * (which is what OTel uses) carry the parent across awaits inside `fn`.
+   */
+  runWithSpan<T>(span: SpanLike, fn: () => T): T;
   flush?(): Promise<void>;
   /**
    * One-way teardown: flush what is buffered and stop background timers.
@@ -52,6 +65,17 @@ export interface InstrumentationContract {
 
 export const SpanNames = {
   toolExecute: 'tool.execute',
+  /**
+   * The request-scoped root: one per MCP `tools/call` request, parent of the
+   * stage spans, `tool.execute`, `search.query` and `search.feedback`.
+   *
+   * Named `session.turn` because that is the granularity a server can see: a
+   * host may put several tool calls behind one user message, and those arrive
+   * as separate requests with nothing but `session.id` tying them together.
+   * Without this span each request is its own trace root, and a gate-blocked or
+   * validation-failed call lands in a trace with no tool execution at all.
+   */
+  sessionTurn: 'session.turn',
   /**
    * One span per pipeline STAGE that can fail before the handler runs
    * (session restore, ...). Attributes: toolName, stage, ok. Metadata only —
@@ -83,6 +107,17 @@ export const SpanNames = {
    * context can embed target URLs and credentials.
    */
   searchQuery: 'search.query',
+  /**
+   * The adoption event as a SPAN, emitted next to the `search_feedback_used`
+   * counter with identical attributes.
+   *
+   * Why both sinks: the worker's metric table has no parent edge, so a
+   * metric-only adoption cannot be placed inside the trace that produced it —
+   * answering "how long did the adopted call take, and what ran inside it"
+   * needs the edge. Metrics stay the cheaper aggregate; this span exists only
+   * for trace-local joins, one row per adoption (not per search).
+   */
+  searchFeedback: 'search.feedback',
 } as const;
 
 export const MetricNames = {
@@ -103,6 +138,12 @@ export const MetricNames = {
    * lakehouse gold — joins `search.query` spans with `tool.execute` spans.
    */
   searchFeedbackUsed: 'search_feedback_used',
+  /**
+   * Tool-surface rewrites: +1 per batch whose served `tools/list` payload
+   * actually changed (a batch that notified without changing bytes is not
+   * counted — the host cache survived). Attributes: reason, cache_cold.
+   */
+  toolListMutationsTotal: 'tool_list_mutations_total',
 } as const;
 
 /* ---------- No-op implementation ---------- */
@@ -139,6 +180,10 @@ export class NoopInstrumentation implements InstrumentationContract {
     _attrs?: Record<string, unknown>,
   ): void {
     /* no-op */
+  }
+
+  runWithSpan<T>(_span: SpanLike, fn: () => T): T {
+    return fn();
   }
 }
 

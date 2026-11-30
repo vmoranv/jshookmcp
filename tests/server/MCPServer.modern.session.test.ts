@@ -61,6 +61,9 @@ vi.mock('@server/observability/InstrumentationContract', () => ({
   resolveInstrumentation: () => ({
     startSpan: () => ({ end: vi.fn() }),
     emitMetric: vi.fn(),
+    // Mirrors the no-op implementation: the turn span is created and ended by
+    // the caller, the contract only has to run the callback.
+    runWithSpan: (_span: unknown, fn: () => unknown) => fn(),
   }),
 }));
 vi.mock('@server/MCPServer.search.helpers', () => ({ recordToolUse: vi.fn() }));

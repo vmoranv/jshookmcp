@@ -23,6 +23,8 @@ export interface RecordedSpan {
   endAttrs: Record<string, unknown> | undefined;
   events: string[];
   ended: boolean;
+  /** Monotonic close order (1 = first span ended), so 'ended after' is assertable. */
+  closedAt: number | null;
 }
 
 export interface RecordedMetric {
@@ -35,9 +37,17 @@ export interface RecordedMetric {
 export class RecordingInstrumentation implements InstrumentationContract {
   readonly spans: RecordedSpan[] = [];
   readonly metrics: RecordedMetric[] = [];
+  private closes = 0;
 
   startSpan(name: string, attrs?: Record<string, unknown>): SpanLike {
-    const record: RecordedSpan = { name, attrs, endAttrs: undefined, events: [], ended: false };
+    const record: RecordedSpan = {
+      name,
+      attrs,
+      endAttrs: undefined,
+      events: [],
+      ended: false,
+      closedAt: null,
+    };
     this.spans.push(record);
     return {
       name,
@@ -45,6 +55,7 @@ export class RecordingInstrumentation implements InstrumentationContract {
       end: (endAttrs) => {
         record.ended = true;
         record.endAttrs = endAttrs;
+        record.closedAt = ++this.closes;
       },
       addEvent: (eventName) => {
         record.events.push(eventName);
@@ -54,6 +65,11 @@ export class RecordingInstrumentation implements InstrumentationContract {
 
   emitMetric(name: string, value: number, type: MetricType, attrs?: Record<string, unknown>): void {
     this.metrics.push({ name, value, type, attrs });
+  }
+
+  /** No context mechanism in the recorder: parentage is unobservable here. */
+  runWithSpan<T>(_span: SpanLike, fn: () => T): T {
+    return fn();
   }
 
   /** Spans with this name, in start order. */

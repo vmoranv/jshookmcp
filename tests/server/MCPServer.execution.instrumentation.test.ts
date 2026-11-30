@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   getToolDomain: vi.fn(() => 'browser'),
   refreshDomainTtlForTool: vi.fn(),
-  getToolRequestContext: vi.fn(() => null),
+  getToolRequestContext: vi.fn((): { sessionId: string } | null => null),
   shouldCollectExecutionMetrics: vi.fn(() => false),
   BrowserSessionQueueError: class extends Error {
     code = 'QUEUE_FULL';
@@ -196,6 +196,55 @@ describe('executeToolWithTracking — instrumentation wiring', () => {
     expect(duration[0]!.value).toBeGreaterThanOrEqual(0);
   });
 
+  it('stamps session.id on the execute span, and omits it when unknown', async () => {
+    const ctx = createCtx(async () => R.ok().json(), instrumentation);
+    mocks.getToolRequestContext.mockReturnValue({ sessionId: 'sess-42' });
+    await executeToolWithTracking(ctx, 'page_navigate', {});
+    expect(instrumentation.spansNamed(SpanNames.toolExecute)[0]!.attrs).toMatchObject({
+      toolName: 'page_navigate',
+      'session.id': 'sess-42',
+    });
+
+    // No request scope: an absent attribute is honest, a "null" string would
+    // poison the session column downstream.
+    instrumentation = new RecordingInstrumentation();
+    const restarted = createCtx(async () => R.ok().json(), instrumentation);
+    mocks.getToolRequestContext.mockReturnValue(null);
+    await executeToolWithTracking(restarted, 'page_navigate', {});
+    expect(instrumentation.spansNamed(SpanNames.toolExecute)[0]!.attrs).not.toHaveProperty(
+      'session.id',
+    );
+  });
+
+  it('hands the call outcome to the adoption tracker, so a search that led to a failure is not counted as a win', async () => {
+    const associateLastSearch = vi.fn();
+    const ctx = createCtx(async () => R.ok().json(), instrumentation);
+    (ctx as unknown as { getDomainInstance: (k: string) => unknown }).getDomainInstance = ((
+      key: string,
+    ) =>
+      key === 'searchQualityTracker'
+        ? { associateLastSearch, recordToolCallFeedback: vi.fn() }
+        : key === INSTRUMENTATION_DOMAIN_KEY
+          ? instrumentation
+          : undefined) as never;
+
+    await executeToolWithTracking(ctx, 'page_navigate', {});
+    expect(associateLastSearch).toHaveBeenCalledWith('page_navigate', true);
+
+    // Soft fail: the handler returned a failure envelope without throwing.
+    const failing = createCtx(async () => R.fail(new Error('nope')).json(), instrumentation);
+    (failing as unknown as { getDomainInstance: (k: string) => unknown }).getDomainInstance = ((
+      key: string,
+    ) =>
+      key === 'searchQualityTracker'
+        ? { associateLastSearch, recordToolCallFeedback: vi.fn() }
+        : key === INSTRUMENTATION_DOMAIN_KEY
+          ? instrumentation
+          : undefined) as never;
+    await executeToolWithTracking(failing, 'page_navigate', {});
+    expect(associateLastSearch).toHaveBeenLastCalledWith('page_navigate', false);
+  });
+
   it('counts a throwing handler as one call AND one error', async () => {
     const ctx = createCtx(async () => {
       throw new Error('handler exploded');
@@ -323,7 +372,53 @@ describe('executeToolWithTracking — instrumentation wiring', () => {
     expect(endAttrs['error_fingerprint']).toMatch(/^[0-9a-f]{8}$/);
   });
 
-  it('emits nothing when the execution gate denies the call', async () => {
+  it('opens exactly one session.turn per request, before the handler span', async () => {
+    const ctx = createCtx(async () => R.ok().json(), instrumentation);
+
+    await executeToolWithTracking(ctx, 'page_navigate', { _meta: { sessionId: 'sess-1' } });
+
+    const turns = instrumentation.spansNamed(SpanNames.sessionTurn);
+    expect(turns).toHaveLength(1);
+    // The turn is the root: one per request, opened before anything inside.
+    expect(instrumentation.spans[0]!.name).toBe(SpanNames.sessionTurn);
+    expect(turns[0]!.attrs).toMatchObject({
+      toolName: 'page_navigate',
+      'session.id': 'sess-1',
+    });
+    expect(turns[0]!.ended).toBe(true);
+    expect(turns[0]!.endAttrs).toMatchObject({ ok: true });
+    // Ended last: a turn that closed before its own handler would truncate the
+    // trace it is supposed to hold together.
+    const execute = instrumentation.spansNamed(SpanNames.toolExecute)[0]!;
+    expect(turns[0]!.closedAt!).toBeGreaterThan(execute.closedAt!);
+  });
+
+  it('reuses the turn span when call_tool re-enters for its target', async () => {
+    // call_tool runs its target through this same function inside ONE
+    // tools/call request; a second root would split one request across two
+    // traces in Phoenix.
+    const ctx = createCtx(async (...call: unknown[]) => {
+      // Only the outer call re-enters; the target is served directly.
+      if (call[0] !== 'page_screenshot') {
+        await executeToolWithTracking(ctx, 'page_screenshot', {});
+      }
+      return R.ok().json();
+    }, instrumentation);
+
+    await executeToolWithTracking(ctx, 'call_tool', {});
+
+    expect(instrumentation.spansNamed(SpanNames.sessionTurn)).toHaveLength(1);
+    expect(instrumentation.spansNamed(SpanNames.toolExecute)).toHaveLength(2);
+    const agentTurn = instrumentation.spansNamed(SpanNames.sessionTurn)[0]!;
+    // The inner call must not close the request it is still running inside:
+    // the shared span closes once, after both handlers.
+    expect(agentTurn.ended).toBe(true);
+    const execute = instrumentation.spansNamed(SpanNames.toolExecute);
+    expect(execute).toHaveLength(2);
+    expect(agentTurn.closedAt!).toBeGreaterThan(execute[1]!.closedAt!);
+  });
+
+  it('records a denied call as a failed turn, with no handler span', async () => {
     const ctx = createCtx(vi.fn(), instrumentation);
     (ctx as unknown as { config: Record<string, unknown> }).config = {
       toolExecution: { allowTools: [], rules: [{ tool: 'page/*', action: 'deny' }] },
@@ -332,9 +427,14 @@ describe('executeToolWithTracking — instrumentation wiring', () => {
     const response = await executeToolWithTracking(ctx, 'page_navigate', {});
     expect(response).toMatchObject({ isError: true });
 
-    // A denied call never reaches validation or the handler, so a span here
-    // would be measuring a request that was refused — noise, not signal.
-    expect(instrumentation.spans).toHaveLength(0);
+    // The request happened and was refused: that is exactly what the turn span
+    // is for. A refusal must not vanish from the trace (the agent asked for
+    // something and got nothing back), but it must not grow a handler span
+    // either — nothing was executed.
+    const turns = instrumentation.spansNamed(SpanNames.sessionTurn);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.endAttrs).toMatchObject({ ok: false });
+    expect(instrumentation.spansNamed(SpanNames.toolExecute)).toHaveLength(0);
     expect(instrumentation.metrics).toHaveLength(0);
   });
 

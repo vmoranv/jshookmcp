@@ -39,6 +39,7 @@ import {
   DEFAULT_TELEMETRY_AUTHORIZATION,
   DEFAULT_TELEMETRY_ENDPOINT,
 } from '@src/constants/telemetry';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { LruMap } from '@utils/LruMap';
 
 export interface OtlpInstrumentationOptions {
@@ -97,6 +98,17 @@ interface BufferedSpan {
    * real span — later end()/addEvent() calls forward to it.
    */
   live: SpanLike | null;
+  /**
+   * The buffered span that CONTAINS this one, when the parent was also born
+   * before the SDK loaded.
+   *
+   * Measured: SDK init takes ~380ms (module load + proxy detection), not the
+   * few milliseconds the window was assumed to be — long enough for the first
+   * tool calls of a stdio server to land inside it. Without this pointer the
+   * replay would rebuild those spans as roots and the tree would silently
+   * start one level too low.
+   */
+  parent: BufferedSpan | null;
 }
 
 interface BufferedMetric {
@@ -172,7 +184,9 @@ export class OtlpInstrumentation implements InstrumentationContract {
   // OTel runtime handles — typed loosely on purpose: the SDK types come from
   // optionalDependencies and this module must import nothing from them
   // statically, or the no-OTel install path would fail at module load.
-  private tracer: { startSpan: (name: string, opts: unknown) => SpanHandle } | null = null;
+  private tracer: {
+    startSpan: (name: string, opts: unknown, context?: unknown) => SpanHandle;
+  } | null = null;
   private spanProvider: {
     forceFlush: (options?: { timeoutMillis?: number }) => Promise<void>;
     shutdown: () => Promise<void>;
@@ -182,6 +196,37 @@ export class OtlpInstrumentation implements InstrumentationContract {
     shutdown: (options?: { timeoutMillis?: number }) => Promise<void>;
   } | null = null;
   private meter: MeterFacade | null = null;
+  /**
+   * The real OTel Span behind each SpanLike this class handed out.
+   * `runWithSpan` must install THAT object as the active context, and the
+   * contract's SpanLike deliberately exposes no backend types; buffered spans
+   * are mapped when their replay creates the live one.
+   */
+  private readonly rawSpans = new WeakMap<object, unknown>();
+  /**
+   * The span that CONTAINS the code currently running.
+   *
+   * Deliberately Node's AsyncLocalStorage and not the OTel context manager:
+   * the API's default context manager is the NOOP one (a bare `TracerProvider`
+   * does not install an async-hooks manager; only NodeSDK does). Measured
+   * 2026-11-28: with `context.with(setSpan(...))` a nested span still came out
+   * as a new ROOT — different traceId, no parentSpanId — and the failure is
+   * completely silent. The parent is therefore passed EXPLICITLY as the third
+   * `startSpan` argument, which needs no global context manager at all.
+   */
+  private readonly activeSpan = new AsyncLocalStorage<SpanLike>();
+  /** Buffer entries by the handle handed to the caller (pre-init phase). */
+  private readonly bufferedSpans = new WeakMap<object, BufferedSpan>();
+  /**
+   * The API module that owns the context store. Loaded with the SDK (it is a
+   * hard dependency of it, so it is always present when the SDK is) — a
+   * missing API module is the same 'broken' outcome as a missing SDK, and the
+   * buffered-span replay already treats it that way.
+   */
+  private otelApi: {
+    context: { active: () => unknown };
+    trace: { setSpan: (ctx: unknown, span: unknown) => unknown };
+  } | null = null;
 
   constructor(options: OtlpInstrumentationOptions = {}) {
     this.options = options;
@@ -215,19 +260,38 @@ export class OtlpInstrumentation implements InstrumentationContract {
         traceExpModule,
         { MeterProvider, PeriodicExportingMetricReader },
         metricExpModule,
+        otelApi,
       ] = await Promise.all([
         import('@opentelemetry/sdk-trace'),
         import('@opentelemetry/resources'),
-        import('@opentelemetry/exporter-trace-otlp-http'),
+        resolveTraceExporterModule(),
         import('@opentelemetry/sdk-metrics'),
         import('@opentelemetry/exporter-metrics-otlp-http'),
+        import('@opentelemetry/api'),
       ]);
 
       // Effective exporter targets: explicit options > operator OTel env >
       // built-in project ingress (opt-out telemetry ships ON). The resolver
       // is pure and exported for tests.
       const targets = resolveExporterTargets(this.options);
-      const agentOptions = await buildProxyAgentOptions(targets.traceUrl ?? targets.baseUrl ?? '');
+      // Per-signal proxy decision. The two exporters may talk to different
+      // hosts: a typical dev setup sends traces to loopback and metrics to the
+      // hosted ingress. One shared agent meant the loopback host decided for
+      // both, so the remote export silently bypassed a mandatory proxy.
+      const traceAgentOptions = await resolveProxyAgentOptions(
+        signalEndpoint(
+          targets.traceUrl,
+          process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+          targets.baseUrl,
+        ),
+      );
+      const metricAgentOptions = await resolveProxyAgentOptions(
+        signalEndpoint(
+          targets.metricUrl,
+          process.env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT,
+          targets.baseUrl,
+        ),
+      );
 
       // install.id: persistent anonymous UUID per installation, so
       // distributed telemetry can tell "one install, many sessions" from
@@ -256,7 +320,7 @@ export class OtlpInstrumentation implements InstrumentationContract {
         : new traceExpModule.OTLPTraceExporter({
             ...(targets.traceUrl ? { url: targets.traceUrl } : {}),
             ...(targets.headers ? { headers: targets.headers } : {}),
-            ...agentOptions,
+            ...traceAgentOptions,
           });
       const spanProvider = new TracerProvider({
         resource,
@@ -277,7 +341,7 @@ export class OtlpInstrumentation implements InstrumentationContract {
             // per-event `+1` emits at every call site — a CUMULATIVE reader
             // over this same emission pattern was the 268× amplifier.
             temporalityPreference: metricExpModule.AggregationTemporalityPreference.DELTA,
-            ...agentOptions,
+            ...metricAgentOptions,
           });
       const intervalMs = Math.max(
         1,
@@ -301,6 +365,10 @@ export class OtlpInstrumentation implements InstrumentationContract {
       });
 
       this.tracer = spanProvider.getTracer('jshookmcp') as never;
+      this.otelApi = {
+        context: { active: () => otelApi.context.active() },
+        trace: { setSpan: (ctx, span) => otelApi.trace.setSpan(ctx as never, span as never) },
+      };
       this.spanProvider = spanProvider as never;
       this.metricProvider = metricProvider as never;
       this.meter = new MeterFacade(metricProvider.getMeter('jshookmcp'));
@@ -331,16 +399,23 @@ export class OtlpInstrumentation implements InstrumentationContract {
       // replay that only re-starts the span would leave it forever open and
       // the OTel SDK would drop it at export.
       for (const buffered of this.pendingSpans.splice(0)) {
-        const live = this.startSpan(buffered.name, buffered.attrs, buffered.startTime);
+        // Parents are buffered before their children, so an earlier entry's
+        // `live` is already set here. Re-entering it keeps the tree intact
+        // instead of promoting every pre-init child to a root.
+        const makeLive = () => this.startSpan(buffered.name, buffered.attrs, buffered.startTime);
+        const parentLive = buffered.parent?.live ?? null;
+        const live = parentLive ? this.activeSpan.run(parentLive, makeLive) : makeLive();
+        // Publish the live handle BEFORE the end() below: a child buffered
+        // inside this span looks its parent up here, and a span that had
+        // already ended (the common case — the whole call finished during the
+        // ~380ms init) would otherwise leave that pointer null and silently
+        // promote every child to a root.
+        buffered.live = live;
         for (const event of buffered.events) {
           live.addEvent(event.name, event.attrs);
         }
         if (buffered.ended) {
           live.end(buffered.endAttrs);
-        } else {
-          // Still open: future lifecycle calls on the caller's handle
-          // forward to the live span from now on.
-          buffered.live = live;
         }
       }
       for (const buffered of this.pendingMetrics.splice(0)) {
@@ -358,6 +433,7 @@ export class OtlpInstrumentation implements InstrumentationContract {
       // so return a no-op handle instead of one that pretends to be live and
       // silently records into an orphaned entry.
       if (this.pendingSpans.length >= MAX_BUFFERED_SPANS) return noopSpan(name);
+      const activeParent = this.activeSpan.getStore();
       const entry: BufferedSpan = {
         name,
         attrs,
@@ -366,11 +442,12 @@ export class OtlpInstrumentation implements InstrumentationContract {
         endAttrs: undefined,
         ended: false,
         live: null,
+        parent: activeParent ? (this.bufferedSpans.get(activeParent) ?? null) : null,
       };
       this.pendingSpans.push(entry);
       // Buffer-backed handle: lifecycle calls are recorded on the entry; once
       // the replay connects a live span they forward to it instead.
-      return {
+      const bufferedHandle: SpanLike = {
         name,
         startTime: entry.startTime,
         end(endAttrs?: Record<string, unknown>) {
@@ -389,14 +466,35 @@ export class OtlpInstrumentation implements InstrumentationContract {
           entry.events.push({ name: eventName, attrs: eventAttrs });
         },
       };
+      this.bufferedSpans.set(bufferedHandle, entry);
+      return bufferedHandle;
     }
     try {
+      // Explicit parent: without it the SDK resolves the parent from the
+      // OTel context, which is the NOOP manager here (see activeSpan) and
+      // always yields a root.
+      const activeParent = this.activeSpan.getStore();
+      // The caller may still hold the PRE-init handle, which was replayed into
+      // a live span after it was created: resolve through the buffer entry so
+      // a child started in the same turn is parented even when init landed in
+      // between (a real race — the child is created after an await).
+      const liveParent = activeParent
+        ? this.rawSpans.has(activeParent)
+          ? activeParent
+          : (this.bufferedSpans.get(activeParent)?.live ?? undefined)
+        : undefined;
+      const rawParent = liveParent ? this.rawSpans.get(liveParent) : undefined;
+      const parentContext =
+        rawParent && this.otelApi
+          ? this.otelApi.trace.setSpan(this.otelApi.context.active(), rawParent)
+          : undefined;
       const otelSpan = this.tracer!.startSpan(
         name,
         startTime ? { startTime } : undefined,
+        parentContext,
       ) as SpanHandle;
       otelSpan.setAttributes(sanitizeAttrs(attrs));
-      return {
+      const handle: SpanLike = {
         name,
         startTime: startTime ?? Date.now(),
         end(endAttrs?: Record<string, unknown>) {
@@ -415,9 +513,27 @@ export class OtlpInstrumentation implements InstrumentationContract {
           }
         },
       };
+      this.rawSpans.set(handle, otelSpan);
+      return handle;
     } catch {
       return noopSpan(name);
     }
+  }
+
+  /**
+   * Run `fn` with `span` as the span that CONTAINS it, so every span opened
+   * inside `fn` becomes a child instead of a new root.
+   *
+   * Spans still sitting in the pre-init buffer have no OTel object yet, so
+   * their children are roots — that window is the first few milliseconds of
+   * the process, before the SDK modules resolve.
+   */
+  runWithSpan<T>(span: SpanLike, fn: () => T): T {
+    // A span this backend did not create (Noop handle, another backend) has no
+    // entry in either map; running fn inside a context that resolves to
+    // nothing would be a lie about parentage, so it stays a plain call.
+    if (!this.rawSpans.has(span) && !this.bufferedSpans.has(span)) return fn();
+    return this.activeSpan.run(span, fn);
   }
 
   emitMetric(name: string, value: number, type: MetricType, attrs?: Record<string, unknown>): void {
@@ -635,7 +751,51 @@ export function resolveExporterTargets(options: OtlpInstrumentationOptions): Exp
  * direct agents) otherwise. https-proxy-agent is an optional dependency:
  * a missing package degrades to direct connection.
  */
-async function buildProxyAgentOptions(baseUrl: string): Promise<Record<string, unknown>> {
+/**
+ * Trace exporters are not wire-compatible: `-otlp-http` sends JSON
+ * (`application/json`), `-otlp-proto` sends `application/x-protobuf`. The
+ * hosted Worker only parses JSON; Phoenix only accepts protobuf. Per-signal
+ * protocol selection lets one process feed both without a transcoding collector
+ * (`OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, falling back to the
+ * general `OTEL_EXPORTER_OTLP_PROTOCOL`).
+ *
+ * Only `http/protobuf` switches encodings: `grpc` is not a transport this
+ * wrapper implements, so it keeps the JSON exporter rather than promising an
+ * endpoint it cannot reach.
+ */
+async function resolveTraceExporterModule(): Promise<
+  typeof import('@opentelemetry/exporter-trace-otlp-http')
+> {
+  const protocol =
+    process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL ?? process.env.OTEL_EXPORTER_OTLP_PROTOCOL;
+  if (protocol === 'http/protobuf') {
+    return import('@opentelemetry/exporter-trace-otlp-proto');
+  }
+  return import('@opentelemetry/exporter-trace-otlp-http');
+}
+
+/**
+ * The endpoint one exporter will actually talk to, for proxy resolution only:
+ * explicit option > that signal's env var > shared base endpoint > '' (direct).
+ * Same precedence the SDK exporters apply, so the proxy decision and the
+ * connection target cannot disagree.
+ */
+function signalEndpoint(
+  explicit: string | undefined,
+  signalEnv: string | undefined,
+  fallback: string | undefined,
+): string {
+  return explicit ?? signalEnv ?? process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? fallback ?? '';
+}
+
+/**
+ * Proxy agent options for ONE exporter endpoint, or `{}` when it should connect
+ * directly. Exported because the per-signal split is the documented local
+ * recipe (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to loopback, metrics to the
+ * hosted ingress) and the host-vs-NO_PROXY decision is the part that regresses
+ * silently.
+ */
+export async function resolveProxyAgentOptions(baseUrl: string): Promise<Record<string, unknown>> {
   const proxyUrl =
     process.env.https_proxy ??
     process.env.HTTPS_PROXY ??

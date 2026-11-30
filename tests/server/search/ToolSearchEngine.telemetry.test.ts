@@ -63,6 +63,11 @@ class RecordingInstrumentation implements InstrumentationContract {
   emitMetric(name: string, value: number, type: MetricType, attrs?: Record<string, unknown>): void {
     this.metrics.push({ name, value, type, attrs: { ...attrs } });
   }
+
+  /** No context mechanism in the recorder: parentage is unobservable here. */
+  runWithSpan<T>(_span: SpanLike, fn: () => T): T {
+    return fn();
+  }
 }
 
 function makeTools() {

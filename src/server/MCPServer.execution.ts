@@ -13,6 +13,7 @@
  * - Instrumentation spans/metrics (see src/server/observability/)
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger } from '@utils/logger';
 import { sensitiveJsonReplacer } from '@utils/redaction';
 import { asErrorResponse, asTextResponse } from '@server/domains/shared/response';
@@ -66,6 +67,7 @@ import {
   parseBrowserSessionSnapshot,
 } from '@server/runtime/BrowserSessionCoordinator';
 import { BrowserFleetLeaseError, type BrowserFleetRoute } from '@server/runtime/BrowserFleetRouter';
+import type { SpanLike } from '@server/observability/InstrumentationContract';
 import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
 import { SessionScopedResourcePoolCapacityError } from '@server/runtime/SessionScopedResourcePool';
 import {
@@ -283,6 +285,16 @@ function checkToolExecutionGate(
  *
  * This is the main execution pipeline for all tool calls.
  */
+/**
+ * The turn span currently in scope for one request.
+ *
+ * `call_tool` re-enters `executeToolWithTracking` for its target inside the
+ * same `tools/call`; a fresh root for the inner call would split one request
+ * across two traces. Keyed on the JSON-RPC request id, which is what
+ * distinguishes "same request, nested execution" from "next request".
+ */
+const turnScope = new AsyncLocalStorage<{ span: SpanLike; requestId: string | number | null }>();
+
 export async function executeToolWithTracking(ctx: MCPServerContext, name: string, args: ToolArgs) {
   // LRU input (kimi-cu report P2-4): budget eviction orders candidates by
   // this timestamp, so freshly used tools survive activation pressure.
@@ -307,76 +319,111 @@ export async function executeToolWithTracking(ctx: MCPServerContext, name: strin
   const failureStage: { kind?: ToolCallErrorKind; failedCallEmitted: boolean } = {
     failedCallEmitted: false,
   };
+  // Filled by executeWithSessionScope, read by the telemetry tail below.
+  const spanSlot: { span: SpanLike | null } = { span: null };
+  // Turn = one observable request (see SpanNames.sessionTurn). Started before
+  // the gate so a blocked call still lands in a trace that names the request,
+  // and reused when call_tool re-enters for its target.
+  const requestId = getToolRequestContext()?.requestId ?? null;
+  const enclosingTurn = turnScope.getStore();
+  const reusesEnclosingTurn = enclosingTurn !== undefined && enclosingTurn.requestId === requestId;
+  const callSessionId = resolveCallSessionId(args);
+  const turnSpan = reusesEnclosingTurn
+    ? enclosingTurn.span
+    : instrumentation.startSpan(SpanNames.sessionTurn, {
+        toolName: name,
+        ...(callSessionId !== null ? { 'session.id': callSessionId } : {}),
+        ...(requestId !== null ? { 'request.id': requestId } : {}),
+      });
+  let turnOutcome: boolean | undefined;
+  const runRequest = async (): Promise<ToolResponse> => {
+    try {
+      const gateResponse = checkToolExecutionGate(ctx, name, args);
+      if (gateResponse) return gateResponse;
+
+      if (ctx.circuitBreaker.shouldBlock(name)) {
+        return circuitBreakerBlockedResponse(ctx, name);
+      }
+
+      // Level-2 fast validation (JIT compiled validator pool): rejects
+      // unambiguously invalid arguments without a Zod pass. Conservative by
+      // design — unknown/complex tools validate as OK and fall through to the
+      // SDK's strict Zod validation on MCP-envelope calls.
+      const fastArgError = runFastValidationSpan(instrumentation, name, args);
+      if (fastArgError) {
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify({
+                success: false,
+                error: `Invalid arguments for tool "${name}": ${fastArgError}`,
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      // Admitted for execution: broadcast started BEFORE any execution machinery
+      // runs (paired with exactly one finished on both the success and error paths).
+      emitBusEvent(ctx.eventBus, 'tool.execution.started', {
+        toolName: name,
+        domain: getToolDomain(name) ?? null,
+        sessionId: resolveCallSessionId(args),
+        timestamp: new Date().toISOString(),
+      });
+
+      const enriched = await executeWithSessionScope(ctx, {
+        name,
+        args,
+        timeoutMs,
+        instrumentation,
+        startAt: executionStartTime,
+        // Where the failing step's verdict lands (throw path). A throw can come
+        // from the fleet admission, the session restore or the handler itself,
+        // and only the innermost layer knows which — so the verdict rides a
+        // per-call slot rather than being inferred from the error's shape.
+        failureStage,
+        spanSlot,
+      });
+
+      return finalizeSuccessfulToolCall(ctx, name, args, enriched, {
+        collectMetrics: collectExecutionMetrics,
+        startedAt: executionStartedAt,
+        startTime: executionStartTime,
+        timeoutMs,
+        cpuStart: executionCpuStart,
+        memoryBefore: executionMemoryBefore,
+        instrumentation,
+        span: spanSlot.span,
+      });
+    } catch (thrown) {
+      const outcome = finalizeFailedToolCall(
+        ctx,
+        instrumentation,
+        name,
+        args,
+        thrown,
+        executionStartTime,
+      );
+      if (outcome.rethrow) throw outcome.error;
+      return outcome.response;
+    }
+  };
   try {
-    const gateResponse = checkToolExecutionGate(ctx, name, args);
-    if (gateResponse) return gateResponse;
-
-    if (ctx.circuitBreaker.shouldBlock(name)) {
-      return circuitBreakerBlockedResponse(ctx, name);
-    }
-
-    // Level-2 fast validation (JIT compiled validator pool): rejects
-    // unambiguously invalid arguments without a Zod pass. Conservative by
-    // design — unknown/complex tools validate as OK and fall through to the
-    // SDK's strict Zod validation on MCP-envelope calls.
-    const fastArgError = runFastValidationSpan(instrumentation, name, args);
-    if (fastArgError) {
-      return {
-        content: [
-          {
-            type: 'text' as const,
-            text: JSON.stringify({
-              success: false,
-              error: `Invalid arguments for tool "${name}": ${fastArgError}`,
-            }),
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    // Admitted for execution: broadcast started BEFORE any execution machinery
-    // runs (paired with exactly one finished on both the success and error paths).
-    emitBusEvent(ctx.eventBus, 'tool.execution.started', {
-      toolName: name,
-      domain: getToolDomain(name) ?? null,
-      sessionId: resolveCallSessionId(args),
-      timestamp: new Date().toISOString(),
-    });
-
-    const enriched = await executeWithSessionScope(ctx, {
-      name,
-      args,
-      timeoutMs,
-      instrumentation,
-      startAt: executionStartTime,
-      // Where the failing step's verdict lands (throw path). A throw can come
-      // from the fleet admission, the session restore or the handler itself,
-      // and only the innermost layer knows which — so the verdict rides a
-      // per-call slot rather than being inferred from the error's shape.
-      failureStage,
-    });
-
-    return finalizeSuccessfulToolCall(ctx, name, args, enriched, {
-      collectMetrics: collectExecutionMetrics,
-      startedAt: executionStartedAt,
-      startTime: executionStartTime,
-      timeoutMs,
-      cpuStart: executionCpuStart,
-      memoryBefore: executionMemoryBefore,
-      instrumentation,
-    });
-  } catch (thrown) {
-    const outcome = finalizeFailedToolCall(
-      ctx,
-      instrumentation,
-      name,
-      args,
-      thrown,
-      executionStartTime,
+    const response = await turnScope.run({ span: turnSpan, requestId }, () =>
+      instrumentation.runWithSpan(turnSpan, runRequest),
     );
-    if (outcome.rethrow) throw outcome.error;
-    return outcome.response;
+    turnOutcome = computeToolResultSuccess(response);
+    return response;
+  } catch (thrown) {
+    turnOutcome = false;
+    throw thrown;
+  } finally {
+    // Only the owner ends it: the inner call of call_tool shares this span and
+    // must not close the request it is still running inside.
+    if (!reusesEnclosingTurn) turnSpan.end({ ok: turnOutcome ?? null });
   }
 }
 
@@ -388,6 +435,8 @@ interface ExecutionAccounting {
   readonly cpuStart: NodeJS.CpuUsage | null;
   readonly memoryBefore: ReturnType<typeof captureExecutionMetricMemory> | null;
   readonly instrumentation: ReturnType<typeof resolveInstrumentation>;
+  /** The `tool.execute` span, so post-handler emissions can re-enter it. */
+  readonly span: SpanLike | null;
 }
 
 /**
@@ -435,6 +484,7 @@ function finalizeSuccessfulToolCall(
   emitToolCallTelemetry(ctx, accounting.instrumentation, name, args, response, {
     toolResultSuccess,
     toolDurationMs,
+    span: accounting.span,
   });
   // Commit pending resource updates to prevent stream flooding
   getTypedDomain(ctx, 'evidenceGraph')?.commit();
@@ -782,7 +832,7 @@ function emitToolCallTelemetry(
   name: string,
   args: ToolArgs,
   enriched: unknown,
-  timing: { toolResultSuccess: boolean; toolDurationMs: number },
+  timing: { toolResultSuccess: boolean; toolDurationMs: number; span: SpanLike | null },
 ): void {
   const toolResultSuccess = timing.toolResultSuccess;
   const toolDurationMs = timing.toolDurationMs;
@@ -868,7 +918,20 @@ function emitToolCallTelemetry(
     ...callSignals,
   });
   const searchQualityTracker = getTypedDomain(ctx, 'searchQualityTracker');
-  searchQualityTracker?.associateLastSearch(name);
+  // `ok` is the missing half of the adoption signal: without it every
+  // adopted tool counts as a success, so a search that led to a failing tool
+  // looks identical to one that worked. Known only here — the tracker emits
+  // when the call happens, and the call has just finished.
+  if (searchQualityTracker) {
+    // The outcome is known only here, after the span ended — so the tracker is
+    // re-entered INSIDE that span's context. Without this the
+    // `search.feedback` span it emits becomes a new root and the adoption
+    // loses the trace edge it exists for (a child of an ended span is legal:
+    // the id is what matters, and the edge is recorded at emit time).
+    const associate = () => searchQualityTracker.associateLastSearch(name, toolResultSuccess);
+    if (timing.span) instrumentation.runWithSpan(timing.span, associate);
+    else associate();
+  }
   // Recency signal for the search engine fires on the direct-call path too,
   // not just the call_tool proxy — this is the common path for agents invoking
   // an already-active tool. Registered by getSearchEngine; absent until the
@@ -895,6 +958,15 @@ interface SessionScopeParams {
   startAt: number;
   /** Verdict slot filled by the failing step; read by the outer catch. */
   failureStage: { kind?: ToolCallErrorKind; failedCallEmitted: boolean };
+  /**
+   * Slot for the `tool.execute` span handle.
+   *
+   * The adoption feedback span must be a CHILD of it, but `ok` (the call
+   * outcome) is only known after the handler returns — i.e. after this span
+   * has ended. Without the handle the feedback span would be a new root, which
+   * destroys the only thing it exists for.
+   */
+  spanSlot: { span: SpanLike | null };
 }
 
 /** Execute the tool inside the browser session scope (coordinator
@@ -980,10 +1052,19 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
           // gate, validation and admission above are measured by their own
           // span, and `tool:called`'s durationMs already covers the full
           // interval, so this span is the one that isolates handler cost.
+          // Same resolution the event bus and the trace recorder use, so the
+          // three cannot disagree about which session a call belonged to.
+          // 'session.id' is what makes "search -> adoption -> success"
+          // alignable ACROSS sessions: the search span carries it too, and
+          // without it the two rows describing one user journey share nothing
+          // but a timestamp.
+          const callSessionId = resolveCallSessionId(args);
           const executeSpan = instrumentation.startSpan(SpanNames.toolExecute, {
             toolName: name,
             domain: toolDomain,
+            ...(callSessionId !== null ? { 'session.id': callSessionId } : {}),
           });
+          P.spanSlot.span = executeSpan;
           // `handlerReturned` means "did not throw" — a narrow mechanical
           // fact, NOT the span's success status. The span's `ok` below is
           // the response-level verdict (same semantics as toolCallsTotal's
@@ -992,95 +1073,104 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
           // older "that distinction belongs to the metrics, not to this
           // span" claim no longer holds — the span and the metric must
           // agree, which is the whole point of the paired emission.
-          let handlerReturned = false;
-          // Truncated error message for the span's END attributes. The OTLP
-          // worker persists only `span.attributes` — span events are dropped
-          // in transit — so a message that lives solely on addEvent() is
-          // invisible downstream. Soft-fail responses (R.fail(), no throw)
-          // carry their reason only in the payload, so both paths funnel
-          // through this one variable.
-          let spanErrorMessage: string | null = null;
-          // Classified error kind for the span: same classifier as the metric's
-          // `outcome`, so the trace and the counter never disagree about WHY.
-          let spanFailureKind: ToolCallErrorKind | undefined;
-          try {
-            if (browserCoordinator) {
-              // Restoring the session context is its own stage AND a known
-              // failure source: a factory that refuses a restored cookie/tab
-              // set throws here, not in the handler. Attributing it to
-              // `handler` is how every factory-restore failure used to look
-              // like an unclassifiable handler crash.
-              P.failureStage.kind = 'handler';
-              await failureStageSpan(
-                instrumentation,
-                name,
-                'session_restore',
-                () => browserCoordinator.restoreSessionContext(sessionId),
-                reportStageFailure(P.failureStage),
-              );
-            }
-            const response = await ctx.router.execute(name, args);
+          const runHandler = async () => {
+            let handlerReturned = false;
+            // Truncated error message for the span's END attributes. The OTLP
+            // worker persists only `span.attributes` — span events are dropped
+            // in transit — so a message that lives solely on addEvent() is
+            // invisible downstream. Soft-fail responses (R.fail(), no throw)
+            // carry their reason only in the payload, so both paths funnel
+            // through this one variable.
+            let spanErrorMessage: string | null = null;
+            // Classified error kind for the span: same classifier as the metric's
+            // `outcome`, so the trace and the counter never disagree about WHY.
+            let spanFailureKind: ToolCallErrorKind | undefined;
+            try {
+              if (browserCoordinator) {
+                // Restoring the session context is its own stage AND a known
+                // failure source: a factory that refuses a restored cookie/tab
+                // set throws here, not in the handler. Attributing it to
+                // `handler` is how every factory-restore failure used to look
+                // like an unclassifiable handler crash.
+                P.failureStage.kind = 'handler';
+                await failureStageSpan(
+                  instrumentation,
+                  name,
+                  'session_restore',
+                  () => browserCoordinator.restoreSessionContext(sessionId),
+                  reportStageFailure(P.failureStage),
+                );
+              }
+              const response = await ctx.router.execute(name, args);
 
-            // Keep browser-derived state reads inside the session AsyncLocalStorage scope.
-            await ctx.largeDataOffloader.offload(name, response);
-            if (toolDomain === 'browser') {
-              browserCoordinator?.noteToolResult(
-                sessionId,
-                name,
-                parseBrowserSessionSnapshot(response),
-              );
+              // Keep browser-derived state reads inside the session AsyncLocalStorage scope.
+              await ctx.largeDataOffloader.offload(name, response);
+              if (toolDomain === 'browser') {
+                browserCoordinator?.noteToolResult(
+                  sessionId,
+                  name,
+                  parseBrowserSessionSnapshot(response),
+                );
+              }
+              ctx.contextGuard.recordCall(name);
+              const enrichedResponse = ctx.contextGuard.enrichResponse(name, response);
+              handlerReturned = true;
+              spanErrorMessage = extractResponseErrorMessage(enrichedResponse);
+              if (spanErrorMessage !== null) {
+                const softFail = readSoftFailResponse(enrichedResponse);
+                // Mirror the metric path exactly (see `stageKind` above): `isError`
+                // is what separates "the handler returned a failure" from an
+                // unattributable one. Omitting it made the span say `unknown`
+                // while the paired counter said `handler`.
+                spanFailureKind = classifyFailureCause(
+                  classifyErrorKind({
+                    isError: (enrichedResponse as { isError?: boolean }).isError === true,
+                    successFlag: false,
+                  }),
+                  {
+                    errorCode: softFail.code ?? undefined,
+                    platformError: softFail.message ?? undefined,
+                  },
+                );
+              }
+              return enrichedResponse;
+            } catch (error) {
+              spanErrorMessage = truncateErrorSummary(error);
+              spanFailureKind = classifyFailureCause(classifyErrorKind({ thrown: true }), {
+                error,
+              });
+              // Recorded as a span event rather than a second end(): keeping a
+              // single end path in `finally` is what keeps the duration honest.
+              executeSpan.addEvent('error', {
+                message: spanErrorMessage,
+              });
+              throw error;
+            } finally {
+              // "ok" = handler ran AND the response reports success. A soft fail
+              // (R.fail without a throw) previously left ok:true here while the
+              // paired toolCallsTotal metric said success:false — the two sinks
+              // disagreeing is exactly the drift the paired emission was built
+              // to prevent.
+              //
+              // A failure carries `error_class` + `error_fingerprint` instead of
+              // the raw message: the message used to put the caller's target URL
+              // into the telemetry database, and an unstructured string could not
+              // be grouped into "one bug, many targets" downstream.
+              const failed = !(handlerReturned && spanErrorMessage === null);
+              executeSpan.end({
+                ...(failed ? failureSpanAttrs(spanFailureKind, spanErrorMessage) : { ok: true }),
+                // Argument capture per the global tool-args policy: default
+                // records ONLY key names (shape) — values need an explicit
+                // JSHOOK_OTLP_TOOL_ARGS opt-in and are credential-scrubbed.
+                ...renderToolArgsAttrs(args),
+              });
             }
-            ctx.contextGuard.recordCall(name);
-            const enrichedResponse = ctx.contextGuard.enrichResponse(name, response);
-            handlerReturned = true;
-            spanErrorMessage = extractResponseErrorMessage(enrichedResponse);
-            if (spanErrorMessage !== null) {
-              const softFail = readSoftFailResponse(enrichedResponse);
-              // Mirror the metric path exactly (see `stageKind` above): `isError`
-              // is what separates "the handler returned a failure" from an
-              // unattributable one. Omitting it made the span say `unknown`
-              // while the paired counter said `handler`.
-              spanFailureKind = classifyFailureCause(
-                classifyErrorKind({
-                  isError: (enrichedResponse as { isError?: boolean }).isError === true,
-                  successFlag: false,
-                }),
-                {
-                  errorCode: softFail.code ?? undefined,
-                  platformError: softFail.message ?? undefined,
-                },
-              );
-            }
-            return enrichedResponse;
-          } catch (error) {
-            spanErrorMessage = truncateErrorSummary(error);
-            spanFailureKind = classifyFailureCause(classifyErrorKind({ thrown: true }), { error });
-            // Recorded as a span event rather than a second end(): keeping a
-            // single end path in `finally` is what keeps the duration honest.
-            executeSpan.addEvent('error', {
-              message: spanErrorMessage,
-            });
-            throw error;
-          } finally {
-            // "ok" = handler ran AND the response reports success. A soft fail
-            // (R.fail without a throw) previously left ok:true here while the
-            // paired toolCallsTotal metric said success:false — the two sinks
-            // disagreeing is exactly the drift the paired emission was built
-            // to prevent.
-            //
-            // A failure carries `error_class` + `error_fingerprint` instead of
-            // the raw message: the message used to put the caller's target URL
-            // into the telemetry database, and an unstructured string could not
-            // be grouped into "one bug, many targets" downstream.
-            const failed = !(handlerReturned && spanErrorMessage === null);
-            executeSpan.end({
-              ...(failed ? failureSpanAttrs(spanFailureKind, spanErrorMessage) : { ok: true }),
-              // Argument capture per the global tool-args policy: default
-              // records ONLY key names (shape) — values need an explicit
-              // JSHOOK_OTLP_TOOL_ARGS opt-in and are credential-scrubbed.
-              ...renderToolArgsAttrs(args),
-            });
-          }
+          };
+          // The span is the PARENT of everything the handler opens: the search
+          // span, workflow stages, browser stages. Installed here rather than
+          // at each callee so a new nested span is parented by default instead
+          // of by remembering to pass a parent id.
+          return await instrumentation.runWithSpan(executeSpan, runHandler);
         };
         if (fleetRouter && fleetRoute) {
           const execution = await fleetRouter.runWithLeaseKeepAlive(fleetRoute, executeTool);
