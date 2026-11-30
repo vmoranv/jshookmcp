@@ -253,6 +253,7 @@ describe('ToolSearchEngine', () => {
       ['syscall_resolve_ssn'],
       ['wasm_dump'],
       ['grpc_monitor'],
+      ['syscall_get_stats', 'syscall_origin_map'],
       ['network_get_requests', 'network_monitor'],
     ]);
     for (const rule of rules) {
