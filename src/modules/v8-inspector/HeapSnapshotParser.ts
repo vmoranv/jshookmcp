@@ -5,6 +5,8 @@ export interface ParsedNode {
   name: string;
   selfSize: number;
   type: string;
+  /** V8 DOMLinkState: 0 unknown, 1 attached, 2 detached. Absent in older snapshots. */
+  detachedness?: number;
 }
 
 export interface ParsedEdge {
@@ -106,6 +108,7 @@ interface StandardNodeRecord {
   type: string;
   edgeCount: number;
   offset: number;
+  detachedness?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -236,6 +239,41 @@ function resolveEdgeName(strings: string[], edgeType: string, value: number): st
     return candidate;
   }
   return value;
+}
+
+interface StandardNodeRecordInput {
+  nodes: number[];
+  offset: number;
+  detachednessIndex: number;
+  id: number;
+  name: string;
+  selfSize: number;
+  type: string;
+  edgeCount: number;
+}
+
+function buildStandardNodeRecord(input: StandardNodeRecordInput): StandardNodeRecord {
+  const detachedness =
+    input.detachednessIndex >= 0 ? input.nodes[input.offset + input.detachednessIndex] : undefined;
+  return {
+    id: input.id,
+    name: input.name,
+    selfSize: input.selfSize,
+    type: input.type,
+    edgeCount: input.edgeCount,
+    offset: input.offset,
+    ...(detachedness !== undefined ? { detachedness } : {}),
+  };
+}
+
+function toParsedNode(record: StandardNodeRecord): ParsedNode {
+  return {
+    id: record.id,
+    name: record.name,
+    selfSize: record.selfSize,
+    type: record.type,
+    ...(record.detachedness !== undefined ? { detachedness: record.detachedness } : {}),
+  };
 }
 
 function nodeKey(node: ParsedNode): string {
@@ -850,6 +888,7 @@ export class HeapSnapshotParser {
     const idIndex = nodeFields.indexOf('id');
     const selfSizeIndex = nodeFields.indexOf('self_size');
     const edgeCountIndex = nodeFields.indexOf('edge_count');
+    const detachednessIndex = nodeFields.indexOf('detachedness');
     const edgeTypeIndex = edgeFields.indexOf('type');
     const edgeNameIndex = edgeFields.indexOf('name_or_index');
     const edgeTargetIndex = edgeFields.indexOf('to_node');
@@ -877,23 +916,20 @@ export class HeapSnapshotParser {
       const selfSize = nodes[offset + selfSizeIndex] ?? 0;
       const edgeCount = nodes[offset + edgeCountIndex] ?? 0;
 
-      const record: StandardNodeRecord = {
+      const record = buildStandardNodeRecord({
+        nodes,
+        offset,
+        detachednessIndex,
         id,
         name: resolveNodeName(strings, nameIdx),
         selfSize,
         type: lookupTypeName(nodeTypes, typeIdx, 'node'),
         edgeCount,
-        offset,
-      };
+      });
 
       nodeRecords.push(record);
       offsetToNodeId.set(offset, record.id);
-      this.nodesCache.push({
-        id: record.id,
-        name: record.name,
-        selfSize: record.selfSize,
-        type: record.type,
-      });
+      this.nodesCache.push(toParsedNode(record));
     }
 
     let edgeOffset = 0;

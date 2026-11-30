@@ -40,6 +40,8 @@ interface FixtureNode {
   name: string;
   typeIdx: number;
   selfSize: number;
+  /** V8 DOMLinkState: 0 unknown, 1 attached, 2 detached. */
+  detachedness?: number;
 }
 
 interface FixtureEdge {
@@ -106,6 +108,51 @@ const NATIVE_CONTEXT_EDGES: FixtureEdge[] = [
   { from: 11, to: 3, label: 'native_context', typeIdx: INTERNAL_EDGE },
 ];
 
+const DETACHED_STATE_SNAPSHOT_ID = 'snap-detached-state';
+const DETACHED_STATE_NODES: FixtureNode[] = [
+  { id: 1, name: '(GC roots)', typeIdx: 8, selfSize: 0 },
+  { id: 2, name: 'Widget', typeIdx: 3, selfSize: 10, detachedness: 2 },
+  { id: 3, name: 'Payload', typeIdx: 3, selfSize: 5 },
+  { id: 4, name: 'Detached HTMLSpanElement', typeIdx: 3, selfSize: 10, detachedness: 1 },
+  { id: 5, name: 'AttachedPayload', typeIdx: 3, selfSize: 5 },
+];
+const DETACHED_STATE_EDGES: FixtureEdge[] = [
+  { from: 1, to: 2, label: 'detached' },
+  { from: 2, to: 3, label: 'payload' },
+  { from: 1, to: 4, label: 'named' },
+  { from: 4, to: 5, label: 'payload' },
+];
+
+const EVENT_HANDLER_SNAPSHOT_ID = 'snap-event-handler';
+const EVENT_HANDLER_NODES: FixtureNode[] = [
+  { id: 1, name: '(GC roots)', typeIdx: 8, selfSize: 0 },
+  { id: 2, name: 'V8EventListener', typeIdx: 7, selfSize: 10 },
+  { id: 3, name: 'auditClickHandler', typeIdx: 5, selfSize: 10 },
+  { id: 4, name: 'RetainedByHandler', typeIdx: 3, selfSize: 20 },
+];
+const EVENT_HANDLER_EDGES: FixtureEdge[] = [
+  { from: 1, to: 2, label: 'listener' },
+  { from: 2, to: 3, label: '1', typeIdx: 1 },
+  { from: 3, to: 4, label: 'captured' },
+];
+
+const EVENT_HANDLER_CODE_SNAPSHOT_ID = 'snap-event-handler-code';
+const EVENT_HANDLER_CODE_NODES: FixtureNode[] = [
+  { id: 1, name: '(GC roots)', typeIdx: 8, selfSize: 0 },
+  { id: 2, name: 'V8EventListener', typeIdx: 7, selfSize: 10 },
+  { id: 3, name: 'FrameworkWrapper', typeIdx: 3, selfSize: 10 },
+  { id: 4, name: 'wrappedHandler', typeIdx: 5, selfSize: 10 },
+  { id: 5, name: 'WrappedCode', typeIdx: 4, selfSize: 10 },
+  { id: 6, name: 'RetainedByWrappedHandler', typeIdx: 3, selfSize: 20 },
+];
+const EVENT_HANDLER_CODE_EDGES: FixtureEdge[] = [
+  { from: 1, to: 2, label: 'listener' },
+  { from: 2, to: 3, label: '1', typeIdx: 1 },
+  { from: 3, to: 4, label: 'handler' },
+  { from: 4, to: 5, label: 'code' },
+  { from: 5, to: 6, label: 'captured' },
+];
+
 /** Build a minimal standard-format V8 snapshot from the fixture arrays. */
 function buildSnapshot(nodes: FixtureNode[], edges: FixtureEdge[]): string {
   const strings: string[] = [];
@@ -123,8 +170,10 @@ function buildSnapshot(nodes: FixtureNode[], edges: FixtureEdge[]): string {
 
   const offsetById = new Map<number, number>();
   const flatNodes: number[] = [];
+  const hasDetachedness = nodes.some((node) => node.detachedness !== undefined);
+  const nodeStride = hasDetachedness ? 7 : 6;
   nodes.forEach((node, index) => {
-    offsetById.set(node.id, index * 6);
+    offsetById.set(node.id, index * nodeStride);
     flatNodes.push(
       node.typeIdx,
       stringIndex(node.name),
@@ -133,6 +182,7 @@ function buildSnapshot(nodes: FixtureNode[], edges: FixtureEdge[]): string {
       edgeCounts.get(node.id) ?? 0,
       0,
     );
+    if (hasDetachedness) flatNodes.push(node.detachedness ?? 0);
   });
 
   // V8 snapshots list edges grouped by their source node; the parser relies on
@@ -143,13 +193,28 @@ function buildSnapshot(nodes: FixtureNode[], edges: FixtureEdge[]): string {
   );
   const flatEdges: number[] = [];
   for (const edge of orderedEdges) {
-    flatEdges.push(edge.typeIdx ?? 2, stringIndex(edge.label), offsetById.get(edge.to) ?? 0);
+    const typeIdx = edge.typeIdx ?? 2;
+    // Element/hidden edges store a numeric index in name_or_index; property
+    // and internal edges store a string-table index.
+    const labelValue =
+      (typeIdx === 1 || typeIdx === 4) && /^\d+$/.test(edge.label)
+        ? Number(edge.label)
+        : stringIndex(edge.label);
+    flatEdges.push(typeIdx, labelValue, offsetById.get(edge.to) ?? 0);
   }
 
   return JSON.stringify({
     snapshot: {
       meta: {
-        node_fields: ['type', 'name', 'id', 'self_size', 'edge_count', 'trace_node_id'],
+        node_fields: [
+          'type',
+          'name',
+          'id',
+          'self_size',
+          'edge_count',
+          'trace_node_id',
+          ...(hasDetachedness ? ['detachedness'] : []),
+        ],
         node_types: [NODE_TYPES, 'hidden'],
         edge_fields: ['type', 'name_or_index', 'to_node'],
         edge_types: [EDGE_TYPES, 'context'],
@@ -292,6 +357,55 @@ describe('heap tool argument parity', () => {
       });
       expect((body['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([2]);
       expect(body).not.toHaveProperty('limitations');
+    });
+
+    it('uses the exact detachedness field when the snapshot provides it', async () => {
+      const chunk = buildSnapshot(DETACHED_STATE_NODES, DETACHED_STATE_EDGES);
+      storeSnapshot({
+        id: DETACHED_STATE_SNAPSHOT_ID,
+        chunks: [chunk],
+        capturedAt: new Date(1_700_000_000_000).toISOString(),
+        sizeBytes: chunk.length,
+      });
+
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: DETACHED_STATE_SNAPSHOT_ID,
+        filterName: 'objectsRetainedByDetachedDomNodes',
+      });
+      expect((body['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([2, 3]);
+      expect(body).not.toHaveProperty('limitations');
+    });
+
+    it('marks the callback node behind V8EventListener', async () => {
+      const chunk = buildSnapshot(EVENT_HANDLER_NODES, EVENT_HANDLER_EDGES);
+      storeSnapshot({
+        id: EVENT_HANDLER_SNAPSHOT_ID,
+        chunks: [chunk],
+        capturedAt: new Date(1_700_000_000_000).toISOString(),
+        sizeBytes: chunk.length,
+      });
+
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: EVENT_HANDLER_SNAPSHOT_ID,
+        filterName: 'objectsRetainedByEventHandlers',
+      });
+      expect((body['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([3, 4]);
+    });
+
+    it('marks the code-carrying child when the callback is a framework wrapper', async () => {
+      const chunk = buildSnapshot(EVENT_HANDLER_CODE_NODES, EVENT_HANDLER_CODE_EDGES);
+      storeSnapshot({
+        id: EVENT_HANDLER_CODE_SNAPSHOT_ID,
+        chunks: [chunk],
+        capturedAt: new Date(1_700_000_000_000).toISOString(),
+        sizeBytes: chunk.length,
+      });
+
+      const body = await call('v8_heap_query_objects', {
+        snapshotId: EVENT_HANDLER_CODE_SNAPSHOT_ID,
+        filterName: 'objectsRetainedByEventHandlers',
+      });
+      expect((body['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([4, 5, 6]);
     });
 
     it('attributes objects through map/meta-map chains and marks shared ownership', async () => {

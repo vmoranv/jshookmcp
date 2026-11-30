@@ -48,18 +48,20 @@ export interface HeapFilterResolution {
 }
 
 const DETACHED_DOM_LIMITATION =
-  'Objects retained by detached DOM nodes are approximated from V8 name markers ' +
-  '("(Detached …)"); the CDP detachedness field is not read by this parser.';
-
-const EVENT_HANDLER_LIMITATION =
-  'Event-handler retention is approximated by treating V8EventListener nodes as the ' +
-  'retention boundary; callback_object_ edge analysis is not performed.';
+  'This snapshot has no detachedness node field; detached DOM nodes are approximated ' +
+  'from V8 name markers ("(Detached …)").';
 
 function isContextNode(node: ParsedNode): boolean {
   return node.name === 'system / Context' || node.name.startsWith('system / Context / ');
 }
 
+const DOM_LINK_STATE_DETACHED = 2;
+
 function isDetachedDomNode(node: ParsedNode): boolean {
+  if (typeof node.detachedness === 'number') {
+    return node.detachedness === DOM_LINK_STATE_DETACHED;
+  }
+  // Older snapshots omit detachedness; fall back to the V8 name marker.
   return /^\(?Detached\b/.test(node.name);
 }
 
@@ -86,6 +88,48 @@ function buildOutgoing(edges: ParsedEdge[]): Map<number, ParsedEdge[]> {
     }
   }
   return outgoing;
+}
+
+function edgeTargetByLabel(
+  outgoing: ReadonlyMap<number, ParsedEdge[]>,
+  nodeId: number,
+  label: string,
+): number | undefined {
+  return outgoing.get(nodeId)?.find((edge) => String(edge.nameOrIndex) === label)?.toId;
+}
+
+function hasCodeEdge(outgoing: ReadonlyMap<number, ParsedEdge[]>, nodeId: number): boolean {
+  return edgeTargetByLabel(outgoing, nodeId, 'code') !== undefined;
+}
+
+/**
+ * Port of DevTools' V8EventListener analysis: the callback_object_ (element
+ * edge "1") either is the handler function itself or wraps it. Mark the node
+ * that actually carries the `code` edge, falling back to the callback node.
+ */
+function collectEventHandlerIds(nodes: ParsedNode[], edges: ParsedEdge[]): Set<number> {
+  const outgoing = buildOutgoing(edges);
+  const eventHandlerIds = new Set<number>();
+  for (const node of nodes) {
+    if (node.name !== 'V8EventListener') continue;
+    const callbackId = edgeTargetByLabel(outgoing, node.id, '1');
+    if (callbackId === undefined) continue;
+    if (hasCodeEdge(outgoing, callbackId)) {
+      eventHandlerIds.add(callbackId);
+      continue;
+    }
+
+    let foundChildWithCode = false;
+    for (const edge of outgoing.get(callbackId) ?? []) {
+      if (hasCodeEdge(outgoing, edge.toId)) {
+        eventHandlerIds.add(edge.toId);
+        foundChildWithCode = true;
+        break;
+      }
+    }
+    if (!foundChildWithCode) eventHandlerIds.add(callbackId);
+  }
+  return eventHandlerIds;
 }
 
 function findRoots(nodes: ParsedNode[], edges: ParsedEdge[]): ParsedNode[] {
@@ -243,26 +287,30 @@ export function applyHeapFilter(
         supported: true,
         limitations: [],
       };
-    case 'objectsRetainedByDetachedDomNodes':
+    case 'objectsRetainedByDetachedDomNodes': {
+      const hasDetachednessField = nodes.some((node) => typeof node.detachedness === 'number');
       return {
         matchedIds: collectRetained(nodes, edges, { blockNode: isDetachedDomNode }),
         supported: true,
-        limitations: [DETACHED_DOM_LIMITATION],
+        limitations: hasDetachednessField ? [] : [DETACHED_DOM_LIMITATION],
       };
+    }
     case 'objectsRetainedByConsole':
       return {
         matchedIds: collectRetained(nodes, edges, { blockEdge: isConsoleEdge }),
         supported: true,
         limitations: [],
       };
-    case 'objectsRetainedByEventHandlers':
+    case 'objectsRetainedByEventHandlers': {
+      const eventHandlerIds = collectEventHandlerIds(nodes, edges);
       return {
         matchedIds: collectRetained(nodes, edges, {
-          blockNode: (node) => node.name === 'V8EventListener',
+          blockNode: (node) => eventHandlerIds.has(node.id),
         }),
         supported: true,
-        limitations: [EVENT_HANDLER_LIMITATION],
+        limitations: [],
       };
+    }
     default:
       return resolveNativeContextFilter(filterName, nodes, edges, objectId);
   }
