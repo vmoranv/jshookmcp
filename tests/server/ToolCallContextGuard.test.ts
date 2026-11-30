@@ -405,7 +405,11 @@ describe('ToolCallContextGuard', () => {
       const guard = new ToolCallContextGuard(() => null);
 
       // coverage_report was historically missing from the local excludes list.
-      expect(META_TOOL_NAMES.size).toBe(8);
+      // The set grows as meta-tools are added (11 as of plan); the contract is
+      // that every member is excluded, not that the set has a fixed size.
+      for (const required of ['search_tools', 'describe_tool', 'call_tool', 'coverage_report']) {
+        expect(META_TOOL_NAMES.has(required), `${required} is a meta-tool`).toBe(true);
+      }
       for (const name of META_TOOL_NAMES) {
         // Excluded tools are not tracked and never accumulate a repeat count.
         expect(guard.recordCall(name)).toBe(0);
