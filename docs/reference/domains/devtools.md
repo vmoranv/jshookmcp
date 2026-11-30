@@ -21,7 +21,7 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 - debugger + devtools
 - network + devtools
 
-## 工具清单（30）
+## 工具清单（34）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -30,6 +30,8 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 | `devtools_click` | 点击由可访问性 uid 指定的元素，或按视口坐标点击。两者同时提供时以 uid 为准。通过 CDP 派发鼠标按下/释放事件。 |
 | `devtools_fill` | 按 uid 设置 input、textarea 或 select（按 value 或文本匹配选项）的值，或替换 contenteditable 文本。派发 input 和 change 事件；不支持的元素返回 ok=false 而不报错。 |
 | `devtools_fill_form` | 一次调用填充多个元素，每个元素由可访问性 uid 指定。返回逐元素结果，单个字段失败不会中断其余字段。 |
+| `devtools_type_text` | 通过 CDP Input.insertText 向当前聚焦元素输入文本，触发 input 事件并驱动框架状态更新；可选随后按 Enter、Tab 或 Escape。没有可编辑元素聚焦时返回 PREREQUISITE。 |
+| `devtools_upload_files` | 通过 CDP DOM.setFileInputFiles 把浏览器本地路径附加到由 accessibility uid 定位的文件输入框。路径由浏览器解析而非服务端；非文件输入节点返回软失败。 |
 | `devtools_hover` | 将鼠标指针移到 uid 指定元素的中心，可触发仅悬停可见的 UI。需要来自最近一次快照的 uid。 |
 | `devtools_drag` | 将一个元素拖到另一个元素，按住左键并在两者中心之间插值移动鼠标。两个元素必须来自同一次快照。 |
 | `devtools_wait_for` | 轮询页面，直到某个给定文本与元素的可访问名称完全匹配或出现在 body 文本中。设置 visible 还要求元素有布局；超过期限时以 TIMEOUT 失败。 |
@@ -38,6 +40,8 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 | `devtools_get_css_styles` | 检查 DOM 节点的匹配规则、内联样式、计算样式和平台字体。节点可用本会话中已见过的可访问性 uid 或 CSS 选择器指定。计算样式截断为 200 条。 |
 | `devtools_screencast_start` | 通过持久 CDP 会话开始捕获页面帧并缓存在内存中。达到 maxFrames 或 durationMs 后自动停止；调用 devtools_screencast_stop 将帧持久化为 JSON 产物。需要活动页面。 |
 | `devtools_screencast_stop` | 停止一个或全部活动屏幕录制，并将缓存的帧持久化为 artifacts/captures 下的 JSON 产物。不传 recordingId 时停止所有活动录制。未知的录制 id 会被拒绝。 |
+| `devtools_set_logpoints` | 在当前页安装不暂停执行的 console 日志点。每个日志点通过带条件的 Debugger 断点在某脚本位置打印表达式，条件始终返回 false 使执行自动继续。调用会替换本工具此前安装的全部日志点；传空数组可仅清除。单条失败会逐条报告，不影响其他条目生效。 |
+| `devtools_screenshot` | 将当前页截图保存为 PNG 或 JPEG 产物。可按 devtools_snapshot 的 uid 截取单个节点、截取整页可滚动区域，或截取当前视口（默认）。返回产物路径与像素尺寸；需有活动页面。 |
 | `devtools_extensions_list` | 列出浏览器中已加载的解包扩展及其 id、名称、版本、路径和启用状态。使用实验性 Extensions CDP 域；从 Web Store 安装的扩展不包含在内。 |
 | `devtools_extensions_install` | 从本地绝对目录安装解包的 Chrome 扩展并返回其 id。扩展会保持加载，直到被卸载或浏览器关闭。 |
 | `devtools_extensions_uninstall` | 按 id 卸载已加载的解包扩展。卸载会改变浏览器状态；磁盘上的扩展文件保持不变。 |

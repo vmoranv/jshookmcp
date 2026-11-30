@@ -21,7 +21,7 @@ Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emula
 - debugger + devtools
 - network + devtools
 
-## Full tool list (30)
+## Full tool list (34)
 
 | Tool | Description |
 | --- | --- |
@@ -30,6 +30,8 @@ Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emula
 | `devtools_click` | Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events. |
 | `devtools_fill` | Set the value of an input, textarea, or select (option matched by value or text) or replace contenteditable text, addressed by uid. Dispatches input and change events; unsupported elements return ok=false instead of failing. |
 | `devtools_fill_form` | Fill several elements in one call, each addressed by an accessibility uid. Returns per-element results; a failing field does not abort the remaining fields. |
+| `devtools_type_text` | Insert text into the currently focused element via CDP Input.insertText, so input events fire and framework state updates. Optionally press Enter, Tab, or Escape afterwards. Fails with PREREQUISITE when nothing editable is focused. |
+| `devtools_upload_files` | Attach browser-local file paths to a file input addressed by an accessibility uid, via CDP DOM.setFileInputFiles. Paths are resolved by the browser, not the server; non-file-input nodes return a soft failure. |
 | `devtools_hover` | Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI. Requires a uid from the latest snapshot. |
 | `devtools_drag` | Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot. |
 | `devtools_wait_for` | Poll the page until one of the given texts matches an element accessible name exactly or appears in the body text. Set visible to also require layout; the call fails with TIMEOUT when the deadline passes. |
@@ -38,6 +40,8 @@ Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emula
 | `devtools_get_css_styles` | Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The computed style is truncated to 200 entries. |
 | `devtools_screencast_start` | Start capturing page frames over a persistent CDP session and buffer them in memory. Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to persist the frames as a JSON artifact. Requires an active page. |
 | `devtools_screencast_stop` | Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures. Without recordingId every active recording is stopped. Unknown recording ids are rejected. |
+| `devtools_set_logpoints` | Install non-pausing console logpoints on the active page. Each logpoint logs an expression at a script location via a Debugger breakpoint condition that always resumes execution. The call replaces every logpoint previously installed by this tool on the page; pass an empty array to remove them without installing new ones. Individual entries that fail are reported without discarding the ones that applied. |
+| `devtools_screenshot` | Capture the active page as a PNG or JPEG image artifact. Target an accessibility node by uid, the full scrollable page, or the current viewport (default). Returns the artifact path plus the captured pixel dimensions. Requires an active page. |
 | `devtools_extensions_list` | List unpacked extensions loaded in the browser with id, name, version, path and enabled state. Uses the experimental Extensions CDP domain; extensions installed from the Web Store are not included. |
 | `devtools_extensions_install` | Install an unpacked Chrome extension from an absolute local directory and return its id. The extension stays loaded until it is uninstalled or the browser closes. |
 | `devtools_extensions_uninstall` | Uninstall a loaded unpacked extension by id. Unloading changes browser state; the extension's files on disk are left untouched. |

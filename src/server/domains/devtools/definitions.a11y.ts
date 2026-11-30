@@ -81,6 +81,36 @@ export const a11yToolDefinitions: Tool[] = [
       .destructive()
       .openWorld(),
   ),
+  tool('devtools_type_text', (t) =>
+    t
+      .desc(
+        'Insert text into the currently focused element via CDP Input.insertText, so input ' +
+          'events fire and framework state updates. Optionally press Enter, Tab, or Escape ' +
+          'afterwards. Fails with PREREQUISITE when nothing editable is focused.',
+      )
+      .string('text', 'Text to insert into the focused element.')
+      .enum('submitKey', ['Enter', 'Tab', 'Escape'], 'Key to press after inserting the text.')
+      .required('text')
+      .destructive()
+      .openWorld(),
+  ),
+  tool('devtools_upload_files', (t) =>
+    t
+      .desc(
+        'Attach browser-local file paths to a file input addressed by an accessibility uid, ' +
+          'via CDP DOM.setFileInputFiles. Paths are resolved by the browser, not the server; ' +
+          'non-file-input nodes return a soft failure.',
+      )
+      .string('uid', 'Accessibility uid of a file input from the latest devtools_snapshot.')
+      .array(
+        'filePaths',
+        { type: 'string' },
+        'Non-empty list of file paths as the browser sees them (absolute paths).',
+      )
+      .required('uid', 'filePaths')
+      .destructive()
+      .openWorld(),
+  ),
   tool('devtools_hover', (t) =>
     t
       .desc(

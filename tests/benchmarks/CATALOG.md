@@ -1,6 +1,6 @@
 # Tool Benchmark Catalog
 
-776 tools across 37 registry domains → their benchmark sources.
+787 tools across 37 registry domains → their benchmark sources.
 
 Legend: **[外部]** = public benchmark / spec / official test vectors that can quantifiably
 evaluate the tool category. **[自制]** = homemade fixture suite (ground truth designed by us).
@@ -10,7 +10,7 @@ evaluate the tool category. **[自制]** = homemade fixture suite (ground truth 
 
 Runnable suites and their live case/pass/skip counts: **see `artifacts/benchmarks/scorecard.json` (`generatedAt`)** — this catalog does not hand-copy counts. The 2026-11-12 evaluation campaign added contract cases for many browser/CDP/network/memory/process tools; the A-phase (2026-11-15) then split those into `semantic` / `contract` / `adversarial` buckets and made `debt` penalize only missing semantic coverage. **"99.3% measured" was a coverage figure, not a quality figure.** Current per-tool counts: `artifacts/benchmarks/per-tool-scorecard.json` → `stats.semanticCovered` / `stats.contractOnly`. The 5 Win32 memory gates still need a product decision.
 **Per-tool scorecard**: `artifacts/benchmarks/per-tool-scorecard.{md,json}` gives every one of the
-776 tools NATIVE metrics — no composite score, no letter grades; each column keeps its own unit:
+787 tools NATIVE metrics — no composite score, no letter grades; each column keeps its own unit:
 
 | Column | Unit | Measured by |
 |---|---|---|
@@ -56,7 +56,7 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[自制] ✅** `binary-instrument` suite: entropy profile region separation (Shannon bounds), strings ASCII/UTF-16LE extraction + regex filter, DEX magic scan (`dex\n035\0`), custom packer-signature matching (dirPath mode), empty default signature table contract.
 - **[自制] ✅** (2026-11-11, +13 offline tools): `binary_instrument_capabilities`, `get_available_plugins`, `frida_list_sessions`, `frida_generate_script`, `generate_hooks`, `export_hook_script`, `apk_native_libs_list`, `apk_manifest_dump`, `apk_manifest_query`, `apk_static_triage`, `apk_dex_intake`, `apk_signing_block_parse`, `binary_key_extract` (synthetic stored-ZIP APK + high-entropy 32B key blob).
 
-## devtools (30 tools)
+## devtools (34 tools)
 
 - **[外部]** [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) — method/param semantics for the wrapped domains (Accessibility, Emulation, CSS, Page screencast, Extensions, PWA, WebMCP, WebAuthn). 📋
 - **[外部]** [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) — upstream 63-tool surface used as the parity checklist; no public quality benchmark. 📋
@@ -185,7 +185,7 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[外部]** [Unicorn engine](https://github.com/unicorn-engine/unicorn) test suite + [capstone](https://github.com/capstone-engine/capstone) arm64 tests — full ISA/disassembler parity. 📋
 - **[自制]** GDB RSP packet roundtrip (RFC 5.1 examples). 📋
 
-## network (38 tools) — ✅ suite `network-fingerprint` (offline subset)
+## network (39 tools) — ✅ suite `network-fingerprint` (offline subset)
 
 - **[外部] ✅** RFC 8446 §4.1.2 ClientHello layout (hand-built) + JA3 string structure + [JA4 canonical form](https://github.com/FoxIO-LLC/ja4) (FoxIO publishes pcap-backed test cases under `technical_details/` for full parity). 📋
 - **[外部] ✅** RFC 9113/7540 SETTINGS + WINDOW_UPDATE frame layout; Akamai HTTP/2 fingerprint canonical `<settings>|<wu>|<prio>` shape.
@@ -285,7 +285,7 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[自制] ✅** XOR involutivity, entropy step, beautify semantic preservation (executes + observable behavior), crypto sandbox fidelity + implementation equivalence.
 - **[自制] ✅** (2026-11-11) `ast_transform_preview` (constant folding + dead-code removal + diff), `ast_transform_chain` (in-memory chain registration), `ast_transform_apply` (inline AST transform execution + stats); `crypto_extract_standalone` requires a live browser page.
 
-## v8-inspector (21 tools) — ✅ suite `v8-inspector-heap`
+## v8-inspector (30 tools) — ✅ suite `v8-inspector-heap`
 
 - **[自制] ✅** `v8-inspector-heap` suite: synthetic V8 heapsnapshot fixtures testing class histogram generation, snapshot structural diff, dominator-tree retainer tracing, and object pair comparison.
 - **[自制] ✅** (2026-11-11) `v8_heap_find_leaks` (dominator leak candidate detection), `v8_function_retained` (retained object filter), `v8_heap_snapshot_export` (`.heapsnapshot` artifact export), `v8_heap_snapshot_delete` (in-memory & disk drop).

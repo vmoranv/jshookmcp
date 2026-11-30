@@ -68,7 +68,7 @@
 
 大多数面向 JS 分析的 MCP 服务器只暴露少量手写工具，或者只封装一个浏览器引擎。jshook 更接近 **面向前端逆向工程的操作系统**——37 个自发现域、搜索优先的元工具控制 token 开销、以及能在页面崩溃和会话中断时恢复的运行时：
 
-- **搜索优先、档位可调。** `search` 档加载约 3K token 的工具元数据；`full` 档一次性暴露全部 776 个工具，约 114K token（2026-11-30 实测——该值随工具总数增长，工具目录变大后需重新测量）。智能体按任务复杂度逐级提升：`search` → `workflow` → `full`，避免在第一轮就淹没在 schema 海洋里。
+- **搜索优先、档位可调。** `search` 档加载约 3K token 的工具元数据；`full` 档一次性暴露全部 787 个工具，约 116K token（2026-11-30 实测——该值随工具总数增长，工具目录变大后需重新测量）。智能体按任务复杂度逐级提升：`search` → `workflow` → `full`，避免在第一轮就淹没在 schema 海洋里。
 - **运行时恢复与会话隔离。** Streamable HTTP 会话在重连后恢复已激活域、浏览器 attach 状态、coverage 状态；浏览器侧会话状态按客户端隔离，两个智能体不会互相踩对方的 CDP 会话。
 - **全栈浏览器自动化。** Chromium 与 Camoufox 通过 CDP 控制，内置反检测；显式输入驱动的 CAPTCHA 求解（不内置页面/特征探测）；按需生成自签名 HTTPS 拦截 CA；HTTP/2 帧级构造。
 - **真正的逆向工程，不是字符串搜索。** wabt WASM 反汇编（`wasm2wat` / `wasm-decompile` / `wasm-objdump`）、Frida/Ghidra/IDA 桥接、原生 FFI 扫描、硬件断点、PE 内省、GraphQL/Burp Suite 代理桥接、AST 变换——而不是把单条正则塞进工具里。
@@ -82,7 +82,7 @@
 
 | 能力域 | 亮点 |
 | --- | --- |
-| **工具档位** | `search`（约 3K token，BM25 词法排序）· `workflow`（复合脚本）· `full`（全部 776 工具） |
+| **工具档位** | `search`（约 3K token，BM25 词法排序）· `workflow`（复合脚本）· `full`（全部 787 工具） |
 | **浏览器自动化** | Chromium 与 Camoufox · CDP 附着已有目标 · 反检测预设 · 显式输入 CAPTCHA 求解 · 弹窗、下载、权限、协议拦截器 |
 | **Chrome DevTools 对齐** | 可访问性树快照 + uid 寻址的 click/fill/hover/drag · Emulation 矩阵 · CSS 检查 · screencast · 扩展/PWA/WebMCP/WebAuthn · 性能洞察 · Lighthouse · 白名单 `devtools_cdp_send` 网关 |
 | **网络拦截** | HTTP/1.1 + HTTP/2 帧级构造 · MITM 代理自动生成 CA · WebSocket 抓包 · GraphQL 自省辅助 · Burp Suite 桥接 |
@@ -230,7 +230,7 @@ OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer <token>"
 
 <!-- metadata-sync:start -->
 - 包版本：`0.4.9`
-- 内置工具数：`776`
+- 内置工具数：`787`
 - 域列表：`adb-bridge`, `binary-instrument`, `browser`, `canvas`, `coordination`, `core`, `cross-domain`, `dart-inspector`, `debugger`, `devtools`, `encoding`, `exploit-dev`, `extension-registry`, `graphql`, `instrumentation`, `maintenance`, `memory`, `mojo-ipc`, `native-bridge`, `native-emulator`, `network`, `platform`, `process`, `protocol-analysis`, `proxy`, `session`, `sourcemap`, `streaming`, `syscall-hook`, `tasks`, `tls-inspector`, `trace`, `transform`, `v8-inspector`, `wasm`, `webgpu`, `workflow`
 - 说明：以上数据由运行时 registry 动态生成，不要手改计数。
 <!-- metadata-sync:end -->
@@ -245,7 +245,7 @@ OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer <token>"
 - **延迟初始化** — Handler 在首次调用时实例化，而非启动时预加载。
 - **BM25 搜索** — `search_tools` 采用 RRF 融合与规则化词法重排。
 - **MCP `ToolAnnotations`** — 每个工具携带 `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`。
-- **档位阶梯** — `search`（约 3K token）→ `workflow`（复合脚本）→ `full`（全部 776 工具）。
+- **档位阶梯** — `search`（约 3K token）→ `workflow`（复合脚本）→ `full`（全部 787 工具）。
 - **传输对称** — stdio 与 Streamable HTTP 暴露相同工具面；按客户端隔离会话。
 
 详见 [架构指南](https://vmoranv.github.io/jshookmcp/guide/best-practices.html) 与 [配置参考](https://vmoranv.github.io/jshookmcp/guide/configuration.html)。

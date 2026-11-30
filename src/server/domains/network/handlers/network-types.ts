@@ -14,6 +14,22 @@ export const EXCLUDED_RESOURCE_TYPES = new Set([
   'Ping',
 ]);
 
+/**
+ * Every static resource type (lower-cased for case-insensitive matching).
+ * Used by the explicit `includeStatic=false` opt-out, which is wider than the
+ * legacy default exclusion above: it also drops TextTrack and Other.
+ */
+export const STATIC_RESOURCE_TYPES: Readonly<Record<string, true>> = {
+  image: true,
+  font: true,
+  stylesheet: true,
+  media: true,
+  manifest: true,
+  ping: true,
+  texttrack: true,
+  other: true,
+};
+
 /** Priority order for smart sorting (lower = higher priority). */
 export const TYPE_SORT_PRIORITY: Record<string, number> = {
   XHR: 0,

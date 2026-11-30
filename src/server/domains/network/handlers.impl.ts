@@ -82,6 +82,9 @@ export class AdvancedToolHandlers {
   handleNetworkMonitor = (args: Record<string, unknown>) => this.core.handleNetworkMonitor(args);
   handleNetworkGetRequests = (args: Record<string, unknown>) =>
     this.core.handleNetworkGetRequests(args);
+  // fallow-ignore-next-line unused-class-member
+  handleNetworkGetRequest = (args: Record<string, unknown>) =>
+    this.core.handleNetworkGetRequest(args);
   handleNetworkGetResponseBody = (args: Record<string, unknown>) =>
     this.core.handleNetworkGetResponseBody(args);
   handleNetworkGetStats = (args: Record<string, unknown>) => this.core.handleNetworkGetStats(args);

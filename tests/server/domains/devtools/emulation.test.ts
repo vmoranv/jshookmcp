@@ -102,6 +102,13 @@ interface EmulatePayload extends BasePayload {
     visionDeficiency: string;
     touch: boolean;
     scriptExecutionDisabled: boolean;
+    viewport: {
+      width: number;
+      height: number;
+      deviceScaleFactor: number;
+      isMobile: boolean;
+      hasTouch: boolean;
+    } | null;
   };
 }
 
@@ -158,6 +165,7 @@ describe('devtools_emulate', () => {
       visionDeficiency: 'none',
       touch: false,
       scriptExecutionDisabled: false,
+      viewport: null,
     });
     expect(fake.send).toHaveBeenCalledWith('Emulation.setEmulatedMedia', { features: [] });
     expect(fake.send).toHaveBeenCalledWith('Emulation.setCPUThrottlingRate', { rate: 1 });
@@ -176,6 +184,7 @@ describe('devtools_emulate', () => {
     expect(fake.send).toHaveBeenCalledWith('Emulation.setScriptExecutionDisabled', {
       value: false,
     });
+    expect(fake.send).toHaveBeenCalledWith('Emulation.clearDeviceMetricsOverride');
     // Overrides are session-scoped: the session must stay attached.
     expect(fake.detach).not.toHaveBeenCalled();
   });
@@ -251,6 +260,55 @@ describe('devtools_emulate', () => {
     expect(payload.applied.colorScheme).toBe('dark');
     expect(payload.applied.forcedColors).toBe('active');
     expect(payload.applied.timezone).toBe('Europe/Paris');
+  });
+
+  it('applies a viewport override and clears it when omitted', async () => {
+    const fake = createFakeSession();
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<EmulatePayload>(handleDevtoolsEmulate, ctx, {
+      viewport: {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        isMobile: true,
+        hasTouch: true,
+      },
+    });
+
+    expect(payload.success).toBe(true);
+    expect(fake.send).toHaveBeenCalledWith('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    expect(fake.send).toHaveBeenCalledWith('Emulation.setTouchEmulationEnabled', {
+      enabled: true,
+      maxTouchPoints: 5,
+    });
+    expect(payload.applied.viewport).toEqual({
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    await call<EmulatePayload>(handleDevtoolsEmulate, ctx, {});
+    expect(fake.send).toHaveBeenCalledWith('Emulation.clearDeviceMetricsOverride');
+  });
+
+  it('rejects an invalid viewport', async () => {
+    const fake = createFakeSession();
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<EmulatePayload>(handleDevtoolsEmulate, ctx, {
+      viewport: { width: 0, height: 844 },
+    });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('VALIDATION');
   });
 
   it('accepts a geolocation object with accuracy', async () => {

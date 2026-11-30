@@ -4468,6 +4468,10 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'number',
             description: 'Tab index',
           },
+          pageId: {
+            type: 'string',
+            description: 'Stable pageId from browser_list_tabs (preferred over index)',
+          },
           urlPattern: {
             type: 'string',
             description: 'URL substring match',
@@ -5818,22 +5822,46 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'console_get_logs',
-      description: 'Retrieve captured console logs with type and time filters.',
+      description: 'Retrieve captured console logs with type, time, and pagination filters.',
       inputSchema: {
         type: 'object',
         properties: {
           type: {
             type: 'string',
             enum: ['log', 'warn', 'error', 'info', 'debug'],
-            description: 'Log type filter',
+            description: 'Single log type filter',
+          },
+          types: {
+            type: 'array',
+            items: {
+              type: 'string',
+              enum: ['log', 'warn', 'error', 'info', 'debug', 'trace', 'dir', 'table'],
+            },
+            description: 'Log type filters (union with type; empty means no type filter)',
           },
           limit: {
             type: 'number',
-            description: 'Max logs',
+            description: 'Max logs (legacy; used as page size when pageSize is omitted)',
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Page size (1-1000)',
+            minimum: 1,
+            maximum: 1000,
+          },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page index',
+            minimum: 0,
           },
           since: {
             type: 'number',
             description: 'Timestamp filter',
+          },
+          includeStackTraces: {
+            type: 'boolean',
+            description: 'Include stack traces on messages (default false)',
+            default: false,
           },
         },
       },
@@ -8130,6 +8158,34 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Disable JavaScript execution on the page',
             default: false,
           },
+          viewport: {
+            description:
+              'Viewport metrics override (width/height required). Omit to clear the override and return to the window size.',
+            type: 'object',
+            properties: {
+              width: {
+                type: 'number',
+                description: 'Viewport width in CSS pixels (1-10000)',
+              },
+              height: {
+                type: 'number',
+                description: 'Viewport height in CSS pixels (1-10000)',
+              },
+              deviceScaleFactor: {
+                type: 'number',
+                description: 'Device scale factor (default 1)',
+              },
+              isMobile: {
+                type: 'boolean',
+                description: 'Emulate mobile metrics (default false)',
+              },
+              hasTouch: {
+                type: 'boolean',
+                description: 'Emulate touch support (default false)',
+              },
+            },
+            required: ['width', 'height'],
+          },
         },
       },
       annotations: {
@@ -8748,6 +8804,97 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_screenshot',
+      description:
+        'Capture the active page as a PNG or JPEG image artifact. Target an accessibility node by uid, the full scrollable page, or the current viewport (default). Returns the artifact path plus the captured pixel dimensions. Requires an active page.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: {
+            type: 'string',
+            description: 'Accessibility uid from devtools_snapshot. Captures only that node.',
+          },
+          fullPage: {
+            type: 'boolean',
+            description: 'Capture the full scrollable page instead of the viewport.',
+            default: false,
+          },
+          format: {
+            type: 'string',
+            enum: ['png', 'jpeg'],
+            description: 'Image format',
+            default: 'png',
+          },
+          quality: {
+            type: 'number',
+            description: 'JPEG quality (0-100). Ignored for PNG.',
+            minimum: 0,
+            maximum: 100,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_set_logpoints',
+      description:
+        'Install non-pausing console logpoints on the active page. Each logpoint logs an expression at a script location via a Debugger breakpoint condition that always resumes execution. The call replaces every logpoint previously installed by this tool on the page; pass an empty array to remove them without installing new ones. Individual entries that fail are reported without discarding the ones that applied.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          logpoints: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                url: {
+                  type: 'string',
+                  description: 'Exact URL of the script to instrument.',
+                },
+                urlRegex: {
+                  type: 'string',
+                  description: 'Regex matched against script URLs. Provide instead of `url`.',
+                },
+                lineNumber: {
+                  type: 'number',
+                  description: '1-based line number in the script.',
+                },
+                columnNumber: {
+                  type: 'number',
+                  description: 'Optional 1-based column number in the script.',
+                },
+                expression: {
+                  type: 'string',
+                  description: 'Expression evaluated and passed to console.log on every hit.',
+                },
+              },
+              required: ['lineNumber', 'expression'],
+            },
+            description:
+              'Logpoints to install. Exactly one of url/urlRegex per entry; empty array clears.',
+          },
+        },
+        required: ['logpoints'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_snapshot',
       description:
         'Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.',
@@ -8781,6 +8928,66 @@ export const GENERATED_TOOL_CATALOG = [
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_type_text',
+      description:
+        'Insert text into the currently focused element via CDP Input.insertText, so input events fire and framework state updates. Optionally press Enter, Tab, or Escape afterwards. Fails with PREREQUISITE when nothing editable is focused.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: {
+            type: 'string',
+            description: 'Text to insert into the focused element.',
+          },
+          submitKey: {
+            type: 'string',
+            enum: ['Enter', 'Tab', 'Escape'],
+            description: 'Key to press after inserting the text.',
+          },
+        },
+        required: ['text'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_upload_files',
+      description:
+        'Attach browser-local file paths to a file input addressed by an accessibility uid, via CDP DOM.setFileInputFiles. Paths are resolved by the browser, not the server; non-file-input nodes return a soft failure.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: {
+            type: 'string',
+            description: 'Accessibility uid of a file input from the latest devtools_snapshot.',
+          },
+          filePaths: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description: 'Non-empty list of file paths as the browser sees them (absolute paths).',
+          },
+        },
+        required: ['uid', 'filePaths'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true,
       },
@@ -21823,6 +22030,49 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'network_get_request',
+      description:
+        'Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          requestId: {
+            type: 'string',
+            description: 'Request ID (from network_get_requests)',
+          },
+          includeBody: {
+            type: 'boolean',
+            description: 'Include the response body (bounded by bodyMaxSize)',
+            default: true,
+          },
+          bodyMaxSize: {
+            type: 'number',
+            description: 'Maximum response body size in bytes',
+            default: 100000,
+            minimum: 1,
+            maximum: 20000000,
+          },
+        },
+        required: ['requestId'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'network',
+    sceneKeywords: [
+      'inspect a single request',
+      'show request headers and cookies',
+      'request detail with response body',
+      'inspect request and response headers',
+      'read cookies for one request',
+    ],
+  },
+  {
+    tool: {
       name: 'network_get_requests',
       description: 'Get captured network requests.',
       inputSchema: {
@@ -21895,6 +22145,31 @@ export const GENERATED_TOOL_CATALOG = [
             description:
               'Deduplicate URLs by stripping query params and normalizing path segments (UUIDs/IDs → {id}). Returns unique endpoint patterns with counts instead of individual requests.',
             default: false,
+          },
+          resourceTypes: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description:
+              'Only keep these resource types (case-insensitive), e.g. ["xhr","fetch","document"].',
+          },
+          pageIdx: {
+            type: 'number',
+            description: '0-based page index (alias of offset; wins when both are given)',
+            minimum: 0,
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Results per page (alias of limit; wins when both are given)',
+            minimum: 1,
+            maximum: 1000,
+          },
+          includeStatic: {
+            type: 'boolean',
+            description:
+              'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)',
+            default: true,
           },
         },
       },
@@ -29645,6 +29920,53 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'v8_heap_class_nodes',
+      description:
+        'List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size (descending). Each row carries id, name, type, shallow size, retained size, and outgoing edge count. Match is exact; use v8_heap_query_objects for pattern matching. Reads the in-memory snapshot cache only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          className: {
+            type: 'string',
+            description: 'Exact class/constructor name, e.g. "Array" or "Detached HTMLDivElement"',
+          },
+          minRetainedSize: {
+            type: 'number',
+            description: 'Minimum retained size in bytes (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum nodes to return (default 100, max 1000)',
+            default: 100,
+            minimum: 1,
+            maximum: 1000,
+          },
+          offset: {
+            type: 'number',
+            description: 'Number of matching nodes to skip (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+        },
+        required: ['snapshotId', 'className'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+  },
+  {
+    tool: {
       name: 'v8_heap_diff',
       description: 'Compare two heap snapshots to find allocation changes.',
       inputSchema: {
@@ -29681,9 +30003,37 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'v8_heap_dominators',
+      description:
+        'Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one below it, with shallow/retained size and chainDepth (0 for the queried node). The chain ends at the dominator-tree root and reveals which single owner retains the queried object. Reads the in-memory snapshot cache only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          nodeId: {
+            type: 'number',
+            description: 'Node ID to trace',
+          },
+        },
+        required: ['snapshotId', 'nodeId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+  },
+  {
+    tool: {
       name: 'v8_heap_duplicate_strings',
       description:
-        'Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Reads the in-memory snapshot cache only.',
+        'Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Set maxNodeIds>0 to include that many node ids per group; offset pages through the ranked groups. Reads the in-memory snapshot cache only.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -29709,6 +30059,20 @@ export const GENERATED_TOOL_CATALOG = [
             default: 50,
             minimum: 1,
             maximum: 500,
+          },
+          maxNodeIds: {
+            type: 'number',
+            description:
+              'Maximum node ids to include per group (default 0 = omit node ids; max 1000)',
+            default: 0,
+            minimum: 0,
+            maximum: 1000,
+          },
+          offset: {
+            type: 'number',
+            description: 'Number of ranked groups to skip (default: 0)',
+            default: 0,
+            minimum: 0,
           },
         },
         required: ['snapshotId'],
@@ -29757,6 +30121,77 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'v8_heap_query_objects',
+      description:
+        'Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (case-insensitive substring), type, minRetainedSize, propertyName (substring matched against outgoing edge labels), and isDetached. Results are paginated and sorted by retainedSize (default), selfSize, or name. Reads the in-memory snapshot cache only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          className: {
+            type: 'string',
+            description: 'Case-insensitive regex matched against the node class/name',
+          },
+          nameIncludes: {
+            type: 'string',
+            description: 'Case-insensitive substring matched against the node name',
+          },
+          type: {
+            type: 'string',
+            description: 'Exact heap node type, e.g. "object", "closure", or "string"',
+          },
+          propertyName: {
+            type: 'string',
+            description:
+              'Case-insensitive substring matched against outgoing edge labels (property names)',
+          },
+          isDetached: {
+            type: 'boolean',
+            description: 'true = only detached nodes, false = exclude detached nodes',
+          },
+          minRetainedSize: {
+            type: 'number',
+            description: 'Minimum retained size in bytes (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          sortBy: {
+            type: 'string',
+            enum: ['retainedSize', 'selfSize', 'name'],
+            description:
+              'Sort field: retainedSize or selfSize descending, name ascending (default: retainedSize)',
+            default: 'retainedSize',
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum nodes to return (default 50, max 1000)',
+            default: 50,
+            minimum: 1,
+            maximum: 1000,
+          },
+          offset: {
+            type: 'number',
+            description: 'Number of matching nodes to skip (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+        },
+        required: ['snapshotId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+  },
+  {
+    tool: {
       name: 'v8_heap_retainers',
       description:
         'Trace retainer chains from suspect leak objects back to GC roots. For each nodeId, walks the immediate-dominator chain to produce a "what keeps it alive" path: leaf → ... → GC root. Each step includes nodeId, name, className, shallowSize, retainedSize, and distance from the leaf. Use after v8_heap_find_leaks or v8_heap_snapshot_analyze to understand why a specific object is not being collected.',
@@ -29790,6 +30225,46 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'v8-inspector',
     sceneKeywords: ['who references this object', 'retention chain', 'retainer chain'],
+  },
+  {
+    tool: {
+      name: 'v8_heap_retaining_paths',
+      description:
+        'Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at a root; each later entry carries the edge label on the retainer that points at the previous entry. Bounded by maxDepth hops and maxPaths results. Reads the in-memory snapshot cache only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          nodeId: {
+            type: 'number',
+            description: 'Node ID to trace back to a root',
+          },
+          maxDepth: {
+            type: 'number',
+            description: 'Maximum reference hops per path (default 10)',
+            default: 10,
+            minimum: 1,
+          },
+          maxPaths: {
+            type: 'number',
+            description: 'Maximum paths to return (default 10)',
+            default: 10,
+            minimum: 1,
+          },
+        },
+        required: ['snapshotId', 'nodeId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
   },
   {
     tool: {
@@ -29938,7 +30413,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_snapshot_edges',
       description:
-        "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Reads the in-memory snapshot cache only — capture a snapshot in this session first.",
+        "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/pageIdx refine large edge sets; retained-size work is only performed when requested. Reads the in-memory snapshot cache only — capture or import a snapshot in this session first.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -29963,6 +30438,29 @@ export const GENERATED_TOOL_CATALOG = [
             default: 100,
             minimum: 1,
             maximum: 1000,
+          },
+          sortBy: {
+            type: 'string',
+            enum: ['retainedSize', 'selfSize', 'name'],
+            description:
+              'Sort by neighbor retainedSize or selfSize (descending) or neighbor name (ascending); when set, rows also carry selfSize and retainedSize',
+          },
+          excludePrimitives: {
+            type: 'boolean',
+            description:
+              'Exclude edges whose neighbor is a primitive value node (string/number/bigint/…) (default: false)',
+          },
+          minRetainedSize: {
+            type: 'number',
+            description:
+              'Only keep edges whose neighbor retained size is at least this many bytes (default: 0)',
+            minimum: 0,
+          },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page index, where a page holds `limit` rows (default: 0)',
+            default: 0,
+            minimum: 0,
           },
         },
         required: ['snapshotId', 'nodeId'],
@@ -30000,6 +30498,36 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'v8-inspector',
     sceneKeywords: ['save heap snapshot to file', 'export the dump', 'export the heap snapshot'],
+  },
+  {
+    tool: {
+      name: 'v8_heap_snapshot_import',
+      description:
+        'Import an external .heapsnapshot file into the in-memory snapshot cache so every heap query tool (analyze/edges/duplicates/retainers/…) accepts the returned snapshotId without a CDP session. Accepts the standard single-JSON-document format written by Chrome DevTools / Node.js and the NDJSON line format. The file is read in place — it is NOT copied into artifacts/ — and is capped at 512 MB. Use v8_heap_snapshot_release to evict it from memory afterwards.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filePath: {
+            type: 'string',
+            description:
+              'Absolute path to the .heapsnapshot file, or a path relative to the server process cwd',
+          },
+          snapshotId: {
+            type: 'string',
+            description:
+              'Optional snapshot ID to store the import under (default: heap-import-<timestamp>)',
+          },
+        },
+        required: ['filePath'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
   },
   {
     tool: {
@@ -30051,6 +30579,30 @@ export const GENERATED_TOOL_CATALOG = [
       },
       annotations: {
         readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+  },
+  {
+    tool: {
+      name: 'v8_heap_snapshot_release',
+      description:
+        'Release one heap snapshot from the in-memory cache (the parity equivalent of DevTools close_heapsnapshot). Any persisted artifact is left on disk, so list/export still resolve it; heap query tools fail with NOT_FOUND until it is re-captured or re-imported. Returns released:false for an id that is not cached.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID to evict from the in-memory cache',
+          },
+        },
+        required: ['snapshotId'],
+      },
+      annotations: {
+        readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
         openWorldHint: false,

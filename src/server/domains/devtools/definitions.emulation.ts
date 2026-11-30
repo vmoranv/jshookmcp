@@ -62,6 +62,19 @@ export const emulationToolDefinitions: Tool[] = [
       .boolean('scriptExecutionDisabled', 'Disable JavaScript execution on the page', {
         default: false,
       })
+      .prop('viewport', {
+        description:
+          'Viewport metrics override (width/height required). Omit to clear the override and return to the window size.',
+        type: 'object',
+        properties: {
+          width: { type: 'number', description: 'Viewport width in CSS pixels (1-10000)' },
+          height: { type: 'number', description: 'Viewport height in CSS pixels (1-10000)' },
+          deviceScaleFactor: { type: 'number', description: 'Device scale factor (default 1)' },
+          isMobile: { type: 'boolean', description: 'Emulate mobile metrics (default false)' },
+          hasTouch: { type: 'boolean', description: 'Emulate touch support (default false)' },
+        },
+        required: ['width', 'height'],
+      })
       .destructive()
       .openWorld(),
   ),

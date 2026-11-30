@@ -45,48 +45,40 @@ describe('ConsoleHandlers', () => {
     });
   });
 
-  it('gets logs, forwards filter args, and wraps the result with DetailedDataManager', async () => {
+  it('filters logs locally and wraps the result with DetailedDataManager', async () => {
     consoleMonitor.getLogs.mockReturnValue([
-      { type: 'error', text: 'boom' },
-      { type: 'warn', text: 'careful' },
+      { type: 'error', text: 'boom', timestamp: 2000 },
+      { type: 'warn', text: 'careful', timestamp: 500 },
     ]);
 
     const body = parseJson<BrowserStatusResponse>(
       await handlers.handleConsoleGetLogs({ type: 'error', limit: 25, since: 1000 }),
     );
 
-    expect(consoleMonitor.getLogs).toHaveBeenCalledWith({
-      type: 'error',
-      limit: 25,
-      since: 1000,
-    });
+    expect(consoleMonitor.getLogs).toHaveBeenCalledWith();
     expect(detailedDataManager.smartHandle).toHaveBeenCalledWith({
-      count: 2,
-      logs: [
-        { type: 'error', text: 'boom' },
-        { type: 'warn', text: 'careful' },
-      ],
+      count: 1,
+      total: 1,
+      pageIdx: 0,
+      pageSize: 25,
+      logs: [{ type: 'error', text: 'boom', timestamp: 2000 }],
     });
     expect(body.success).toBe(true);
     expect(body.wrapped).toEqual({
-      count: 2,
-      logs: [
-        { type: 'error', text: 'boom' },
-        { type: 'warn', text: 'careful' },
-      ],
+      count: 1,
+      total: 1,
+      pageIdx: 0,
+      pageSize: 25,
+      logs: [{ type: 'error', text: 'boom', timestamp: 2000 }],
     });
   });
 
-  it('passes undefined filters when log query args are omitted', async () => {
+  it('reads the full log buffer when log query args are omitted', async () => {
     consoleMonitor.getLogs.mockReturnValue([]);
 
     await handlers.handleConsoleGetLogs({});
 
-    expect(consoleMonitor.getLogs).toHaveBeenCalledWith({
-      type: undefined,
-      limit: undefined,
-      since: undefined,
-    });
+    expect(consoleMonitor.getLogs).toHaveBeenCalledWith();
   });
 
   it('executes console expressions and returns the result payload', async () => {

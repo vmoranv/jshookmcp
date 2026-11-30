@@ -3,10 +3,12 @@ import { NETWORK_SMART_HANDLE_THRESHOLD_BYTES } from '@src/constants';
 import type { ToolResponse } from '@server/types';
 import {
   EXCLUDED_RESOURCE_TYPES,
+  STATIC_RESOURCE_TYPES,
   TYPE_SORT_PRIORITY,
   DEFAULT_SORT_PRIORITY,
   isFiniteNumber,
   asOptionalString,
+  asOptionalStringArray,
   type NetworkRequestPayload,
 } from './network-types';
 import { parseNumberArg, parseBooleanArg } from './shared';
@@ -14,6 +16,16 @@ import { parseNumberArg, parseBooleanArg } from './shared';
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const LONG_HEX_RE = /\/[0-9a-f]{16,}(?=[/?#]|$)/gi;
 const NUMERIC_ID_RE = /\/\d{2,}(?=[/?#]|$)/g;
+
+/** Numeric argument that stays `undefined` when truly absent (defaults must not apply). */
+function parseOptionalFiniteNumber(value: unknown): number | undefined {
+  if (isFiniteNumber(value)) return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
 
 function normalizeUrlToPattern(rawUrl: string): string {
   try {
@@ -77,6 +89,10 @@ export interface RequestFilterOptions {
   fields?: string[];
   statusCode?: string;
   deduplicateUrls?: boolean;
+  /** Case-insensitive resource types to keep (e.g. ['xhr', 'fetch']). */
+  resourceTypes?: string[];
+  /** When false, drop every static resource type regardless of other filters. */
+  includeStatic?: boolean;
 }
 
 function hasAnyRequestFilter(filters: RequestFilterOptions): boolean {
@@ -87,7 +103,9 @@ function hasAnyRequestFilter(filters: RequestFilterOptions): boolean {
     filters.sinceTimestamp ||
     filters.sinceRequestId ||
     filters.tail ||
-    filters.statusCode
+    filters.statusCode ||
+    filters.includeStatic === false ||
+    (filters.resourceTypes && filters.resourceTypes.length > 0)
   );
 }
 
@@ -100,11 +118,22 @@ function filterRequestList(
   let filtered = requests;
   let excludedStaticCount = 0;
 
-  // Default type filtering: exclude static resources when no explicit filters are set
-  if (!hasAnyFilter) {
+  // Default type filtering: exclude static resources when no explicit filters are set.
+  // An explicit includeStatic=false widens that exclusion to every static type
+  // (including TextTrack/Other) and applies even alongside other filters.
+  if (filters.includeStatic === false) {
+    const beforeTypeFilter = filtered.length;
+    filtered = filtered.filter((r) => !STATIC_RESOURCE_TYPES[(r.type ?? '').toLowerCase()]);
+    excludedStaticCount = beforeTypeFilter - filtered.length;
+  } else if (!hasAnyFilter) {
     const beforeTypeFilter = filtered.length;
     filtered = filtered.filter((r) => !r.type || !EXCLUDED_RESOURCE_TYPES.has(r.type));
     excludedStaticCount = beforeTypeFilter - filtered.length;
+  }
+
+  if (filters.resourceTypes && filters.resourceTypes.length > 0) {
+    const wanted = new Set(filters.resourceTypes.map((type) => type.trim().toLowerCase()));
+    filtered = filtered.filter((req) => wanted.has((req.type ?? '').toLowerCase()));
   }
 
   // sinceRequestId filter
@@ -229,6 +258,8 @@ export function applyRequestFilters(
     fields,
     statusCode,
     deduplicateUrls,
+    resourceTypes,
+    includeStatic,
   } = filters;
   const originalCount = requests.length;
   const allUrls = requests.map((r) => r.url);
@@ -294,6 +325,8 @@ export function applyRequestFilters(
         tail,
         limit,
         offset,
+        ...(resourceTypes && resourceTypes.length > 0 ? { resourceTypes } : {}),
+        ...(includeStatic === false ? { includeStatic } : {}),
       },
       monitoring: {
         autoEnabled,
@@ -312,9 +345,13 @@ export function applyRequestFilters(
       ...(excludedStaticCount > 0 && {
         staticResourcesExcluded: excludedStaticCount,
         staticFilterNote:
-          `${excludedStaticCount} static resources (Image/Font/Stylesheet/Media) ` +
-          `excluded by default. Set any filter ` +
-          `to include all types.`,
+          includeStatic === false
+            ? `${excludedStaticCount} static resources ` +
+              `(Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other) ` +
+              `excluded because includeStatic=false.`
+            : `${excludedStaticCount} static resources (Image/Font/Stylesheet/Media) ` +
+              `excluded by default. Set any filter ` +
+              `to include all types.`,
       }),
       ...(originalCount > 100 &&
         !hasAnyFilter && {
@@ -380,22 +417,38 @@ export async function handleNetworkGetRequests(
     const tail = isFiniteNumber(args.tail) && args.tail > 0 ? Math.floor(args.tail) : undefined;
     const statusCode = asOptionalString(args.statusCode);
     const deduplicateUrls = parseBooleanArg(args.deduplicateUrls, false);
+    const includeStatic = parseBooleanArg(args.includeStatic, true);
+    const resourceTypes = asOptionalStringArray(args.resourceTypes)
+      ?.map((type) => type.trim().toLowerCase())
+      .filter((type) => type.length > 0);
     const rawFields = args.fields;
     const fields: string[] | undefined =
       Array.isArray(rawFields) && rawFields.length > 0
         ? rawFields.filter((f): f is string => typeof f === 'string')
         : undefined;
-    const limit = parseNumberArg(args.limit, {
-      defaultValue: 100,
-      min: 1,
-      max: 1000,
-      integer: true,
-    });
-    const offset = parseNumberArg(args.offset, {
-      defaultValue: 0,
-      min: 0,
-      integer: true,
-    });
+
+    // pageIdx/pageSize are aliases for offset/limit. When both forms are
+    // present the page form wins; pageIdx is interpreted against the effective
+    // page size, matching the upstream 0-based page contract.
+    const pageSize = parseOptionalFiniteNumber(args.pageSize);
+    const pageIdx = parseOptionalFiniteNumber(args.pageIdx);
+    const limit =
+      pageSize !== undefined
+        ? Math.min(1000, Math.max(1, Math.trunc(pageSize)))
+        : parseNumberArg(args.limit, {
+            defaultValue: 100,
+            min: 1,
+            max: 1000,
+            integer: true,
+          });
+    const offset =
+      pageIdx !== undefined
+        ? Math.max(0, Math.trunc(pageIdx)) * limit
+        : parseNumberArg(args.offset, {
+            defaultValue: 0,
+            min: 0,
+            integer: true,
+          });
 
     const requests = await getMergedRequests();
 
@@ -416,6 +469,8 @@ export async function handleNetworkGetRequests(
       autoEnabled: networkState.autoEnabled,
       fields,
       deduplicateUrls,
+      resourceTypes,
+      includeStatic,
     });
 
     const processedResult = await detailedDataManager.smartHandle(

@@ -75,7 +75,10 @@ const HOLDOUT: readonly SearchEvalCase[] = [
     title: 'blind: page image',
     query: 'grab an image of the current view',
     topK: 10,
-    expectations: [{ tool: 'page_screenshot', gain: 3 }],
+    expectations: [
+      { tool: 'page_screenshot', gain: 3 },
+      { tool: 'devtools_screenshot', gain: 3 },
+    ],
     idealTool: 'page_screenshot',
     tags: ['browser'],
   },

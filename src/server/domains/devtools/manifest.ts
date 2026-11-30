@@ -23,6 +23,8 @@ const registrations = defineMethodRegistrations<H, (typeof toolDefinitions)[numb
     { tool: 'devtools_click', method: 'handleDevtoolsClick' },
     { tool: 'devtools_fill', method: 'handleDevtoolsFill' },
     { tool: 'devtools_fill_form', method: 'handleDevtoolsFillForm' },
+    { tool: 'devtools_type_text', method: 'handleDevtoolsTypeText' },
+    { tool: 'devtools_upload_files', method: 'handleDevtoolsUploadFiles' },
     { tool: 'devtools_hover', method: 'handleDevtoolsHover' },
     { tool: 'devtools_drag', method: 'handleDevtoolsDrag' },
     { tool: 'devtools_wait_for', method: 'handleDevtoolsWaitFor' },
@@ -31,6 +33,8 @@ const registrations = defineMethodRegistrations<H, (typeof toolDefinitions)[numb
     { tool: 'devtools_get_css_styles', method: 'handleDevtoolsGetCssStyles' },
     { tool: 'devtools_screencast_start', method: 'handleDevtoolsScreencastStart' },
     { tool: 'devtools_screencast_stop', method: 'handleDevtoolsScreencastStop' },
+    { tool: 'devtools_set_logpoints', method: 'handleDevtoolsSetLogpoints' },
+    { tool: 'devtools_screenshot', method: 'handleDevtoolsScreenshot' },
     { tool: 'devtools_extensions_list', method: 'handleDevtoolsExtensionsList' },
     { tool: 'devtools_extensions_install', method: 'handleDevtoolsExtensionsInstall' },
     { tool: 'devtools_extensions_uninstall', method: 'handleDevtoolsExtensionsUninstall' },
@@ -77,6 +81,9 @@ async function ensure(ctx: MCPServerContext): Promise<H> {
           args: found.args,
           stackTrace: found.stackTrace,
         };
+      },
+      recordConsoleMessage: (message) => {
+        ctx.consoleMonitor?.recordExternalMessage(message);
       },
     });
   }

@@ -60,6 +60,8 @@ interface TabRegistryMock {
   reconcilePages: Mock<() => any[]>;
   setCurrentByIndex: Mock<(index: number) => { pageId: string; aliases: string[] }>;
   getTabByIndex: Mock<(index: number) => { pageId: string; aliases: string[] }>;
+  getTabById: Mock<(pageId: string) => { pageId: string; index: number; aliases: string[] } | null>;
+  listTabs: Mock<() => unknown[]>;
   getContextMeta: Mock<() => { pageId: string; tabIndex: number }>;
 }
 
@@ -102,6 +104,8 @@ function createMocks() {
       pageId: `page-${index}`,
       aliases: [`alias-${index}`],
     })),
+    getTabById: vi.fn(() => null),
+    listTabs: vi.fn(() => []),
     getContextMeta: vi.fn(() => ({ pageId: 'page-0', tabIndex: 0 })),
   };
 
@@ -745,6 +749,41 @@ describe('BrowserControlHandlers – handleBrowserSelectTab', () => {
     expect(body.networkMonitoringEnabled).toBe(false);
     expect(body.consoleMonitoringEnabled).toBe(false);
     expect(consoleMonitor.markContextChanged).toHaveBeenCalledOnce();
+  });
+
+  it('selects a tab by stable pageId', async () => {
+    collector.listPages.mockResolvedValueOnce([
+      { index: 0, url: testUrls.TEST_URLS.a, title: 'A' },
+      { index: 1, url: testUrls.TEST_URLS.b, title: 'B' },
+    ]);
+    tabRegistry.getTabById.mockReturnValueOnce({
+      pageId: 'page-1',
+      index: 1,
+      aliases: [],
+    });
+
+    const body = parseJson<BrowserSelectTabResponse>(
+      await handlers.handleBrowserSelectTab({ pageId: 'page-1' }),
+    );
+
+    expect(tabRegistry.getTabById).toHaveBeenCalledWith('page-1');
+    expect(collector.selectPage).toHaveBeenCalledWith(1);
+    expect(tabRegistry.setCurrentByIndex).toHaveBeenCalledWith(1);
+    expect(body.success).toBe(true);
+    expect(body.selectedIndex).toBe(1);
+    expect(body.url).toBe(testUrls.TEST_URLS.b);
+  });
+
+  it('fails with available pages for an unknown pageId', async () => {
+    tabRegistry.listTabs.mockReturnValueOnce([{ pageId: 'page-0', index: 0 }]);
+
+    const body = parseJson<BrowserSelectTabResponse>(
+      await handlers.handleBrowserSelectTab({ pageId: 'page-404' }),
+    );
+
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('page-404');
+    expect(collector.selectPage).not.toHaveBeenCalled();
   });
 
   it('selects a tab by index without enabling monitoring when no stable page handle exists', async () => {

@@ -21,6 +21,7 @@ const registrations = defineMethodRegistrations<H, (typeof advancedTools)[number
     { tool: 'network_get_status', method: 'handleNetworkGetStatus' },
     { tool: 'network_monitor', method: 'handleNetworkMonitor' },
     { tool: 'network_get_requests', method: 'handleNetworkGetRequests' },
+    { tool: 'network_get_request', method: 'handleNetworkGetRequest' },
     { tool: 'network_get_response_body', method: 'handleNetworkGetResponseBody' },
     { tool: 'network_get_stats', method: 'handleNetworkGetStats' },
     { tool: 'performance_get_metrics', method: 'handlePerformanceGetMetrics' },
@@ -160,6 +161,13 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'show captured requests',
     'list recorded http calls',
     'list the captured requests',
+  ],
+  network_get_request: [
+    'inspect a single request',
+    'show request headers and cookies',
+    'request detail with response body',
+    'inspect request and response headers',
+    'read cookies for one request',
   ],
   network_get_response_body: [
     'download response content',
@@ -309,6 +317,13 @@ const manifest: DomainManifest<typeof DEP_KEY, H, typeof DOMAIN> = {
 
   prerequisites: {
     network_get_requests: [
+      { condition: 'Browser must be launched', fix: 'Call browser_launch or browser_attach first' },
+      {
+        condition: 'Network monitoring must be enabled',
+        fix: 'Call network_monitor(enable) first',
+      },
+    ],
+    network_get_request: [
       { condition: 'Browser must be launched', fix: 'Call browser_launch or browser_attach first' },
       {
         condition: 'Network monitoring must be enabled',

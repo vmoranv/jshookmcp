@@ -20,7 +20,7 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## 工具清单（24）
+## 工具清单（30）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -45,6 +45,12 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 | `v8_heap_snapshot_list` | 列出 V8 堆快照——包括内存中的（当前会话）和已持久化到 artifacts/heap-snapshots/ 的（可在服务器重启后保留）。报告 id、捕获时间、大小、来源（内存/持久化）、模拟标志和过期状态，以及汇总统计。不返回快照负载本身（仅元数据）。 |
 | `v8_heap_snapshot_delete` | 删除已持久化的 V8 堆快照产物文件（.heapsnapshot 数据 + .meta.json 附属文件）并丢弃对应的内存缓存条目。使用 deleteAll=true 可删除所有持久化快照。不影响实时 V8 堆。 |
 | `v8_heap_snapshot_export` | 将堆快照导出为完整的 .heapsnapshot JSON 文件，存放在 artifacts/heap-snapshots/ 下，可被 Chrome DevTools Memory 面板加载。返回文件路径；快照内容写入磁盘而非注入响应体（因为可能非常大）。 |
+| `v8_heap_snapshot_import` | 把外部 .heapsnapshot 文件导入内存快照缓存，使所有堆查询工具（analyze/edges/duplicates/retainers/…）可直接使用返回的 snapshotId，无需 CDP 会话。支持 Chrome DevTools / Node.js 写出的标准单 JSON 文档与 NDJSON 行格式。文件就地读取，不会复制进 artifacts/，上限 512 MB。用完可用 v8_heap_snapshot_release 从内存释放。 |
+| `v8_heap_snapshot_release` | 从内存缓存释放一个堆快照（等价于 DevTools 的 close_heapsnapshot）。已持久化的产物仍保留在磁盘，list/export 仍可解析；在重新捕获或导入前，堆查询工具会返回 NOT_FOUND。对未缓存的 id 返回 released:false。 |
 | `v8_heap_snapshot_edges` | 列出已捕获堆快照中某个节点的边：出向引用（direction=out，默认）或使其存活的入向引用（direction=in）。出向行以边标签作为 toName、目标节点类名作为 toClassName；入向行包含 fromNodeId/fromName/fromClassName。仅读取内存中的快照缓存——请先在本会话捕获快照。 |
 | `v8_heap_snapshot_node` | 检查单个堆快照节点：名称、className、类型、浅层与保留大小、入/出向边计数、前 20 条出向边，以及根据 "(Detached …)" 名称标记推导的 detachedDOMTree 标志。仅读取内存中的快照缓存——请先在本会话捕获快照。 |
 | `v8_heap_duplicate_strings` | 查找已捕获堆快照中重复的字符串值。按值分组字符串节点（string、concatenated string、sliced string），保留出现次数至少 minCount 且单个大小至少 minSize 字节的组，并按总浅层大小排序。超过 200 字符的值返回 200 字符前缀及其真实长度。仅读取内存中的快照缓存。 |
+| `v8_heap_class_nodes` | 列出某构造函数/类在已捕获堆快照中的节点，按 retained size 降序。每行含 id、名称、类型、浅层大小、保留大小和出边数量。精确匹配；模式匹配请用 v8_heap_query_objects。仅读取内存中的快照缓存。 |
+| `v8_heap_dominators` | 沿着某个堆节点的立即支配者链向上遍历：每一步给出直接支配下一层的节点、浅层/保留大小与 chainDepth（查询节点为 0）。链终止于支配树根，用于判断是谁单独持有目标对象。仅读取内存中的快照缓存。 |
+| `v8_heap_retaining_paths` | 用反向边 BFS 找出某个堆节点到 GC 根的最短引用路径。路径从查询节点开始（edgeName 为空）并以根结束；后续每一项携带指向前一项的持有者边标签。受 maxDepth 跳数与 maxPaths 结果数限制。仅读取内存中的快照缓存。 |
+| `v8_heap_query_objects` | 用组合条件检索堆快照节点：className（大小写不敏感正则）、nameIncludes（子串）、type、minRetainedSize、propertyName（匹配出边标签的子串）与 isDetached。结果分页并按 retainedSize（默认）、selfSize 或 name 排序。仅读取内存中的快照缓存。 |

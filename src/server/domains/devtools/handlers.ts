@@ -7,6 +7,8 @@ import {
   handleDevtoolsFillForm,
   handleDevtoolsHover,
   handleDevtoolsSnapshot,
+  handleDevtoolsTypeText,
+  handleDevtoolsUploadFiles,
   handleDevtoolsWaitFor,
 } from './handlers/a11y';
 import {
@@ -33,6 +35,7 @@ import {
 } from './handlers/apps';
 import { handleDevtoolsCdpSend } from './handlers/gateway';
 import { handleDevtoolsGetConsoleMessage } from './handlers/console';
+import { handleDevtoolsScreenshot, handleDevtoolsSetLogpoints } from './handlers/logpoints';
 import {
   handleDevtoolsLighthouseAudit,
   handleDevtoolsPerformanceInsight,
@@ -64,6 +67,10 @@ export class DevtoolsToolHandlers {
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsFillForm = (args: ToolArgs) => handleDevtoolsFillForm(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
+  handleDevtoolsTypeText = (args: ToolArgs) => handleDevtoolsTypeText(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsUploadFiles = (args: ToolArgs) => handleDevtoolsUploadFiles(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
   handleDevtoolsHover = (args: ToolArgs) => handleDevtoolsHover(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsDrag = (args: ToolArgs) => handleDevtoolsDrag(this.ctx, args);
@@ -80,6 +87,10 @@ export class DevtoolsToolHandlers {
   handleDevtoolsScreencastStart = (args: ToolArgs) => handleDevtoolsScreencastStart(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsScreencastStop = (args: ToolArgs) => handleDevtoolsScreencastStop(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsSetLogpoints = (args: ToolArgs) => handleDevtoolsSetLogpoints(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsScreenshot = (args: ToolArgs) => handleDevtoolsScreenshot(this.ctx, args);
 
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsExtensionsList = (args: ToolArgs) => handleDevtoolsExtensionsList(this.ctx, args);

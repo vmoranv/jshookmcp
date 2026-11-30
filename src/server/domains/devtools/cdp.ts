@@ -45,6 +45,22 @@ export interface DevtoolsDeps {
   getPage(): Promise<DevtoolsPage>;
   /** Look up one captured console message by its stable id. */
   getConsoleMessage?(id: string): Promise<DevtoolsConsoleMessage | null>;
+  /**
+   * Append a message captured on a devtools-owned CDP session (logpoint
+   * output) to the shared console buffer so console_get_logs sees it.
+   */
+  recordConsoleMessage?(message: DevtoolsExternalConsoleMessage): void;
+}
+
+/** Console output produced by a devtools-owned CDP session. */
+export interface DevtoolsExternalConsoleMessage {
+  type: string;
+  text: string;
+  timestamp: number;
+  args?: unknown[];
+  url?: string;
+  lineNumber?: number;
+  columnNumber?: number;
 }
 
 export interface WebmcpToolInfo {
@@ -73,6 +89,13 @@ export interface DevtoolsState {
    * state is session-scoped: detaching the session would revert every override.
    */
   readonly emulationSessions: WeakMap<DevtoolsPage, DevtoolsCdpSession>;
+  /**
+   * Persistent CDP session per page carrying Debugger logpoints. Breakpoints
+   * are session-scoped: detaching the session drops every installed breakpoint.
+   */
+  readonly logpointSessions: WeakMap<DevtoolsPage, DevtoolsCdpSession>;
+  /** Breakpoint ids installed by `devtools_set_logpoints`, per page. */
+  readonly logpointBreakpoints: WeakMap<DevtoolsPage, string[]>;
   /** WebMCP tools observed while the domain was enabled, keyed by tool id. */
   readonly webmcpTools: Map<string, WebmcpToolInfo>;
 }
@@ -88,6 +111,8 @@ export function createDevtoolsState(): DevtoolsState {
     uidMaps: new WeakMap<DevtoolsPage, Map<string, number>>(),
     screencasts: new Map<string, ScreencastSession>(),
     emulationSessions: new WeakMap<DevtoolsPage, DevtoolsCdpSession>(),
+    logpointSessions: new WeakMap<DevtoolsPage, DevtoolsCdpSession>(),
+    logpointBreakpoints: new WeakMap<DevtoolsPage, string[]>(),
     webmcpTools: new Map<string, WebmcpToolInfo>(),
   };
 }

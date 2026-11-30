@@ -18,6 +18,7 @@ import {
 import { handleNetworkGetStats } from './core-handlers.stats';
 import { handleNetworkGetResponseBody } from './core-handlers.response-body';
 import { handleNetworkGetRequests } from './core-handlers.requests';
+import { handleNetworkGetRequest } from './core-handlers.request-detail';
 import { ensureNetworkEnabled, buildNotEnabledResponse } from './core-handlers.helpers';
 
 export class CoreHandlers {
@@ -59,6 +60,15 @@ export class CoreHandlers {
       () => this.getMergedNetworkRequests(),
       (options) => ensureNetworkEnabled(this.deps, options),
       buildNotEnabledResponse,
+      this.detailedDataManager,
+      args,
+    );
+  }
+
+  async handleNetworkGetRequest(args: Record<string, unknown>): Promise<ToolResponse> {
+    return handleNetworkGetRequest(
+      this.deps,
+      () => this.getMergedNetworkRequests(),
       this.detailedDataManager,
       args,
     );

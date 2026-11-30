@@ -21,7 +21,7 @@
 - browser + network
 - network + workflow
 
-## 工具清单（38）
+## 工具清单（39）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -30,6 +30,7 @@
 | `network_get_status` | 获取网络监控状态，包括是否启用、请求数和响应数。 |
 | `network_monitor` | 管理网络请求监控。启用/禁用监控或查看状态，需在 page_navigate 前启用以捕获请求。 |
 | `network_get_requests` | 查看已捕获的网络请求。数据量大时仅返回摘要，可通过 get_detailed_data 获取完整内容。 |
+| `network_get_request` | 获取单条捕获请求的完整信息：URL、方法、状态码、MIME、资源类型、时序、请求/响应头、解析后的请求 Cookie（Cookie）与响应 Cookie（Set-Cookie），并可选返回响应体。 |
 | `network_get_response_body` | 查看某个请求的响应内容；大响应会自动截断或摘要化。 |
 | `network_get_stats` | 查看网络流量统计，包括请求量、响应量、错误率与时序信息。 |
 | `performance_get_metrics` | 查看页面性能指标，如 FCP、LCP、FID、CLS。 |

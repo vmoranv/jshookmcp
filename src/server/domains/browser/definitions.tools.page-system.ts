@@ -12,10 +12,23 @@ export const browserPageSystemTools: Tool[] = [
   ),
   tool('console_get_logs', (t) =>
     t
-      .desc('Retrieve captured console logs with type and time filters.')
-      .enum('type', ['log', 'warn', 'error', 'info', 'debug'], 'Log type filter')
-      .number('limit', 'Max logs')
+      .desc('Retrieve captured console logs with type, time, and pagination filters.')
+      .enum('type', ['log', 'warn', 'error', 'info', 'debug'], 'Single log type filter')
+      .array(
+        'types',
+        {
+          type: 'string',
+          enum: ['log', 'warn', 'error', 'info', 'debug', 'trace', 'dir', 'table'],
+        },
+        'Log type filters (union with type; empty means no type filter)',
+      )
+      .number('limit', 'Max logs (legacy; used as page size when pageSize is omitted)')
+      .number('pageSize', 'Page size (1-1000)', { minimum: 1, maximum: 1000 })
+      .number('pageIdx', 'Zero-based page index', { minimum: 0 })
       .number('since', 'Timestamp filter')
+      .boolean('includeStackTraces', 'Include stack traces on messages (default false)', {
+        default: false,
+      })
       .query(),
   ),
   tool('console_execute', (t) =>

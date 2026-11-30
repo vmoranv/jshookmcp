@@ -1,13 +1,38 @@
 import type { ConsoleMonitor } from '@server/domains/shared/modules/collector';
 import type { DetailedDataManager } from '@utils/DetailedDataManager';
-import { argString, argNumber, argBool } from '@server/domains/shared/parse-args';
+import type { ConsoleMessage } from '@modules/monitor/ConsoleMonitor';
+import { argString, argNumber, argBool, argStringArray } from '@server/domains/shared/parse-args';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import type { ToolResponse } from '@server/domains/shared/ResponseBuilder';
 import { applyEvaluationPostFilters } from '@server/domains/browser/handlers/evaluation-utils';
+import { ToolError } from '@errors/ToolError';
 
 interface ConsoleHandlersDeps {
   consoleMonitor: ConsoleMonitor;
   detailedDataManager: DetailedDataManager;
+}
+
+function stripStackFields(message: ConsoleMessage): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...message };
+  delete copy.stackTrace;
+  delete copy.stack;
+  return copy;
+}
+
+function requireIntegerInRange(
+  value: number | undefined,
+  name: string,
+  min: number,
+  max: number,
+): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new ToolError(
+      'VALIDATION',
+      `Invalid ${name}: expected an integer in [${min}, ${max}], got ${value}`,
+    );
+  }
+  return value;
 }
 
 export class ConsoleHandlers {
@@ -33,15 +58,67 @@ export class ConsoleHandlers {
 
   async handleConsoleGetLogs(args: Record<string, unknown>): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const type = argString(args, 'type') as NonNullable<
-        Parameters<ConsoleMonitor['getLogs']>[0]
-      >['type'];
-      const limit = argNumber(args, 'limit') as number;
-      const since = argNumber(args, 'since') as number;
+      const type = argString(args, 'type');
+      const types = argStringArray(args, 'types');
+      const limit = argNumber(args, 'limit');
+      const since = argNumber(args, 'since');
+      const requestedPageSize = requireIntegerInRange(
+        argNumber(args, 'pageSize'),
+        'pageSize',
+        1,
+        1000,
+      );
+      const requestedPageIdx = requireIntegerInRange(
+        argNumber(args, 'pageIdx'),
+        'pageIdx',
+        0,
+        Number.MAX_SAFE_INTEGER,
+      );
+      const includeStackTraces = argBool(args, 'includeStackTraces', false);
 
-      const logs = this.deps.consoleMonitor.getLogs({ type, limit, since });
+      // Read the full buffer so filtering and pagination are consistent; the
+      // monitor's own limit semantics (tail slice) are applied below.
+      let matched = this.deps.consoleMonitor.getLogs();
+
+      const typeFilter = new Set<string>();
+      if (type) typeFilter.add(type);
+      for (const entry of types) typeFilter.add(entry);
+      if (typeFilter.size > 0) {
+        matched = matched.filter((message) => typeFilter.has(message.type));
+      }
+
+      if (since !== undefined) {
+        matched = matched.filter((message) => message.timestamp >= since);
+      }
+
+      const total = matched.length;
+      const hasPagination = requestedPageSize !== undefined || requestedPageIdx !== undefined;
+      const pageIdx = requestedPageIdx ?? 0;
+      const pageSize = requestedPageSize ?? limit ?? total;
+
+      let pageLogs: ConsoleMessage[];
+      if (hasPagination) {
+        const offset = pageIdx * pageSize;
+        pageLogs = matched.slice(offset, offset + pageSize);
+      } else if (limit !== undefined && limit > 0) {
+        // Legacy behavior: `limit` returns the most recent N messages.
+        pageLogs = matched.slice(-limit);
+      } else {
+        pageLogs = matched;
+      }
+
+      const logs = includeStackTraces
+        ? pageLogs
+        : pageLogs.map((message) => stripStackFields(message));
+
       // Threshold follows DETAILED_DATA_SMART_THRESHOLD_BYTES (env-configurable).
-      const result = await this.deps.detailedDataManager.smartHandle({ count: logs.length, logs });
+      const result = await this.deps.detailedDataManager.smartHandle({
+        count: logs.length,
+        total,
+        pageIdx,
+        pageSize,
+        logs,
+      });
       return result as Record<string, unknown>;
     });
   }

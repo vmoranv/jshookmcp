@@ -87,6 +87,7 @@ export const browserSecurityStateTools: Tool[] = [
           'and switch between tabs as you orchestrate a flow across multiple tabs.',
       )
       .number('index', 'Tab index')
+      .string('pageId', 'Stable pageId from browser_list_tabs (preferred over index)')
       .string('urlPattern', 'URL substring match')
       .string('titlePattern', 'Title substring match')
       .idempotent(),

@@ -16,7 +16,7 @@ import {
   argStringArray,
   argStringRequired,
 } from '@server/domains/shared/parse-args';
-import { handleSafe } from '@server/domains/shared/ResponseBuilder';
+import { handleSafe, R } from '@server/domains/shared/ResponseBuilder';
 import type { ToolArgs, ToolResponse } from '@server/types';
 import type { DevtoolsCdpSession, DevtoolsContext, DevtoolsPage } from '../cdp';
 import { asArray, asRecord, cdpError, readNumber, readString, withSession } from '../cdp';
@@ -100,7 +100,31 @@ interface FillOutcome {
   ok: boolean;
   tagName: string;
   reason?: string;
+  checked?: boolean;
 }
+
+const SUBMIT_KEYS = new Set(['Enter', 'Tab', 'Escape'] as const);
+type SubmitKey = 'Enter' | 'Tab' | 'Escape';
+
+interface SubmitKeyDefinition {
+  key: SubmitKey;
+  code: SubmitKey;
+  windowsVirtualKeyCode: number;
+  nativeVirtualKeyCode: number;
+  text?: string;
+}
+
+const SUBMIT_KEY_DEFINITIONS: Record<SubmitKey, SubmitKeyDefinition> = {
+  Enter: {
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+    text: '\r',
+  },
+  Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 },
+  Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 },
+};
 
 type ClickTarget = { kind: 'uid'; uid: string } | { kind: 'point'; x: number; y: number };
 
@@ -117,10 +141,52 @@ const FILL_FUNCTION = `function (value) {
       element.dispatchEvent(new Event('input', { bubbles: true }));
       element.dispatchEvent(new Event('change', { bubbles: true }));
     };
+    const parseToggle = (raw) => {
+      const normalized = String(raw).trim().toLowerCase();
+      if (normalized === 'true') return true;
+      if (normalized === 'false') return false;
+      return undefined;
+    };
+    const role = String((element.getAttribute && element.getAttribute('role')) || '').toLowerCase();
+    const isToggle = role === 'switch' || role === 'checkbox';
+    const readChecked = () => {
+      if (typeof element.checked === 'boolean') return element.checked;
+      return String((element.getAttribute && element.getAttribute('aria-checked')) || '') === 'true';
+    };
     if (tag === 'input' || tag === 'textarea') {
+      const type = typeof element.type === 'string' ? element.type.toLowerCase() : '';
+      if (type === 'checkbox') {
+        const wanted = parseToggle(value);
+        if (wanted !== undefined) {
+          if (readChecked() !== wanted) {
+            element.checked = wanted;
+            notify();
+          }
+          return { ok: true, tagName: tag, checked: element.checked === true };
+        }
+      }
+      if (type === 'radio') {
+        const wanted = parseToggle(value);
+        if (wanted !== undefined) {
+          if (wanted && element.checked !== true) element.click();
+          return { ok: true, tagName: tag, checked: element.checked === true };
+        }
+      }
       element.value = String(value);
       notify();
       return { ok: true, tagName: tag };
+    }
+    if (isToggle) {
+      const wanted = parseToggle(value);
+      if (wanted !== undefined) {
+        if (readChecked() !== wanted) {
+          if (element.setAttribute) {
+            element.setAttribute('aria-checked', wanted ? 'true' : 'false');
+          }
+          notify();
+        }
+        return { ok: true, tagName: tag || 'toggle', checked: readChecked() };
+      }
     }
     if (tag === 'select') {
       const wanted = String(value);
@@ -366,11 +432,55 @@ async function fillByBackendNodeId(
     });
   const outcome = asRecord(asRecord(asRecord(response)['result'])['value']);
   const reason = readString(outcome, 'reason');
+  const checked = outcome['checked'];
   return {
     ok: outcome['ok'] === true,
     tagName: readString(outcome, 'tagName') ?? '',
     ...(reason === undefined ? {} : { reason }),
+    ...(typeof checked === 'boolean' ? { checked } : {}),
   };
+}
+
+async function insertTypedText(session: DevtoolsCdpSession, text: string): Promise<void> {
+  try {
+    await session.send('Input.insertText', { text });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/focus|editable|caret|selection|not an input|no element/i.test(message)) {
+      throw new ToolError(
+        'PREREQUISITE',
+        `CDP Input.insertText failed: no focused editable element (${message}).`,
+        {
+          cause: error instanceof Error ? error : undefined,
+          details: { method: 'Input.insertText' },
+        },
+      );
+    }
+    throw new ToolError('CONNECTION', `CDP Input.insertText failed: ${message}`, {
+      cause: error instanceof Error ? error : undefined,
+      details: { method: 'Input.insertText' },
+    });
+  }
+}
+
+async function pressSubmitKey(session: DevtoolsCdpSession, submitKey: SubmitKey): Promise<void> {
+  const definition = SUBMIT_KEY_DEFINITIONS[submitKey];
+  const base = {
+    key: definition.key,
+    code: definition.code,
+    windowsVirtualKeyCode: definition.windowsVirtualKeyCode,
+    nativeVirtualKeyCode: definition.nativeVirtualKeyCode,
+  };
+  const down =
+    definition.text === undefined
+      ? base
+      : { ...base, text: definition.text, unmodifiedText: definition.text };
+  await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...down }).catch((error) => {
+    throw cdpError('Input.dispatchKeyEvent', error);
+  });
+  await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }).catch((error) => {
+    throw cdpError('Input.dispatchKeyEvent', error);
+  });
 }
 
 function buildWaitExpression(texts: string[], visible: boolean): string {
@@ -566,7 +676,64 @@ export async function handleDevtoolsFill(
         tagName: outcome.tagName,
         ok: outcome.ok,
         ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+        ...(outcome.checked === undefined ? {} : { checked: outcome.checked }),
       };
+    });
+  });
+}
+
+export async function handleDevtoolsTypeText(
+  ctx: DevtoolsContext,
+  args: ToolArgs,
+): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    const text = argStringRequired(args, 'text');
+    const submitKey = argEnum(args, 'submitKey', SUBMIT_KEYS);
+
+    return withSession(ctx.deps, async (session) => {
+      await insertTypedText(session, text);
+      if (submitKey !== undefined) await pressSubmitKey(session, submitKey);
+      return {
+        typed: text,
+        ok: true,
+        ...(submitKey === undefined ? {} : { submitKey }),
+      };
+    });
+  });
+}
+
+export async function handleDevtoolsUploadFiles(
+  ctx: DevtoolsContext,
+  args: ToolArgs,
+): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    const uid = argStringRequired(args, 'uid');
+    const filePaths = argStringArray(args, 'filePaths').filter((path) => path.length > 0);
+    if (filePaths.length === 0) {
+      throw new ToolError('VALIDATION', '"filePaths" must contain at least one non-empty path.');
+    }
+
+    return withSession(ctx.deps, async (session, page) => {
+      const backendNodeId = resolveUid(ctx, page, uid);
+      await session.send('DOM.enable').catch((error) => {
+        throw cdpError('DOM.enable', error);
+      });
+      try {
+        await session.send('DOM.setFileInputFiles', { files: filePaths, backendNodeId });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/file input|not a file|input element/i.test(message)) {
+          return R.fail(
+            new ToolError(
+              'PREREQUISITE',
+              `Node uid "${uid}" is not a file input; DOM.setFileInputFiles supports only file inputs: ${message}`,
+              { cause: error instanceof Error ? error : undefined, details: { uid } },
+            ),
+          ).json();
+        }
+        throw cdpError('DOM.setFileInputFiles', error);
+      }
+      return { uploaded: filePaths, uid };
     });
   });
 }
@@ -579,7 +746,12 @@ export async function handleDevtoolsFillForm(
     const elements = readFillEntries(args);
 
     return withSession(ctx.deps, async (session, page) => {
-      const results: { uid: string; ok: boolean; error?: string }[] = [];
+      const results: {
+        uid: string;
+        ok: boolean;
+        checked?: boolean;
+        error?: string;
+      }[] = [];
       let filled = 0;
       for (const entry of elements) {
         try {
@@ -592,6 +764,7 @@ export async function handleDevtoolsFillForm(
           results.push({
             uid: entry.uid,
             ok: outcome.ok,
+            ...(outcome.checked === undefined ? {} : { checked: outcome.checked }),
             ...(outcome.reason === undefined ? {} : { error: outcome.reason }),
           });
         } catch (error) {

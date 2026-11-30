@@ -57,7 +57,7 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `get_all_scripts` | List all scripts loaded by the page with optional source. |
 | `get_script_source` | Retrieve source code of a script by ID or URL pattern — works for any script loaded on the page; the original source text is returned even when the script was executed from cached V8 bytecode (use v8_bytecode_decompile to decompile bytecode when no source exists). |
 | `console_monitor` | Toggle console log capture (log, warn, error, info, debug). |
-| `console_get_logs` | Retrieve captured console logs with type and time filters. |
+| `console_get_logs` | Retrieve captured console logs with type, time, and pagination filters. |
 | `console_execute` | Evaluate a JS expression in the browser console context. |
 | `page_inject_script` | Inject JavaScript to run on every page load. |
 | `page_coverage_start` | Start JS+CSS code coverage collection on the active page. Coverage tracks which bytes of each loaded script/stylesheet are actually executed. Use page_coverage_stop to stop collection and retrieve results. |

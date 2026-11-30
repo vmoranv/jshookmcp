@@ -515,23 +515,35 @@ export class BrowserControlHandlers {
   async handleBrowserSelectTab(args: Record<string, unknown>): Promise<ToolResponse> {
     try {
       const index = argNumber(args, 'index');
+      const requestedPageId = argString(args, 'pageId');
       const urlPattern = argString(args, 'urlPattern');
       const titlePattern = argString(args, 'titlePattern');
       const registry = this.deps.getTabRegistry();
 
-      if (index !== undefined) {
+      let effectiveIndex = index;
+      if (effectiveIndex === undefined && requestedPageId !== undefined) {
+        const tabById = registry.getTabById(requestedPageId);
+        if (!tabById) {
+          return R.fail(`Unknown pageId "${requestedPageId}". Call browser_list_tabs first.`)
+            .set('availablePages', registry.listTabs())
+            .json();
+        }
+        effectiveIndex = tabById.index;
+      }
+
+      if (effectiveIndex !== undefined) {
         const clearedTarget = await this.deps.clearAttachedTargetContext('browser_select_tab');
-        await this.deps.collector.selectPage(index);
+        await this.deps.collector.selectPage(effectiveIndex);
         const pages = await this.deps.collector.listPages();
         await this.syncTabRegistryWithCollectorPages('browser_select_tab');
-        const selected = pages[index];
-        const tab = registry.setCurrentByIndex(index);
+        const selected = pages[effectiveIndex];
+        const tab = registry.setCurrentByIndex(effectiveIndex);
         if (tab?.pageId || clearedTarget.detached) {
           this.markMonitoringContextChanged('browser_select_tab');
         }
         return R.ok()
           .merge({
-            selectedIndex: index,
+            selectedIndex: effectiveIndex,
             selectedPageId: tab?.pageId ?? null,
             url: selected?.url,
             title: selected?.title,

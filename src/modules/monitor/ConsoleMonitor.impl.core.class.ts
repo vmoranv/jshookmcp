@@ -55,6 +55,7 @@ import type {
   RuntimeEvaluateResult,
 } from './ConsoleMonitor.types';
 import {
+  appendExternalConsoleMessage,
   cdpSendWithTimeout,
   disableCore,
   doEnableCdpCore,
@@ -322,6 +323,13 @@ export class ConsoleMonitor {
     since?: number;
   }): ConsoleMessage[] {
     return getLogsCore(this, filter);
+  }
+  /**
+   * Record a message captured by another CDP session (DevTools logpoints).
+   * It enters the same buffer and id sequence as natively captured messages.
+   */
+  recordExternalMessage(message: Omit<ConsoleMessage, 'id'>): void {
+    appendExternalConsoleMessage(this, message);
   }
   async execute(expression: string): Promise<unknown> {
     await this.ensureSession();

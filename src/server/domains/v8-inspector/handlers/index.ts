@@ -14,3 +14,9 @@ export {
   handleHeapSnapshotEdges,
   handleHeapSnapshotNode,
 } from './heap-graph';
+export {
+  handleHeapClassNodes,
+  handleHeapDominators,
+  handleHeapQueryObjects,
+  handleHeapRetainingPaths,
+} from './heap-query';

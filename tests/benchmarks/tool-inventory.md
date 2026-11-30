@@ -304,7 +304,7 @@ Actions:
 - evaluate_all: Evaluate all enabled watches (optional callFrameId)
 - clear_all: Clear all watches
 
-## devtools (30)
+## devtools (34)
 
 - devtools_cdp_send: Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.
 - devtools_click: Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events.
@@ -331,7 +331,11 @@ Actions:
 - devtools_pwa_uninstall: Uninstall a PWA by manifest id and close any open app windows. Fails when the app is not installed.
 - devtools_screencast_start: Start capturing page frames over a persistent CDP session and buffer them in memory. Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to persist the frames as a JSON artifact. Requires an active page.
 - devtools_screencast_stop: Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures. Without recordingId every active recording is stopped. Unknown recording ids are rejected.
+- devtools_screenshot: Capture the active page as a PNG or JPEG artifact. Target an accessibility uid, the full scrollable page, or the current viewport (default); returns the artifact path and pixel dimensions.
+- devtools_set_logpoints: Install non-pausing console logpoints on the active page via Debugger breakpoint conditions that always resume. Replaces every logpoint previously installed by this tool on the page; an empty array clears them. Failed entries are reported individually.
 - devtools_snapshot: Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.
+- devtools_type_text: Insert text into the currently focused element via CDP Input.insertText, so input events fire and framework state updates; optionally press Enter, Tab, or Escape afterwards. Fails with PREREQUISITE when nothing editable is focused.
+- devtools_upload_files: Attach browser-local file paths to a file input addressed by an accessibility uid via CDP DOM.setFileInputFiles. Paths are resolved by the browser, not the server; non-file-input nodes return a soft failure.
 - devtools_wait_for: Poll the page until one of the given texts matches an element accessible name exactly or appears in the body text. Set visible to also require layout; the call fails with TIMEOUT when the deadline passes.
 - devtools_webauthn_configure: Enable or disable virtual WebAuthn authenticators for the page. Enabling installs one authenticator with automatic presence simulation; disabling removes all authenticators. The experimental WebAuthn CDP domain is required.
 - devtools_webmcp_execute_tool: Invoke a WebMCP tool by name and wait for its completion, returning status, output and error. Call devtools_webmcp_list_tools first so the cached tool id is used; invocations time out after 30 seconds.
@@ -573,7 +577,7 @@ Actions:
 - nemu_write_regions: Write multiple memory regions in a single call. Accepts an array of {address, dataBase64} objects. Essential for atomic code patching: apply all patches in one call to avoid intermediate corrupt states.
 - nemu_xor_region: XOR a region of emulated memory with a single-byte key. Returns the XOR result as base64. Use for quick decryption testing — XOR a buffer with a candidate key byte and inspect the preview without modifying guest state. Set dryRun=false to write the XOR result back into guest memory.
 
-## network (38)
+## network (39)
 - console_buffers: Manage injected interceptor state.
 - console_get_exceptions: Get captured uncaught exceptions from the page
 - console_inject: Inject an in-page script, XHR, fetch, or function monitor.
@@ -596,6 +600,7 @@ Actions:
 - network_enable: Enable network request monitoring.
 - network_export_har: Export captured network traffic as HAR.
 - network_extract_auth: Extract authentication data from captured network requests.
+- network_get_request: Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body.
 - network_get_requests: Get captured network requests.
 - network_get_response_body: Get the response body for a captured request.
 - network_get_stats: Get network statistics.
@@ -808,14 +813,18 @@ Actions:
 - crypto_test_harness: Run extracted crypto code in worker_threads + vm sandbox and return deterministic test results.
 - transform_workbench: Run a reproducible binary transform workbench over base64 inputs: base64, hex, XOR, RC4, AES-CBC/ECB decrypt, zlib/gzip inflate, entropy, previews, and magic hints.
 
-## v8-inspector (24)
+## v8-inspector (30)
 - v8_allocation_track: Track live V8 allocations via CDP HeapProfiler object tracking. Enables the HeapProfiler, calls startTrackingHeapObjects({ trackAllocations: true }) to collect lastSeenObjectId events for a capture window (default 3s), then stopTrackingHeapObjects (with an explicit takeHeapSnapshot fallback) to return currently-live objects seen during the window with their allocation stack (top frame + size). Useful for finding objects that survive GC during a specific interaction. Requires browser/page CDP context and V8 natives for full stack resolution.
 - v8_bytecode_extract: Extract V8 bytecode for a script by scriptId, with source fallback.
 - v8_deopt_trace: Trace V8 deoptimization events during a capture window. Primary path uses CDP Tracing (v8 category, V8.DeoptimizeFrame events — no natives syntax needed, structured reason/type/line data, timestamps aligned with profiler_cpu). Falls back to %TraceDeoptimizations console parsing when Tracing is unavailable (requires V8 natives syntax).
 - v8_function_retained: Find all heap objects retained by functions matching a name pattern. Walks the dominator tree to find objects whose constructor/class name matches the given pattern, then returns each with its retainer chain. Useful for understanding which objects a specific function/class is holding alive.
+- v8_heap_class_nodes: List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size. Rows carry id, name, type, shallow size, retained size and outgoing edge count. Exact match; use v8_heap_query_objects for pattern matching.
 - v8_heap_diff: Compare two heap snapshots to find allocation changes.
+- v8_heap_dominators: Walk the immediate-dominator chain for one heap node up to the dominator-tree root, with shallow/retained size and chainDepth per step. Shows which single owner retains the queried object.
 - v8_heap_find_leaks: Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects.
+- v8_heap_query_objects: Search heap-snapshot nodes with combined predicates: className (case-insensitive regex), nameIncludes, type, minRetainedSize, propertyName (outgoing edge substring) and isDetached. Paginated, sorted by retainedSize, selfSize or name.
 - v8_heap_retainers: Trace retainer chains from suspect leak objects back to GC roots. For each nodeId, walks the immediate-dominator chain to produce a "what keeps it alive" path: leaf → ... → GC root. Each step includes nodeId, name, className, shallowSize, retainedSize, and distance from the leaf. Use after v8_heap_find_leaks or v8_heap_snapshot_analyze to understand why a specific object is not being collected.
+- v8_heap_retaining_paths: Find the shortest reference paths from one heap node back to GC roots via reverse-edge BFS, bounded by maxDepth hops and maxPaths results. Each path carries the retainer edge labels.
 - v8_heap_sampling: Collect a V8 allocation sampling profile via CDP HeapProfiler. Starts sampling for a capture window (default 5s), then returns the aggregated allocation call tree: per-function self/total bytes + sample count, sorted by total bytes allocated. Useful for finding hot allocation sites without a full heap snapshot. Requires browser/page CDP context.
 - v8_heap_snapshot_analyze: Analyze a heap snapshot: class histogram (object count/sizes by constructor), statistics (total objects, detached DOM nodes), optional dominator tree, and leak detection.
 - v8_heap_snapshot_capture: Capture a V8 heap snapshot for offline analysis. The snapshot is persisted to artifacts/heap-snapshots/ (data + sidecar meta) so it survives a server restart; set persist=false to keep it in-memory only.
@@ -823,8 +832,10 @@ Actions:
 - v8_heap_duplicate_strings: Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Reads the in-memory snapshot cache only.
 - v8_heap_snapshot_edges: List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Reads the in-memory snapshot cache only — capture a snapshot in this session first.
 - v8_heap_snapshot_export: Export a heap snapshot as a complete .heapsnapshot JSON file under artifacts/heap-snapshots/, loadable by the Chrome DevTools Memory panel. The file path is returned; the snapshot content is written to disk, not injected into the response (it can be very large).
+- v8_heap_snapshot_import: Import an external .heapsnapshot file into the in-memory snapshot cache so every heap query tool accepts the returned snapshotId without a CDP session. Standard JSON and NDJSON formats; read in place (not copied to artifacts/), capped at 512 MB.
 - v8_heap_snapshot_list: List V8 heap snapshots — both in-memory (current session) and persisted to artifacts/heap-snapshots/ (survive a server restart). Reports id, capture time, size, source (in-memory/persisted), simulated flag, and expiry status, plus aggregate stats. Snapshot payloads are NOT returned (only metadata).
 - v8_heap_snapshot_node: Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the "(Detached …)" name marker. Reads the in-memory snapshot cache only — capture a snapshot in this session first.
+- v8_heap_snapshot_release: Release one heap snapshot from the in-memory cache (parity equivalent of DevTools close_heapsnapshot). Persisted artifacts stay on disk; heap queries return NOT_FOUND until the snapshot is re-captured or re-imported.
 - v8_heap_stats: Report V8 heap statistics: used, total, external.
 - v8_object_compare: Compare heap objects by shallow/retained size, class name, and property count. Same-snapshot mode (objectIds only) does all-pairs comparison (n-choose-2). Cross-snapshot mode (anotherSnapshotId + anotherObjectIds) does pairwise A[i]↔B[i] comparison. Use to track object growth over time, find memory regression candidates, or compare leaked vs healthy objects of the same class.
 - v8_object_inspect: Inspect a live JS object by objectId with property enumeration.
@@ -880,5 +891,5 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 776 tools in 37 domains
+TOTAL: 787 tools in 37 domains
 

@@ -21,7 +21,7 @@ Request capture, response extraction, HAR export, safe replay, and performance t
 - browser + network
 - network + workflow
 
-## Full tool list (38)
+## Full tool list (39)
 
 | Tool | Description |
 | --- | --- |
@@ -30,6 +30,7 @@ Request capture, response extraction, HAR export, safe replay, and performance t
 | `network_get_status` | Get network monitoring status. |
 | `network_monitor` | Query and filter captured network traffic: filter HTTP requests by URL pattern, resource type, or status code; paginate through results; and incrementally fetch new requests since the last checkpoint. Requires network_enable first. |
 | `network_get_requests` | Get captured network requests. |
+| `network_get_request` | Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body. |
 | `network_get_response_body` | Get the response body for a captured request. |
 | `network_get_stats` | Get network statistics. |
 | `performance_get_metrics` | Get page performance metrics. |

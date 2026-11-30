@@ -36,6 +36,14 @@ interface GeolocationOverride {
   accuracy?: number;
 }
 
+interface ViewportOverride {
+  width: number;
+  height: number;
+  deviceScaleFactor: number;
+  isMobile: boolean;
+  hasTouch: boolean;
+}
+
 interface ScreencastResult {
   frameCount: number;
   artifact: string;
@@ -194,6 +202,41 @@ function parseExtraHeaders(value: unknown): Record<string, string> {
   return headers;
 }
 
+function parseViewport(value: unknown): ViewportOverride | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw invalid('viewport must be an object with numeric width and height.');
+  }
+  const record = asRecord(value);
+  const width = record['width'];
+  const height = record['height'];
+  if (!finiteNumber(width) || width < 1 || width > 10000) {
+    throw invalid('viewport width must be a number between 1 and 10000.');
+  }
+  if (!finiteNumber(height) || height < 1 || height > 10000) {
+    throw invalid('viewport height must be a number between 1 and 10000.');
+  }
+  const rawScale = record['deviceScaleFactor'];
+  if (rawScale !== undefined && (!finiteNumber(rawScale) || rawScale <= 0 || rawScale > 10)) {
+    throw invalid('viewport deviceScaleFactor must be a number between 0 and 10.');
+  }
+  const rawMobile = record['isMobile'];
+  if (rawMobile !== undefined && typeof rawMobile !== 'boolean') {
+    throw invalid('viewport isMobile must be a boolean.');
+  }
+  const rawHasTouch = record['hasTouch'];
+  if (rawHasTouch !== undefined && typeof rawHasTouch !== 'boolean') {
+    throw invalid('viewport hasTouch must be a boolean.');
+  }
+  return {
+    width,
+    height,
+    deviceScaleFactor: rawScale ?? 1,
+    isMobile: rawMobile ?? false,
+    hasTouch: rawHasTouch ?? false,
+  };
+}
+
 function normalizeTimezone(value: string | undefined): string {
   if (value === undefined) return '';
   const timezone = value.trim();
@@ -242,6 +285,7 @@ export async function handleDevtoolsEmulate(
 
     const geolocation = parseGeolocation(args.geolocation);
     const extraHttpHeaders = parseExtraHeaders(args.extraHttpHeaders);
+    const viewport = parseViewport(args.viewport);
     const timezone = normalizeTimezone(argString(args, 'timezone'));
     const locale = normalizeLocale(argString(args, 'locale'));
 
@@ -269,12 +313,22 @@ export async function handleDevtoolsEmulate(
       await sendCdp(session, 'Emulation.setLocaleOverride', { locale });
       await sendCdp(session, 'Emulation.setEmulatedVisionDeficiency', { type: visionDeficiency });
       await sendCdp(session, 'Emulation.setTouchEmulationEnabled', {
-        enabled: touch,
+        enabled: touch || (viewport?.hasTouch ?? false),
         maxTouchPoints: 5,
       });
       await sendCdp(session, 'Emulation.setScriptExecutionDisabled', {
         value: scriptExecutionDisabled,
       });
+      if (viewport === undefined) {
+        await sendCdp(session, 'Emulation.clearDeviceMetricsOverride');
+      } else {
+        await sendCdp(session, 'Emulation.setDeviceMetricsOverride', {
+          width: viewport.width,
+          height: viewport.height,
+          deviceScaleFactor: viewport.deviceScaleFactor,
+          mobile: viewport.isMobile,
+        });
+      }
     } catch (error) {
       // A send failed (typically a closed page): drop the session so the next
       // call reconnects instead of reusing a dead one.
@@ -295,6 +349,7 @@ export async function handleDevtoolsEmulate(
         visionDeficiency,
         touch,
         scriptExecutionDisabled,
+        viewport: viewport ?? null,
       },
     };
   });

@@ -187,6 +187,99 @@ describe('v8 heap graph tools', () => {
       expect(limited['truncated']).toBe(true);
     });
 
+    it('sorts edges by neighbor retained size, shallow size, or name', async () => {
+      const byRetained = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        sortBy: 'retainedSize',
+      });
+      expect(
+        (byRetained['edges'] as Array<{ toNodeId: number }>).map((row) => row.toNodeId),
+      ).toEqual([2, 3]);
+      expect((byRetained['edges'] as Array<{ retainedSize: number }>)[0]?.retainedSize).toBe(48);
+      expect(byRetained['sortBy']).toBe('retainedSize');
+
+      const bySelf = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        sortBy: 'selfSize',
+      });
+      expect((bySelf['edges'] as Array<{ toNodeId: number }>).map((row) => row.toNodeId)).toEqual([
+        2, 3,
+      ]);
+      expect((bySelf['edges'] as Array<{ selfSize: number }>)[0]?.selfSize).toBe(40);
+
+      const byName = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        sortBy: 'name',
+      });
+      expect(
+        (byName['edges'] as Array<{ toClassName: string }>).map((row) => row.toClassName),
+      ).toEqual(['Array', 'Widget']);
+    });
+
+    it('filters by minRetainedSize and excludes primitive neighbors', async () => {
+      const retained = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        minRetainedSize: 40,
+      });
+      expect(retained['totalEdges']).toBe(1);
+      expect((retained['edges'] as Array<{ toNodeId: number }>)[0]?.toNodeId).toBe(2);
+
+      const filtered = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 2,
+        excludePrimitives: true,
+      });
+      expect(filtered['success']).toBe(true);
+      expect(filtered['totalEdges']).toBe(0);
+      expect(filtered['edges']).toEqual([]);
+    });
+
+    it('paginates edges with pageIdx and flagging remaining pages', async () => {
+      const first = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        limit: 1,
+        pageIdx: 0,
+      });
+      expect((first['edges'] as Array<{ toNodeId: number }>)[0]?.toNodeId).toBe(2);
+      expect(first).not.toHaveProperty('pageIdx');
+      expect(first['truncated']).toBe(true);
+
+      const second = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        limit: 1,
+        pageIdx: 1,
+      });
+      expect((second['edges'] as Array<{ toNodeId: number }>)[0]?.toNodeId).toBe(3);
+      expect(second['totalEdges']).toBe(2);
+      expect(second['pageIdx']).toBe(1);
+      expect(second['truncated']).toBe(false);
+
+      const beyond = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        limit: 2,
+        pageIdx: 1,
+      });
+      expect(beyond['edges']).toEqual([]);
+      expect(beyond['truncated']).toBe(false);
+    });
+
+    it('rejects an invalid sortBy', async () => {
+      const body = await call('v8_heap_snapshot_edges', {
+        snapshotId: SNAPSHOT_ID,
+        nodeId: 1,
+        sortBy: 'size',
+      });
+      expect(body['success']).toBe(false);
+      expect(body['code']).toBe('VALIDATION');
+    });
+
     it('rejects an invalid direction', async () => {
       const body = await call('v8_heap_snapshot_edges', {
         snapshotId: SNAPSHOT_ID,
@@ -325,6 +418,47 @@ describe('v8 heap graph tools', () => {
       });
       expect(limited['groups']).toHaveLength(1);
       expect(limited['truncated']).toBe(true);
+    });
+
+    it('includes node ids only when maxNodeIds is positive', async () => {
+      const withoutIds = await call('v8_heap_duplicate_strings', { snapshotId: SNAPSHOT_ID });
+      const plainGroups = withoutIds['groups'] as Array<Record<string, unknown>>;
+      expect(plainGroups[0]).not.toHaveProperty('nodeIds');
+
+      const withIds = await call('v8_heap_duplicate_strings', {
+        snapshotId: SNAPSHOT_ID,
+        maxNodeIds: 1,
+      });
+      const idGroups = withIds['groups'] as Array<{ nodeIds: number[] }>;
+      expect(idGroups[0]?.nodeIds).toEqual([9]);
+      expect(idGroups[1]?.nodeIds).toEqual([5]);
+
+      const capped = await call('v8_heap_duplicate_strings', {
+        snapshotId: SNAPSHOT_ID,
+        maxNodeIds: 2,
+      });
+      const cappedGroups = capped['groups'] as Array<{ nodeIds: number[] }>;
+      expect(cappedGroups[0]?.nodeIds).toEqual([9, 10]);
+      expect(cappedGroups[1]?.nodeIds).toEqual([5, 6]);
+    });
+
+    it('pages ranked groups with offset', async () => {
+      const second = await call('v8_heap_duplicate_strings', {
+        snapshotId: SNAPSHOT_ID,
+        offset: 1,
+        limit: 1,
+      });
+      const groups = second['groups'] as Array<{ value: string; count: number }>;
+      expect(groups).toHaveLength(1);
+      expect(groups[0]?.value).toBe(DUPLICATE_VALUE);
+      expect(second['truncated']).toBe(false);
+
+      const beyond = await call('v8_heap_duplicate_strings', {
+        snapshotId: SNAPSHOT_ID,
+        offset: 5,
+      });
+      expect(beyond['groups']).toEqual([]);
+      expect(beyond['truncated']).toBe(false);
     });
 
     it('rejects a missing snapshotId', async () => {

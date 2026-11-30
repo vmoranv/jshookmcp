@@ -64,7 +64,40 @@ export const captureTools: Tool[] = [
         'deduplicateUrls',
         'Deduplicate URLs by stripping query params and normalizing path segments (UUIDs/IDs → {id}). Returns unique endpoint patterns with counts instead of individual requests.',
         { default: false },
+      )
+      .array(
+        'resourceTypes',
+        { type: 'string' },
+        'Only keep these resource types (case-insensitive), e.g. ["xhr","fetch","document"].',
+      )
+      .number('pageIdx', '0-based page index (alias of offset; wins when both are given)', {
+        minimum: 0,
+      })
+      .number('pageSize', 'Results per page (alias of limit; wins when both are given)', {
+        minimum: 1,
+        maximum: 1000,
+      })
+      .boolean(
+        'includeStatic',
+        'Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)',
+        { default: true },
       ),
+  ),
+  tool('network_get_request', (t) =>
+    t
+      .desc(
+        'Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body.',
+      )
+      .string('requestId', 'Request ID (from network_get_requests)')
+      .boolean('includeBody', 'Include the response body (bounded by bodyMaxSize)', {
+        default: true,
+      })
+      .number('bodyMaxSize', 'Maximum response body size in bytes', {
+        default: 100000,
+        minimum: 1,
+        maximum: 20000000,
+      })
+      .required('requestId'),
   ),
   tool('network_get_response_body', (t) =>
     t

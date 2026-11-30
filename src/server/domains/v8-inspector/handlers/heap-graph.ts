@@ -12,12 +12,15 @@ import type {
   ParsedEdge,
   ParsedNode,
 } from '@modules/v8-inspector/HeapSnapshotParser';
-import { argEnum, argNumber, argStringRequired } from '@server/domains/shared/parse-args';
+import { argBool, argEnum, argNumber, argStringRequired } from '@server/domains/shared/parse-args';
 import type { ToolArgs } from '@server/types';
 import { getSnapshot } from './heap-snapshot';
 
 const DIRECTIONS = new Set(['out', 'in'] as const);
 type EdgeDirection = 'out' | 'in';
+
+const EDGE_SORT_FIELDS = new Set(['retainedSize', 'selfSize', 'name'] as const);
+type EdgeSortField = 'retainedSize' | 'selfSize' | 'name';
 
 /** V8 node types whose `name` is the string payload (not a constructor name). */
 const STRING_NODE_TYPES: Readonly<Record<string, true>> = {
@@ -26,12 +29,22 @@ const STRING_NODE_TYPES: Readonly<Record<string, true>> = {
   'sliced string': true,
 };
 
+/** Node types representing primitive values rather than heap objects. */
+const PRIMITIVE_NODE_TYPES: Readonly<Record<string, true>> = {
+  number: true,
+  string: true,
+  boolean: true,
+  bigint: true,
+  symbol: true,
+};
+
 const DEFAULT_EDGE_LIMIT = 100;
 const MAX_EDGE_LIMIT = 1000;
 const EDGE_PREVIEW_LIMIT = 20;
 const DEFAULT_GROUP_LIMIT = 50;
 const MAX_GROUP_LIMIT = 500;
 const DEFAULT_VALUE_PREVIEW = 200;
+const MAX_NODE_IDS_PER_GROUP = 1000;
 
 interface OutgoingEdgeRow {
   toNodeId: number;
@@ -61,6 +74,53 @@ interface StringGroup {
   value: string;
   count: number;
   totalSize: number;
+  /** First `maxNodeIds` node ids in scan order; omitted when ids were not requested. */
+  nodeIds?: number[];
+}
+
+interface EdgeCandidate {
+  row: OutgoingEdgeRow | IncomingEdgeRow;
+  neighborId: number;
+  neighborName: string;
+  selfSize: number;
+  retainedSize: number;
+}
+
+function compareEdgeCandidates(
+  left: EdgeCandidate,
+  right: EdgeCandidate,
+  sortBy: EdgeSortField,
+): number {
+  if (sortBy === 'selfSize') {
+    if (left.selfSize !== right.selfSize) return right.selfSize - left.selfSize;
+  } else if (sortBy === 'retainedSize' && left.retainedSize !== right.retainedSize) {
+    return right.retainedSize - left.retainedSize;
+  } else if (sortBy === 'name') {
+    const byName = left.neighborName.localeCompare(right.neighborName);
+    if (byName !== 0) return byName;
+  }
+  return right.retainedSize - left.retainedSize || left.neighborId - right.neighborId;
+}
+
+function buildEdgeRow(
+  edge: ParsedEdge,
+  neighborName: string,
+  direction: EdgeDirection,
+): OutgoingEdgeRow | IncomingEdgeRow {
+  if (direction === 'out') {
+    return {
+      toNodeId: edge.toId,
+      toName: String(edge.nameOrIndex),
+      toClassName: neighborName,
+      type: edge.type,
+    };
+  }
+  return {
+    fromNodeId: edge.fromId,
+    fromName: String(edge.nameOrIndex),
+    fromClassName: neighborName,
+    type: edge.type,
+  };
 }
 
 async function loadGraph(snapshotId: string): Promise<LoadedGraph> {
@@ -142,28 +202,6 @@ function mapOutgoingEdges(
   return { rows, total };
 }
 
-function mapIncomingEdges(
-  edges: ParsedEdge[],
-  toId: number,
-  byId: ReadonlyMap<number, ParsedNode>,
-  limit: number,
-): { rows: IncomingEdgeRow[]; total: number } {
-  const rows: IncomingEdgeRow[] = [];
-  let total = 0;
-  for (const edge of edges) {
-    if (edge.toId !== toId) continue;
-    total += 1;
-    if (rows.length >= limit) continue;
-    rows.push({
-      fromNodeId: edge.fromId,
-      fromName: String(edge.nameOrIndex),
-      fromClassName: byId.get(edge.fromId)?.name ?? `(unknown:${edge.fromId})`,
-      type: edge.type,
-    });
-  }
-  return { rows, total };
-}
-
 /** Mask long string values: prefix only, plus the real length for triage. */
 function maskStringValue(value: string): string {
   if (value.length <= DEFAULT_VALUE_PREVIEW) {
@@ -178,23 +216,70 @@ export async function handleHeapSnapshotEdges(args: ToolArgs): Promise<Record<st
   const nodeId = readNodeId(args);
   const direction: EdgeDirection = argEnum(args, 'direction', DIRECTIONS, 'out') ?? 'out';
   const limit = readLimit(args, DEFAULT_EDGE_LIMIT, MAX_EDGE_LIMIT);
+  const pageIdx = readClampedInt(args, 'pageIdx', 0, 0);
+  const excludePrimitives = argBool(args, 'excludePrimitives', false);
+  const sortBy: EdgeSortField | undefined = argEnum(args, 'sortBy', EDGE_SORT_FIELDS);
+  const minRetainedSize = readClampedInt(args, 'minRetainedSize', 0, 0);
 
-  const { nodes, edges } = await loadGraph(snapshotId);
+  const { parser, nodes, edges } = await loadGraph(snapshotId);
   const byId = new Map(nodes.map((node) => [node.id, node] as const));
   requireNode(byId, nodeId, snapshotId);
 
-  const mapped =
-    direction === 'out'
-      ? mapOutgoingEdges(edges, nodeId, byId, limit)
-      : mapIncomingEdges(edges, nodeId, byId, limit);
+  // Retained sizes require a full dominator-tree pass; compute them at most
+  // once, and only when retained-based ordering/filtering was requested.
+  const needsSizes = sortBy !== undefined || minRetainedSize > 0;
+  let retainedSizes: Map<number, number> | undefined;
+  if (needsSizes) {
+    try {
+      retainedSizes = parser.computeRetainedSizes();
+    } catch {
+      // Fail soft: fall back to shallow sizes for ordering/filtering.
+      retainedSizes = new Map();
+    }
+  }
+
+  const offset = pageIdx * limit;
+  const candidates: EdgeCandidate[] = [];
+  let total = 0;
+  for (const edge of edges) {
+    if (direction === 'out' ? edge.fromId !== nodeId : edge.toId !== nodeId) continue;
+    const neighborId = direction === 'out' ? edge.toId : edge.fromId;
+    const neighbor = byId.get(neighborId);
+    if (excludePrimitives && neighbor && PRIMITIVE_NODE_TYPES[neighbor.type] === true) continue;
+    const selfSize = neighbor?.selfSize ?? 0;
+    const retainedSize = retainedSizes?.get(neighborId) ?? selfSize;
+    if (minRetainedSize > 0 && retainedSize < minRetainedSize) continue;
+
+    total += 1;
+    // Without a sort the scan order is stable: skip rows before the page and
+    // stop materializing once the page is full.
+    if (sortBy === undefined && (total - 1 < offset || candidates.length >= limit)) continue;
+
+    const neighborName = neighbor?.name ?? `(unknown:${neighborId})`;
+    const row = buildEdgeRow(edge, neighborName, direction);
+    candidates.push({ row, neighborId, neighborName, selfSize, retainedSize });
+  }
+
+  if (sortBy !== undefined) {
+    candidates.sort((left, right) => compareEdgeCandidates(left, right, sortBy));
+  }
+
+  const page = sortBy === undefined ? candidates : candidates.slice(offset, offset + limit);
+  const rows = page.map((candidate) =>
+    needsSizes
+      ? { ...candidate.row, selfSize: candidate.selfSize, retainedSize: candidate.retainedSize }
+      : candidate.row,
+  );
 
   return {
     snapshotId,
     nodeId,
     direction,
-    edges: mapped.rows,
-    totalEdges: mapped.total,
-    truncated: mapped.total > mapped.rows.length,
+    edges: rows,
+    totalEdges: total,
+    truncated: offset + rows.length < total,
+    ...(pageIdx > 0 ? { pageIdx } : {}),
+    ...(sortBy !== undefined ? { sortBy } : {}),
   };
 }
 
@@ -247,6 +332,8 @@ export async function handleHeapDuplicateStrings(args: ToolArgs): Promise<Record
   const minCount = readClampedInt(args, 'minCount', 2, 1);
   const minSize = readClampedInt(args, 'minSize', 64, 0);
   const limit = readLimit(args, DEFAULT_GROUP_LIMIT, MAX_GROUP_LIMIT);
+  const offset = readClampedInt(args, 'offset', 0, 0);
+  const maxNodeIds = Math.min(readClampedInt(args, 'maxNodeIds', 0, 0), MAX_NODE_IDS_PER_GROUP);
 
   const { nodes } = await loadGraph(snapshotId);
 
@@ -260,8 +347,17 @@ export async function handleHeapDuplicateStrings(args: ToolArgs): Promise<Record
     if (existing) {
       existing.count += 1;
       existing.totalSize += node.selfSize;
+      const ids = existing.nodeIds;
+      if (maxNodeIds > 0 && ids !== undefined && ids.length < maxNodeIds) {
+        ids.push(node.id);
+      }
     } else {
-      grouped.set(node.name, { value: node.name, count: 1, totalSize: node.selfSize });
+      grouped.set(node.name, {
+        value: node.name,
+        count: 1,
+        totalSize: node.selfSize,
+        ...(maxNodeIds > 0 ? { nodeIds: [node.id] } : {}),
+      });
     }
   }
 
@@ -274,16 +370,17 @@ export async function handleHeapDuplicateStrings(args: ToolArgs): Promise<Record
         left.value.localeCompare(right.value),
     );
 
-  const groups = qualifying.slice(0, limit).map((group) => ({
+  const groups = qualifying.slice(offset, offset + limit).map((group) => ({
     value: maskStringValue(group.value),
     count: group.count,
     totalSize: group.totalSize,
+    ...(group.nodeIds !== undefined ? { nodeIds: group.nodeIds } : {}),
   }));
 
   return {
     snapshotId,
     groups,
     scanned,
-    truncated: qualifying.length > groups.length,
+    truncated: offset + groups.length < qualifying.length,
   };
 }

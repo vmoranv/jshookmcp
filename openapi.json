@@ -2556,6 +2556,10 @@
             "description": "Tab index",
             "type": "number"
           },
+          "pageId": {
+            "description": "Stable pageId from browser_list_tabs (preferred over index)",
+            "type": "string"
+          },
           "titlePattern": {
             "description": "Title substring match",
             "type": "string"
@@ -2893,8 +2897,24 @@
       },
       "browser_console_get_logs": {
         "properties": {
+          "includeStackTraces": {
+            "default": false,
+            "description": "Include stack traces on messages (default false)",
+            "type": "boolean"
+          },
           "limit": {
-            "description": "Max logs",
+            "description": "Max logs (legacy; used as page size when pageSize is omitted)",
+            "type": "number"
+          },
+          "pageIdx": {
+            "description": "Zero-based page index",
+            "minimum": 0,
+            "type": "number"
+          },
+          "pageSize": {
+            "description": "Page size (1-1000)",
+            "maximum": 1000,
+            "minimum": 1,
             "type": "number"
           },
           "since": {
@@ -2902,9 +2922,17 @@
             "type": "number"
           },
           "type": {
-            "description": "Log type filter",
+            "description": "Single log type filter",
             "enum": ["log", "warn", "error", "info", "debug"],
             "type": "string"
+          },
+          "types": {
+            "description": "Log type filters (union with type; empty means no type filter)",
+            "items": {
+              "enum": ["log", "warn", "error", "info", "debug", "trace", "dir", "table"],
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -6709,6 +6737,33 @@
             "description": "Enable touch emulation with 5 touch points",
             "type": "boolean"
           },
+          "viewport": {
+            "description": "Viewport metrics override (width/height required). Omit to clear the override and return to the window size.",
+            "properties": {
+              "deviceScaleFactor": {
+                "description": "Device scale factor (default 1)",
+                "type": "number"
+              },
+              "hasTouch": {
+                "description": "Emulate touch support (default false)",
+                "type": "boolean"
+              },
+              "height": {
+                "description": "Viewport height in CSS pixels (1-10000)",
+                "type": "number"
+              },
+              "isMobile": {
+                "description": "Emulate mobile metrics (default false)",
+                "type": "boolean"
+              },
+              "width": {
+                "description": "Viewport width in CSS pixels (1-10000)",
+                "type": "number"
+              }
+            },
+            "required": ["width", "height"],
+            "type": "object"
+          },
           "visionDeficiency": {
             "default": "none",
             "description": "Emulated vision deficiency",
@@ -7044,6 +7099,68 @@
         },
         "type": "object"
       },
+      "devtools_devtools_screenshot": {
+        "properties": {
+          "format": {
+            "default": "png",
+            "description": "Image format",
+            "enum": ["png", "jpeg"],
+            "type": "string"
+          },
+          "fullPage": {
+            "default": false,
+            "description": "Capture the full scrollable page instead of the viewport.",
+            "type": "boolean"
+          },
+          "quality": {
+            "description": "JPEG quality (0-100). Ignored for PNG.",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "uid": {
+            "description": "Accessibility uid from devtools_snapshot. Captures only that node.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_set_logpoints": {
+        "properties": {
+          "logpoints": {
+            "description": "Logpoints to install. Exactly one of url/urlRegex per entry; empty array clears.",
+            "items": {
+              "properties": {
+                "columnNumber": {
+                  "description": "Optional 1-based column number in the script.",
+                  "type": "number"
+                },
+                "expression": {
+                  "description": "Expression evaluated and passed to console.log on every hit.",
+                  "type": "string"
+                },
+                "lineNumber": {
+                  "description": "1-based line number in the script.",
+                  "type": "number"
+                },
+                "url": {
+                  "description": "Exact URL of the script to instrument.",
+                  "type": "string"
+                },
+                "urlRegex": {
+                  "description": "Regex matched against script URLs. Provide instead of `url`.",
+                  "type": "string"
+                }
+              },
+              "required": ["lineNumber", "expression"],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["logpoints"],
+        "type": "object"
+      },
       "devtools_devtools_snapshot": {
         "properties": {
           "includeBox": {
@@ -7068,6 +7185,38 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "devtools_devtools_type_text": {
+        "properties": {
+          "submitKey": {
+            "description": "Key to press after inserting the text.",
+            "enum": ["Enter", "Tab", "Escape"],
+            "type": "string"
+          },
+          "text": {
+            "description": "Text to insert into the focused element.",
+            "type": "string"
+          }
+        },
+        "required": ["text"],
+        "type": "object"
+      },
+      "devtools_devtools_upload_files": {
+        "properties": {
+          "filePaths": {
+            "description": "Non-empty list of file paths as the browser sees them (absolute paths).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "uid": {
+            "description": "Accessibility uid of a file input from the latest devtools_snapshot.",
+            "type": "string"
+          }
+        },
+        "required": ["uid", "filePaths"],
         "type": "object"
       },
       "devtools_devtools_wait_for": {
@@ -14009,6 +14158,28 @@
         },
         "type": "object"
       },
+      "network_network_get_request": {
+        "properties": {
+          "bodyMaxSize": {
+            "default": 100000,
+            "description": "Maximum response body size in bytes",
+            "maximum": 20000000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "includeBody": {
+            "default": true,
+            "description": "Include the response body (bounded by bodyMaxSize)",
+            "type": "boolean"
+          },
+          "requestId": {
+            "description": "Request ID (from network_get_requests)",
+            "type": "string"
+          }
+        },
+        "required": ["requestId"],
+        "type": "object"
+      },
       "network_network_get_requests": {
         "properties": {
           "autoEnable": {
@@ -14033,6 +14204,11 @@
             },
             "type": "array"
           },
+          "includeStatic": {
+            "default": true,
+            "description": "Include static resources (Image/Font/Stylesheet/Media/Manifest/Ping/TextTrack/Other)",
+            "type": "boolean"
+          },
           "limit": {
             "default": 100,
             "description": "Maximum number of results per page",
@@ -14049,6 +14225,24 @@
             "description": "Skip results for pagination",
             "minimum": 0,
             "type": "number"
+          },
+          "pageIdx": {
+            "description": "0-based page index (alias of offset; wins when both are given)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "pageSize": {
+            "description": "Results per page (alias of limit; wins when both are given)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "resourceTypes": {
+            "description": "Only keep these resource types (case-insensitive), e.g. [\"xhr\",\"fetch\",\"document\"].",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "sinceRequestId": {
             "description": "Only return requests after this requestId (exclusive). Useful for incremental retrieval.",
@@ -18947,6 +19141,39 @@
         "required": ["snapshotId", "pattern"],
         "type": "object"
       },
+      "v8_inspector_v8_heap_class_nodes": {
+        "properties": {
+          "className": {
+            "description": "Exact class/constructor name, e.g. \"Array\" or \"Detached HTMLDivElement\"",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Maximum nodes to return (default 100, max 1000)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "minRetainedSize": {
+            "default": 0,
+            "description": "Minimum retained size in bytes (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Number of matching nodes to skip (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId", "className"],
+        "type": "object"
+      },
       "v8_inspector_v8_heap_diff": {
         "properties": {
           "afterSnapshotId": {
@@ -18965,6 +19192,20 @@
         "required": ["beforeSnapshotId", "afterSnapshotId"],
         "type": "object"
       },
+      "v8_inspector_v8_heap_dominators": {
+        "properties": {
+          "nodeId": {
+            "description": "Node ID to trace",
+            "type": "number"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId", "nodeId"],
+        "type": "object"
+      },
       "v8_inspector_v8_heap_duplicate_strings": {
         "properties": {
           "limit": {
@@ -18972,6 +19213,13 @@
             "description": "Maximum groups to return (default 50, max 500)",
             "maximum": 500,
             "minimum": 1,
+            "type": "number"
+          },
+          "maxNodeIds": {
+            "default": 0,
+            "description": "Maximum node ids to include per group (default 0 = omit node ids; max 1000)",
+            "maximum": 1000,
+            "minimum": 0,
             "type": "number"
           },
           "minCount": {
@@ -18983,6 +19231,12 @@
           "minSize": {
             "default": 64,
             "description": "Minimum per-occurrence string size in bytes (default 64)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Number of ranked groups to skip (default: 0)",
             "minimum": 0,
             "type": "number"
           },
@@ -19012,6 +19266,61 @@
         "required": ["snapshotId"],
         "type": "object"
       },
+      "v8_inspector_v8_heap_query_objects": {
+        "properties": {
+          "className": {
+            "description": "Case-insensitive regex matched against the node class/name",
+            "type": "string"
+          },
+          "isDetached": {
+            "description": "true = only detached nodes, false = exclude detached nodes",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum nodes to return (default 50, max 1000)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "minRetainedSize": {
+            "default": 0,
+            "description": "Minimum retained size in bytes (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "nameIncludes": {
+            "description": "Case-insensitive substring matched against the node name",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Number of matching nodes to skip (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "propertyName": {
+            "description": "Case-insensitive substring matched against outgoing edge labels (property names)",
+            "type": "string"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          },
+          "sortBy": {
+            "default": "retainedSize",
+            "description": "Sort field: retainedSize or selfSize descending, name ascending (default: retainedSize)",
+            "enum": ["retainedSize", "selfSize", "name"],
+            "type": "string"
+          },
+          "type": {
+            "description": "Exact heap node type, e.g. \"object\", \"closure\", or \"string\"",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId"],
+        "type": "object"
+      },
       "v8_inspector_v8_heap_retainers": {
         "properties": {
           "maxSteps": {
@@ -19031,6 +19340,32 @@
           }
         },
         "required": ["snapshotId", "nodeIds"],
+        "type": "object"
+      },
+      "v8_inspector_v8_heap_retaining_paths": {
+        "properties": {
+          "maxDepth": {
+            "default": 10,
+            "description": "Maximum reference hops per path (default 10)",
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxPaths": {
+            "default": 10,
+            "description": "Maximum paths to return (default 10)",
+            "minimum": 1,
+            "type": "number"
+          },
+          "nodeId": {
+            "description": "Node ID to trace back to a root",
+            "type": "number"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId", "nodeId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_sampling": {
@@ -19116,6 +19451,10 @@
             "enum": ["out", "in"],
             "type": "string"
           },
+          "excludePrimitives": {
+            "description": "Exclude edges whose neighbor is a primitive value node (string/number/bigint/…) (default: false)",
+            "type": "boolean"
+          },
           "limit": {
             "default": 100,
             "description": "Maximum edges to return (default 100, max 1000)",
@@ -19123,12 +19462,28 @@
             "minimum": 1,
             "type": "number"
           },
+          "minRetainedSize": {
+            "description": "Only keep edges whose neighbor retained size is at least this many bytes (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
           "nodeId": {
             "description": "Node ID from a class histogram, leak candidate, or retainer chain",
             "type": "number"
           },
+          "pageIdx": {
+            "default": 0,
+            "description": "Zero-based page index, where a page holds `limit` rows (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
           "snapshotId": {
             "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          },
+          "sortBy": {
+            "description": "Sort by neighbor retainedSize or selfSize (descending) or neighbor name (ascending); when set, rows also carry selfSize and retainedSize",
+            "enum": ["retainedSize", "selfSize", "name"],
             "type": "string"
           }
         },
@@ -19143,6 +19498,20 @@
           }
         },
         "required": ["snapshotId"],
+        "type": "object"
+      },
+      "v8_inspector_v8_heap_snapshot_import": {
+        "properties": {
+          "filePath": {
+            "description": "Absolute path to the .heapsnapshot file, or a path relative to the server process cwd",
+            "type": "string"
+          },
+          "snapshotId": {
+            "description": "Optional snapshot ID to store the import under (default: heap-import-<timestamp>)",
+            "type": "string"
+          }
+        },
+        "required": ["filePath"],
         "type": "object"
       },
       "v8_inspector_v8_heap_snapshot_list": {
@@ -19170,6 +19539,16 @@
           }
         },
         "required": ["snapshotId", "nodeId"],
+        "type": "object"
+      },
+      "v8_inspector_v8_heap_snapshot_release": {
+        "properties": {
+          "snapshotId": {
+            "description": "Snapshot ID to evict from the in-memory cache",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_stats": {
@@ -23839,7 +24218,7 @@
     },
     "/browser/console_get_logs": {
       "post": {
-        "description": "Retrieve captured console logs with type and time filters.",
+        "description": "Retrieve captured console logs with type, time, and pagination filters.",
         "operationId": "console_get_logs",
         "requestBody": {
           "content": {
@@ -23863,7 +24242,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Retrieve captured console logs with type and time filters.",
+        "summary": "Retrieve captured console logs with type, time, and pagination filters.",
         "tags": ["browser"],
         "x-domain": "browser"
       }
@@ -29009,6 +29388,68 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_screenshot": {
+      "post": {
+        "description": "Capture the active page as a PNG or JPEG image artifact. Target an accessibility node by uid, the full scrollable page, or the current viewport (default). Returns the artifact path plus the captured pixel dimensions. Requires an active page.",
+        "operationId": "devtools_screenshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_screenshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Capture the active page as a PNG or JPEG image artifact.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_set_logpoints": {
+      "post": {
+        "description": "Install non-pausing console logpoints on the active page. Each logpoint logs an expression at a script location via a Debugger breakpoint condition that always resumes execution. The call replaces every logpoint previously installed by this tool on the page; pass an empty array to remove them without installing new ones. Individual entries that fail are reported without discarding the ones that applied.",
+        "operationId": "devtools_set_logpoints",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_set_logpoints"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Install non-pausing console logpoints on the active page.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_snapshot": {
       "post": {
         "description": "Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.",
@@ -29036,6 +29477,68 @@
           }
         },
         "summary": "Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_type_text": {
+      "post": {
+        "description": "Insert text into the currently focused element via CDP Input.insertText, so input events fire and framework state updates. Optionally press Enter, Tab, or Escape afterwards. Fails with PREREQUISITE when nothing editable is focused.",
+        "operationId": "devtools_type_text",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_type_text"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Insert text into the currently focused element via CDP Input.insertText, so input events fire and framework state upd...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_upload_files": {
+      "post": {
+        "description": "Attach browser-local file paths to a file input addressed by an accessibility uid, via CDP DOM.setFileInputFiles. Paths are resolved by the browser, not the server; non-file-input nodes return a soft failure.",
+        "operationId": "devtools_upload_files",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_upload_files"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Attach browser-local file paths to a file input addressed by an accessibility uid, via CDP DOM.setFileInputFiles.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -33967,7 +34470,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 776 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 787 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -33991,7 +34494,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 776 tools across 37 capability domains.",
+        "summary": "Search 787 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -36874,6 +37377,37 @@
           }
         },
         "summary": "Extract authentication data from captured network requests.",
+        "tags": ["network"],
+        "x-domain": "network"
+      }
+    },
+    "/network/network_get_request": {
+      "post": {
+        "description": "Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body.",
+        "operationId": "network_get_request",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/network_network_get_request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/resp...",
         "tags": ["network"],
         "x-domain": "network"
       }
@@ -42799,6 +43333,37 @@
         "x-domain": "v8-inspector"
       }
     },
+    "/v8-inspector/v8_heap_class_nodes": {
+      "post": {
+        "description": "List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size (descending). Each row carries id, name, type, shallow size, retained size, and outgoing edge count. Match is exact; use v8_heap_query_objects for pattern matching. Reads the in-memory snapshot cache only.",
+        "operationId": "v8_heap_class_nodes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_class_nodes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size (descending).",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
     "/v8-inspector/v8_heap_diff": {
       "post": {
         "description": "Compare two heap snapshots to find allocation changes.",
@@ -42830,9 +43395,40 @@
         "x-domain": "v8-inspector"
       }
     },
+    "/v8-inspector/v8_heap_dominators": {
+      "post": {
+        "description": "Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one below it, with shallow/retained size and chainDepth (0 for the queried node). The chain ends at the dominator-tree root and reveals which single owner retains the queried object. Reads the in-memory snapshot cache only.",
+        "operationId": "v8_heap_dominators",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_dominators"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one bel...",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
     "/v8-inspector/v8_heap_duplicate_strings": {
       "post": {
-        "description": "Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Reads the in-memory snapshot cache only.",
+        "description": "Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Set maxNodeIds>0 to include that many node ids per group; offset pages through the ranked groups. Reads the in-memory snapshot cache only.",
         "operationId": "v8_heap_duplicate_strings",
         "requestBody": {
           "content": {
@@ -42892,6 +43488,37 @@
         "x-domain": "v8-inspector"
       }
     },
+    "/v8-inspector/v8_heap_query_objects": {
+      "post": {
+        "description": "Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (case-insensitive substring), type, minRetainedSize, propertyName (substring matched against outgoing edge labels), and isDetached. Results are paginated and sorted by retainedSize (default), selfSize, or name. Reads the in-memory snapshot cache only.",
+        "operationId": "v8_heap_query_objects",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_query_objects"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (c...",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
     "/v8-inspector/v8_heap_retainers": {
       "post": {
         "description": "Trace retainer chains from suspect leak objects back to GC roots. For each nodeId, walks the immediate-dominator chain to produce a \"what keeps it alive\" path: leaf → ... → GC root. Each step includes nodeId, name, className, shallowSize, retainedSize, and distance from the leaf. Use after v8_heap_find_leaks or v8_heap_snapshot_analyze to understand why a specific object is not being collected.",
@@ -42919,6 +43546,37 @@
           }
         },
         "summary": "Trace retainer chains from suspect leak objects back to GC roots.",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
+    "/v8-inspector/v8_heap_retaining_paths": {
+      "post": {
+        "description": "Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at a root; each later entry carries the edge label on the retainer that points at the previous entry. Bounded by maxDepth hops and maxPaths results. Reads the in-memory snapshot cache only.",
+        "operationId": "v8_heap_retaining_paths",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_retaining_paths"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS.",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }
@@ -43049,7 +43707,7 @@
     },
     "/v8-inspector/v8_heap_snapshot_edges": {
       "post": {
-        "description": "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Reads the in-memory snapshot cache only — capture a snapshot in this session first.",
+        "description": "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Optional sortBy/excludePrimitives/minRetainedSize/pageIdx refine large edge sets; retained-size work is only performed when requested. Reads the in-memory snapshot cache only — capture or import a snapshot in this session first.",
         "operationId": "v8_heap_snapshot_edges",
         "requestBody": {
           "content": {
@@ -43105,6 +43763,37 @@
           }
         },
         "summary": "Export a heap snapshot as a complete .heapsnapshot JSON file under artifacts/heap-snapshots/, loadable by the Chrome ...",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
+    "/v8-inspector/v8_heap_snapshot_import": {
+      "post": {
+        "description": "Import an external .heapsnapshot file into the in-memory snapshot cache so every heap query tool (analyze/edges/duplicates/retainers/…) accepts the returned snapshotId without a CDP session. Accepts the standard single-JSON-document format written by Chrome DevTools / Node.js and the NDJSON line format. The file is read in place — it is NOT copied into artifacts/ — and is capped at 512 MB. Use v8_heap_snapshot_release to evict it from memory afterwards.",
+        "operationId": "v8_heap_snapshot_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_snapshot_import"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Import an external .heapsnapshot file into the in-memory snapshot cache so every heap query tool (analyze/edges/dupli...",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }
@@ -43167,6 +43856,37 @@
           }
         },
         "summary": "Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts,...",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
+    "/v8-inspector/v8_heap_snapshot_release": {
+      "post": {
+        "description": "Release one heap snapshot from the in-memory cache (the parity equivalent of DevTools close_heapsnapshot). Any persisted artifact is left on disk, so list/export still resolve it; heap query tools fail with NOT_FOUND until it is re-captured or re-imported. Returns released:false for an id that is not cached.",
+        "operationId": "v8_heap_snapshot_release",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_snapshot_release"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Release one heap snapshot from the in-memory cache (the parity equivalent of DevTools close_heapsnapshot).",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }

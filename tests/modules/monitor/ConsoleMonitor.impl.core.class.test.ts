@@ -233,4 +233,17 @@ describe('ConsoleMonitor.impl.core.class.ts', () => {
     expect(page.off).toHaveBeenCalledWith('pageerror', expect.any(Function));
     expect(classState.playwrightInstances[0]?.disable).toHaveBeenCalledTimes(1);
   });
+
+  it('records externally captured messages into the shared log buffer with stable ids', () => {
+    const monitor = new ConsoleMonitor({ getActivePage: vi.fn() } as never);
+
+    monitor.recordExternalMessage({ type: 'log', text: 'from logpoint', timestamp: 1 });
+    monitor.recordExternalMessage({ type: 'warn', text: 'second', timestamp: 2 });
+
+    const logs = monitor.getLogs();
+    expect(logs.map((message) => [message.id, message.type, message.text])).toEqual([
+      ['msg-1', 'log', 'from logpoint'],
+      ['msg-2', 'warn', 'second'],
+    ]);
+  });
 });

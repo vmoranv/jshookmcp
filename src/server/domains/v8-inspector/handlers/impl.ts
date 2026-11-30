@@ -126,9 +126,15 @@ export class V8InspectorHandlers {
       v8_heap_snapshot_list: (toolArgs) => this.v8_heap_snapshot_list(toolArgs),
       v8_heap_snapshot_delete: (toolArgs) => this.v8_heap_snapshot_delete(toolArgs),
       v8_heap_snapshot_export: (toolArgs) => this.v8_heap_snapshot_export(toolArgs),
+      v8_heap_snapshot_import: (toolArgs) => this.v8_heap_snapshot_import(toolArgs),
+      v8_heap_snapshot_release: (toolArgs) => this.v8_heap_snapshot_release(toolArgs),
       v8_heap_snapshot_edges: (toolArgs) => this.v8_heap_snapshot_edges(toolArgs),
       v8_heap_snapshot_node: (toolArgs) => this.v8_heap_snapshot_node(toolArgs),
       v8_heap_duplicate_strings: (toolArgs) => this.v8_heap_duplicate_strings(toolArgs),
+      v8_heap_class_nodes: (toolArgs) => this.v8_heap_class_nodes(toolArgs),
+      v8_heap_dominators: (toolArgs) => this.v8_heap_dominators(toolArgs),
+      v8_heap_retaining_paths: (toolArgs) => this.v8_heap_retaining_paths(toolArgs),
+      v8_heap_query_objects: (toolArgs) => this.v8_heap_query_objects(toolArgs),
     };
 
     // Own-property guard: an inherited key ('constructor', 'toString', ...)
@@ -443,6 +449,20 @@ export class V8InspectorHandlers {
     });
   }
 
+  async v8_heap_snapshot_import(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapSnapshotImport } = await import('./heap-import');
+      return handleHeapSnapshotImport(args);
+    });
+  }
+
+  async v8_heap_snapshot_release(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapSnapshotRelease } = await import('./heap-import');
+      return handleHeapSnapshotRelease(args);
+    });
+  }
+
   async v8_heap_snapshot_edges(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
       const { handleHeapSnapshotEdges } = await import('./heap-graph');
@@ -461,6 +481,34 @@ export class V8InspectorHandlers {
     return handleSafe(async () => {
       const { handleHeapDuplicateStrings } = await import('./heap-graph');
       return handleHeapDuplicateStrings(args);
+    });
+  }
+
+  async v8_heap_class_nodes(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapClassNodes } = await import('./heap-query');
+      return handleHeapClassNodes(args);
+    });
+  }
+
+  async v8_heap_dominators(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapDominators } = await import('./heap-query');
+      return handleHeapDominators(args);
+    });
+  }
+
+  async v8_heap_retaining_paths(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapRetainingPaths } = await import('./heap-query');
+      return handleHeapRetainingPaths(args);
+    });
+  }
+
+  async v8_heap_query_objects(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapQueryObjects } = await import('./heap-query');
+      return handleHeapQueryObjects(args);
     });
   }
 

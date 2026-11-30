@@ -60,6 +60,20 @@ function pushMessage(state: SessionCoreContext, message: ConsoleMessage): void {
   }
 }
 
+/**
+ * Append a message captured outside this monitor's own CDP session — for
+ * example DevTools logpoints, whose console output is delivered only to the
+ * debugging session. The message joins the same buffer (and id sequence) as
+ * natively captured messages, so console_get_logs / devtools_get_console_message
+ * can read it without special cases.
+ */
+export function appendExternalConsoleMessage(
+  ctx: unknown,
+  message: Omit<ConsoleMessage, 'id'>,
+): void {
+  pushMessage(asSessionCtx(ctx), message);
+}
+
 function detachCdpHandlers(state: SessionCoreContext, session: CDPSessionLike | null): void {
   if (!session) {
     return;

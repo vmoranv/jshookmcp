@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import { a11yToolDefinitions } from '@server/domains/devtools/definitions.a11y';
 import {
   handleDevtoolsClick,
@@ -119,6 +120,49 @@ interface SendRecorder {
 
 function mouseCalls(send: SendRecorder): unknown[][] {
   return send.mock.calls.filter(([method]) => method === 'Input.dispatchMouseEvent');
+}
+
+type EvaluatedFill = (this: unknown, value: string) => Record<string, unknown>;
+
+interface FakeCheckable {
+  element: Record<string, unknown>;
+  events: string[];
+  click: Mock;
+}
+
+/** Build a route that executes the real page-side fill function against `element`. */
+function fillRoute(target: FakeCheckable) {
+  return (method: string, params?: Record<string, unknown>): unknown => {
+    if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-1' } };
+    if (method === 'Runtime.callFunctionOn') {
+      const declaration = String(params?.['functionDeclaration']);
+      const fn = new Function(`return (${declaration});`)() as EvaluatedFill;
+      const args = params?.['arguments'] as { value?: unknown }[] | undefined;
+      return { result: { value: fn.call(target.element, String(args?.[0]?.value)) } };
+    }
+    throw new Error(`unexpected CDP method ${method}`);
+  };
+}
+
+function fakeCheckable(type: 'checkbox' | 'radio', checked: boolean): FakeCheckable {
+  const events: string[] = [];
+  const element: Record<string, unknown> = {
+    tagName: 'INPUT',
+    type,
+    checked,
+    value: '',
+    isContentEditable: false,
+    getAttribute: vi.fn(() => null),
+    dispatchEvent: vi.fn((event: Event) => {
+      events.push(event.type);
+      return true;
+    }),
+  };
+  const click = vi.fn(() => {
+    element['checked'] = true;
+  });
+  element['click'] = click;
+  return { element, events, click };
 }
 
 describe('devtools_snapshot', () => {
@@ -381,6 +425,83 @@ describe('devtools_fill', () => {
     expect(callParams?.['functionDeclaration']).toContain('dispatchEvent');
   });
 
+  it('checks a checkbox when the requested state differs', async () => {
+    const checkbox = fakeCheckable('checkbox', false);
+    const { page, ctx } = setup(fillRoute(checkbox));
+    ctx.state.uidMaps.set(page, new Map([['ax-0', 101]]));
+
+    const payload = await readPayload(handleDevtoolsFill(ctx, { uid: 'ax-0', value: 'TRUE' }));
+
+    expect(payload).toMatchObject({ success: true, ok: true, checked: true, tagName: 'input' });
+    expect(checkbox.element['checked']).toBe(true);
+    expect(checkbox.events).toEqual(['input', 'change']);
+    expect(checkbox.click).not.toHaveBeenCalled();
+  });
+
+  it('unchecks a checked checkbox for "false" and reports the new state', async () => {
+    const checkbox = fakeCheckable('checkbox', true);
+    const { page, ctx } = setup(fillRoute(checkbox));
+    ctx.state.uidMaps.set(page, new Map([['ax-0', 101]]));
+
+    const payload = await readPayload(handleDevtoolsFill(ctx, { uid: 'ax-0', value: 'false' }));
+
+    expect(payload).toMatchObject({ success: true, ok: true, checked: false });
+    expect(checkbox.element['checked']).toBe(false);
+    expect(checkbox.events).toEqual(['input', 'change']);
+  });
+
+  it('does not dispatch events when a checkbox already has the requested state', async () => {
+    const checkbox = fakeCheckable('checkbox', false);
+    const { page, ctx } = setup(fillRoute(checkbox));
+    ctx.state.uidMaps.set(page, new Map([['ax-0', 101]]));
+
+    const payload = await readPayload(handleDevtoolsFill(ctx, { uid: 'ax-0', value: 'false' }));
+
+    expect(payload).toMatchObject({ success: true, ok: true, checked: false });
+    expect(checkbox.element['checked']).toBe(false);
+    expect(checkbox.events).toEqual([]);
+  });
+
+  it('checks a radio through click() and ignores "false"', async () => {
+    const radio = fakeCheckable('radio', false);
+    const { page, ctx } = setup(fillRoute(radio));
+    ctx.state.uidMaps.set(page, new Map([['ax-0', 101]]));
+
+    const checked = await readPayload(handleDevtoolsFill(ctx, { uid: 'ax-0', value: 'true' }));
+    expect(checked).toMatchObject({ success: true, ok: true, checked: true });
+    expect(radio.click).toHaveBeenCalledTimes(1);
+
+    const unchecked = await readPayload(handleDevtoolsFill(ctx, { uid: 'ax-0', value: 'false' }));
+    expect(unchecked).toMatchObject({ success: true, ok: true, checked: true });
+    expect(radio.click).toHaveBeenCalledTimes(1);
+    expect(radio.element['checked']).toBe(true);
+  });
+
+  it('toggles an ARIA switch through aria-checked', async () => {
+    const events: string[] = [];
+    const attributes: Record<string, string> = { role: 'switch', 'aria-checked': 'false' };
+    const element: Record<string, unknown> = {
+      tagName: 'DIV',
+      isContentEditable: false,
+      getAttribute: (name: string) => attributes[name] ?? null,
+      setAttribute: (name: string, value: string) => {
+        attributes[name] = value;
+      },
+      dispatchEvent: vi.fn((event: Event) => {
+        events.push(event.type);
+        return true;
+      }),
+    };
+    const { page, ctx } = setup(fillRoute({ element, events, click: vi.fn() }));
+    ctx.state.uidMaps.set(page, new Map([['ax-0', 7]]));
+
+    const payload = await readPayload(handleDevtoolsFill(ctx, { uid: 'ax-0', value: 'true' }));
+
+    expect(payload).toMatchObject({ success: true, ok: true, checked: true });
+    expect(attributes['aria-checked']).toBe('true');
+    expect(events).toEqual(['input', 'change']);
+  });
+
   it('returns ok=false with a reason for unsupported elements', async () => {
     const { page, ctx } = setup((method) => {
       if (method === 'DOM.resolveNode') return { object: { objectId: 'obj-2' } };
@@ -454,6 +575,20 @@ describe('devtools_fill_form', () => {
       ok: false,
       error: expect.stringContaining('devtools_snapshot'),
     });
+  });
+
+  it('reports the resulting checked state per field', async () => {
+    const checkbox = fakeCheckable('checkbox', false);
+    const { page, ctx } = setup(fillRoute(checkbox));
+    ctx.state.uidMaps.set(page, new Map([['ax-0', 101]]));
+
+    const payload = await readPayload(
+      handleDevtoolsFillForm(ctx, { elements: [{ uid: 'ax-0', value: 'true' }] }),
+    );
+
+    expect(payload.success).toBe(true);
+    expect(payload.filled).toBe(1);
+    expect(payload.results).toEqual([{ uid: 'ax-0', ok: true, checked: true }]);
   });
 
   it('validates the elements array', async () => {
@@ -671,6 +806,8 @@ describe('a11y tool definitions', () => {
       'devtools_click',
       'devtools_fill',
       'devtools_fill_form',
+      'devtools_type_text',
+      'devtools_upload_files',
       'devtools_hover',
       'devtools_drag',
       'devtools_wait_for',
