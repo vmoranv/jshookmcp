@@ -119,6 +119,71 @@ function abortError(message: string): Error {
   return error;
 }
 
+/**
+ * How the script reaches the frida CLI, and how to undo the temp file.
+ *
+ * Long scripts (regex, quotes, many statements) broke the `-e` argv path on
+ * Windows with `Command failed: frida ... -e ...`; debug/Stalker scripts break
+ * it even when short (silent CLI failure). Both run from a temp file with -l,
+ * everything else stays inline where it is cheaper.
+ */
+async function prepareScriptInvocation(script: string): Promise<{
+  argv: string[];
+  cleanup: () => Promise<void>;
+}> {
+  const scriptWithShim = `${FRIDA_COMPAT_SHIM}\n${script}`;
+  const forceScriptFile = /Interceptor\.attach|Stalker\.(?:follow|parse)|Thread\.backtrace/.test(
+    script,
+  );
+  if (!forceScriptFile && scriptWithShim.length <= FRIDA_INLINE_SCRIPT_MAX_BYTES) {
+    return { argv: ['-e', scriptWithShim], cleanup: async () => {} };
+  }
+  const scriptPath = join(tmpdir(), `jshook-frida-${randomUUID()}.js`);
+  await writeFile(scriptPath, scriptWithShim, 'utf8');
+  return {
+    argv: ['-l', scriptPath],
+    cleanup: () => unlink(scriptPath).catch(() => {}),
+  };
+}
+
+/** execFile rejects with a non-Error-shaped object carrying stdout/stderr. */
+function normalizeExitCode(rawCode: unknown): number | undefined {
+  if (typeof rawCode === 'number') return rawCode;
+  if (typeof rawCode === 'string' && /^[0-9]+$/.test(rawCode)) return Number(rawCode);
+  return undefined;
+}
+
+function isTimeoutKill(error: unknown, exitCode: number | undefined, stdout: string): boolean {
+  if ((error as { killed?: unknown }).killed === true) return true;
+  const signal = (error as { signal?: unknown }).signal;
+  return (
+    exitCode === undefined &&
+    (signal === 'SIGTERM' || signal === 'SIGKILL') &&
+    stdout.trim().length > 0
+  );
+}
+
+/**
+ * Non-zero exits reject the exec; Node's error carries stdout/stderr/exit code.
+ * Preserve all three — the script's own diagnostics (TypeError stacks) used to
+ * vanish here, leaving an empty output and only the "Command failed: ..." echo.
+ */
+function describeFridaFailure(error: unknown, target: string): FridaScriptResult {
+  const message = error instanceof Error ? error.message : String(error);
+  logger.warn('[binary-instrument] Frida command failed', { target, message });
+  const execError = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
+  const stdout = typeof execError.stdout === 'string' ? execError.stdout : '';
+  const stderr = typeof execError.stderr === 'string' ? execError.stderr : '';
+  const exitCode = normalizeExitCode(execError.code);
+  return {
+    output: stdout.trim(),
+    error: stderr.trim() || message,
+    stderr: stderr || undefined,
+    exitCode,
+    ...(isTimeoutKill(error, exitCode, stdout) ? { timedOut: true } : {}),
+  };
+}
+
 export interface FridaScriptResult {
   output: string;
   error?: string;
@@ -829,28 +894,14 @@ export class FridaSession {
     }
 
     const command = availability.path ?? 'frida';
-    // Device flags (-U/-H/-D) must precede target flags (-n/-p/-f) on the frida CLI.
-    // Long scripts (regex, quotes, many statements) broke the `-e` argv path on
-    // Windows with `Command failed: frida ... -e ...`. Keep `-e` for short
-    // scripts (cheap, existing behavior) and switch to a temp file + `-l` above
-    // the inline limit.
-    const scriptWithShim = `${FRIDA_COMPAT_SHIM}\n${script}`;
-    // Debug/Stalker scripts break the `-e` argv path even when they are under
-    // the size limit (silent CLI failure); always run them from a temp file.
-    const forceScriptFile = /Interceptor\.attach|Stalker\.(?:follow|parse)|Thread\.backtrace/.test(
-      script,
-    );
-    const scriptPath =
-      forceScriptFile || scriptWithShim.length > FRIDA_INLINE_SCRIPT_MAX_BYTES
-        ? join(tmpdir(), `jshook-frida-${randomUUID()}.js`)
-        : undefined;
-    if (scriptPath) await writeFile(scriptPath, scriptWithShim, 'utf8');
+    const invocation = await prepareScriptInvocation(script);
     const args = [
+      // Device flags (-U/-H/-D) must precede target flags (-n/-p/-f) here.
       ...this.buildDeviceArgs(device),
       ...targetArgs,
       '--runtime=v8',
       '-q',
-      ...(scriptPath ? ['-l', scriptPath] : ['-e', scriptWithShim]),
+      ...invocation.argv,
     ];
 
     try {
@@ -861,43 +912,13 @@ export class FridaSession {
         signal,
         holdStdin,
       );
-      if (scriptPath) await unlink(scriptPath).catch(() => {});
+      await invocation.cleanup();
       const output = result.stdout.trim();
       const error = result.stderr.trim();
       return error ? { output, error, stderr: result.stderr } : { output };
     } catch (error) {
-      if (scriptPath) await unlink(scriptPath).catch(() => {});
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn('[binary-instrument] Frida command failed', { target, message });
-      // Non-zero exits reject here and Node's execFile error carries the
-      // captured stdout/stderr plus the exit code. Preserve all three — the
-      // script's own diagnostics (TypeError stacks) used to vanish at this
-      // spot, leaving tool responses with an empty output and only the
-      // "Command failed: ..." echo.
-      const execError = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
-      const stdout = typeof execError.stdout === 'string' ? execError.stdout : '';
-      const stderr = typeof execError.stderr === 'string' ? execError.stderr : '';
-      const rawCode = execError.code;
-      const exitCode =
-        typeof rawCode === 'number'
-          ? rawCode
-          : typeof rawCode === 'string' && /^[0-9]+$/.test(rawCode)
-            ? Number(rawCode)
-            : undefined;
-      const killed = (error as { killed?: unknown }).killed === true;
-      const killSignal = (error as { signal?: unknown }).signal;
-      const timedOut =
-        killed ||
-        (exitCode === undefined &&
-          (killSignal === 'SIGTERM' || killSignal === 'SIGKILL') &&
-          stdout.trim().length > 0);
-      return {
-        output: stdout.trim(),
-        error: stderr.trim() || message,
-        stderr: stderr || undefined,
-        exitCode,
-        ...(timedOut ? { timedOut: true } : {}),
-      };
+      await invocation.cleanup();
+      return describeFridaFailure(error, target);
     }
   }
 

@@ -109,45 +109,11 @@ export class FridaDexDumpHandlers {
     }
     const device: FridaDevice = resolvedDevice ?? (usb ? { type: 'usb' } : { type: 'local' });
 
-    const dexArgs: string[] = [...fridaDeviceArgs(device)];
-    let resolvedPid = pid ?? (target ? await resolvePidByName(device, target) : undefined);
-    if (!resolvedPid && target && device.type === 'usb') {
-      resolvedPid = await resolvePidViaAdb(target);
-    }
-    if (resolvedPid) dexArgs.push('-p', String(resolvedPid));
-    else if (target) dexArgs.push('-n', target);
-    dexArgs.push('-o', outputDir);
-
-    const result = await new Promise<{
-      stdout: string;
-      stderr: string;
-      exitCode: number;
-      signal?: string;
-    }>((resolve) => {
-      execFile(
-        probe.path ?? 'frida-dexdump',
-        dexArgs,
-        {
-          encoding: 'utf8',
-          windowsHide: true,
-          timeout: timeoutMs,
-          maxBuffer: config.dexDumpMaxBufferBytes,
-        },
-        (error, stdout, stderr) => {
-          resolve({
-            stdout: typeof stdout === 'string' ? stdout : '',
-            stderr: typeof stderr === 'string' ? stderr : '',
-            exitCode:
-              typeof (error as { code?: unknown } | null)?.code === 'number'
-                ? ((error as { code: number }).code ?? 1)
-                : 0,
-            signal:
-              typeof (error as { signal?: unknown } | null)?.signal === 'string'
-                ? ((error as { signal: string }).signal ?? undefined)
-                : undefined,
-          });
-        },
-      );
+    const resolvedPid = await resolveDexDumpPid(device, pid, target);
+    const dexArgs = buildDexDumpArgs(device, resolvedPid, target, outputDir);
+    const result = await runDexDump(probe.path ?? 'frida-dexdump', dexArgs, {
+      timeoutMs,
+      maxBuffer: config.dexDumpMaxBufferBytes,
     });
     const dumpedFiles = await this.findFilesByExtension(
       outputDir,
@@ -202,4 +168,70 @@ export class FridaDexDumpHandlers {
     await walk(root);
     return out;
   }
+}
+
+/**
+ * frida-dexdump's `-n <name>` path spawns and fails on already-running Android
+ * apps; `-p <pid>` attaches and works. Resolve the name first (frida-ps on the
+ * same device), then adb shell pidof for USB devices that reject the former.
+ */
+async function resolveDexDumpPid(
+  device: FridaDevice,
+  pid: number | undefined,
+  target: string | undefined,
+): Promise<number | undefined> {
+  const resolved = pid ?? (target ? await resolvePidByName(device, target) : undefined);
+  if (resolved || !target || device.type !== 'usb') return resolved;
+  return resolvePidViaAdb(target);
+}
+
+function buildDexDumpArgs(
+  device: FridaDevice,
+  resolvedPid: number | undefined,
+  target: string | undefined,
+  outputDir: string,
+): string[] {
+  const args = [...fridaDeviceArgs(device)];
+  if (resolvedPid) args.push('-p', String(resolvedPid));
+  else if (target) args.push('-n', target);
+  args.push('-o', outputDir);
+  return args;
+}
+
+interface DexDumpRunResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  signal?: string;
+}
+
+function readDexDumpOutcome(error: unknown, stdout: unknown, stderr: unknown): DexDumpRunResult {
+  const code = (error as { code?: unknown } | null)?.code;
+  const signal = (error as { signal?: unknown } | null)?.signal;
+  return {
+    stdout: typeof stdout === 'string' ? stdout : '',
+    stderr: typeof stderr === 'string' ? stderr : '',
+    exitCode: typeof code === 'number' ? code : 0,
+    signal: typeof signal === 'string' ? signal : undefined,
+  };
+}
+
+function runDexDump(
+  command: string,
+  args: string[],
+  options: { timeoutMs: number; maxBuffer: number },
+): Promise<DexDumpRunResult> {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      args,
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: options.timeoutMs,
+        maxBuffer: options.maxBuffer,
+      },
+      (error, stdout, stderr) => resolve(readDexDumpOutcome(error, stdout, stderr)),
+    );
+  });
 }
