@@ -20,7 +20,7 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## 工具清单（34）
+## 工具清单（35）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -29,7 +29,7 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 | `v8_heap_diff` | 比较两个堆快照以发现分配变化。 |
 | `v8_object_inspect` | 按 objectId 检查一个存活的 JS 对象，含属性枚举。 |
 | `v8_heap_object_id` | 把存活 JavaScript 对象映射为原生 V8 堆快照对象 id（HeapProfiler.getHeapObjectId）。推荐传 expression（同会话求值并映射），也可传同一 CDP 会话产生的 objectId；设置 inspect=true 可同时解析该堆对象并返回属性。 |
-| `v8_heap_add_inspected_object` | 通过 HeapProfiler.addInspectedHeapObject 把存活对象注册到控制台，随后在页面控制台用 $0 引用。推荐传 expression（在页面求值并在同一 CDP 会话注册），也可传 v8_heap_object_id 返回的 heapObjectId；工具会用 $0 实际求值验证并返回 verification。 |
+| `v8_heap_add_inspected_object` | 通过 HeapProfiler.addInspectedHeapObject 把存活对象注册到控制台，随后在页面控制台用 $0 引用。推荐传 expression（在页面求值并在同一 CDP 会话注册），也可传 v8_heap_object_id 返回的 heapObjectId；工具会用 $0 实际求值验证并返回 verification。$0 仅限该 CDP 会话；传 globalName 可同时绑定到 globalThis[name]，并用全新 CDP 会话验证跨会话可见，页面刷新前一直有效。 |
 | `v8_heap_collect_garbage` | 通过 HeapProfiler.collectGarbage 触发 V8 原生垃圾回收。可在基线堆快照前或压力测试后清理浮动垃圾，避免影响 retained size 判断。 |
 | `v8_heap_stats` | 报告 V8 堆统计信息：已用、总量、外部内存。 |
 | `v8_bytecode_extract` | 按 scriptId 提取脚本的 V8 字节码，带源码回退。 |
@@ -57,4 +57,5 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 | `v8_heap_dominators` | 沿着某个堆节点的立即支配者链向上遍历：每一步给出直接支配下一层的节点、浅层/保留大小与 chainDepth（查询节点为 0）。链终止于支配树根，用于判断是谁单独持有目标对象。仅读取内存中的快照缓存。 |
 | `v8_heap_retaining_paths` | 用反向边 BFS 找出某个堆节点到 GC 根的最短引用路径。路径从查询节点开始（edgeName 为空）并以根结束；后续每一项携带指向前一项的持有者边标签。受 maxDepth 跳数与 maxPaths 结果数限制。仅读取内存中的快照缓存。 |
 | `v8_heap_query_objects` | 用组合条件检索堆快照节点：className（大小写不敏感正则）、nameIncludes（子串）、type、minRetainedSize、propertyName（匹配出边标签的子串）与 isDetached。结果分页并按 retainedSize（默认）、selfSize 或 name 排序。仅读取内存中的快照缓存。 |
+| `v8_heap_native_context_sizes` | 按 V8 NativeContext 聚合堆自大小，对齐 DevTools Memory 面板的 native-context 细分。每个 context 返回 nodeId/nodeIndex/nodeName、attributedSize、retainedSize 与 selfSize，并给出 sharedSize 与 noAttributionSize；归因与 attributedToSpecificNativeContext 过滤器一致。可读取缓存快照或 .heapsnapshot 文件。 |
 | `v8_heap_analyze_contexts` | 分析堆快照中的闭包上下文，找出已无存活闭包可读取的“死”捕获字段，并按这些值的保留大小排序。可读取 .heapsnapshot 文件或缓存快照，支持按 ScopeInfo、死字段分数区间过滤与分页；分数仅作排序启发式，响应中的 limitations 会说明无法精确处理的阶段。 |

@@ -70,6 +70,12 @@ const READ_ONLY_METHODS: readonly string[] = [
   'Extensions.getStorageItems',
   'FedCm.enable',
   'FedCm.disable',
+  'HeapProfiler.disable',
+  'HeapProfiler.enable',
+  'HeapProfiler.getHeapObjectId',
+  'HeapProfiler.getHeapUsage',
+  'HeapProfiler.getObjectByHeapObjectId',
+  'HeapProfiler.getSamplingProfile',
   'FindInPage.stop',
   'IndexedDB.enable',
   'IndexedDB.disable',
@@ -120,10 +126,17 @@ const READ_ONLY_METHODS: readonly string[] = [
   'Preload.enable',
   'Preload.disable',
   'PWA.getOsAppState',
+  'Runtime.awaitPromise',
+  'Runtime.compileScript',
+  'Runtime.disable',
   'Runtime.enable',
   'Runtime.getHeapUsage',
+  'Runtime.getIsolateId',
   'Runtime.getProperties',
+  'Runtime.getStackTrace',
   'Runtime.queryObjects',
+  'Runtime.releaseObject',
+  'Runtime.releaseObjectGroup',
   'Schema.getDomains',
   'Security.enable',
   'Security.disable',
@@ -180,6 +193,13 @@ const DESTRUCTIVE_METHODS: readonly string[] = [
   'Extensions.loadUnpacked',
   'Extensions.triggerAction',
   'Extensions.uninstall',
+  'HeapProfiler.addInspectedHeapObject',
+  'HeapProfiler.collectGarbage',
+  'HeapProfiler.startSampling',
+  'HeapProfiler.startTrackingHeapObjects',
+  'HeapProfiler.stopSampling',
+  'HeapProfiler.stopTrackingHeapObjects',
+  'HeapProfiler.takeHeapSnapshot',
   'IndexedDB.clearObjectStore',
   'IndexedDB.deleteDatabase',
   'IndexedDB.deleteObjectStoreEntries',
@@ -200,6 +220,15 @@ const DESTRUCTIVE_METHODS: readonly string[] = [
   'PWA.launch',
   'PWA.openCurrentPageInApp',
   'PWA.uninstall',
+  'Runtime.callFunctionOn',
+  'Runtime.discardConsoleEntries',
+  'Runtime.evaluate',
+  'Runtime.runIfWaitingForDebugger',
+  'Runtime.runScript',
+  'Runtime.setAsyncCallStackDepth',
+  'Runtime.setCustomObjectFormatterEnabled',
+  'Runtime.setMaxCallStackSizeToCapture',
+  'Runtime.terminateExecution',
   'Storage.clearCookies',
   'Storage.clearDataForOrigin',
   'Storage.setCookies',
@@ -214,6 +243,13 @@ const DESTRUCTIVE_METHODS: readonly string[] = [
   'WebAuthn.setAutomaticPresenceSimulation',
   'WebAuthn.setUserVerified',
 ];
+
+/**
+ * Domains whose full CDP surface is available through the raw gateway. Unknown
+ * methods in these domains are treated as state-changing and require
+ * allowDestructive=true; known read-only methods stay free.
+ */
+export const RAW_CDP_DOMAINS: ReadonlySet<string> = new Set(['HeapProfiler', 'Runtime']);
 
 export const READ_ONLY_CDP_METHODS: ReadonlySet<string> = new Set(READ_ONLY_METHODS);
 export const DESTRUCTIVE_CDP_METHODS: ReadonlySet<string> = new Set(DESTRUCTIVE_METHODS);

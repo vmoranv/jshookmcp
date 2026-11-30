@@ -323,6 +323,70 @@ describe('V8InspectorClient expression-based heap mapping', () => {
     });
   });
 
+  it('binds the inspected object to a global handle and verifies it in a fresh session', async () => {
+    const primary = createSession(async (method, params) => {
+      if (method === 'HeapProfiler.enable') return {};
+      if (method === 'HeapProfiler.startTrackingHeapObjects') return {};
+      if (method === 'HeapProfiler.disable') return {};
+      if (method === 'HeapProfiler.getHeapObjectId') return { heapSnapshotObjectId: '1:99' };
+      if (method === 'HeapProfiler.addInspectedHeapObject') return {};
+      if (method === 'Runtime.evaluate') {
+        const expression = String(params?.['expression'] ?? '');
+        if (expression === 'globalThis.__probe') {
+          return { result: { type: 'object', objectId: 'runtime-1' } };
+        }
+        return {
+          result: {
+            type: 'object',
+            className: 'JshookHeapProbe',
+            description: 'JshookHeapProbe',
+          },
+        };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+    const fresh = createSession(async (method) => {
+      if (method === 'Runtime.evaluate') {
+        return { result: { type: 'object', className: 'JshookHeapProbe' } };
+      }
+      throw new Error(`Unexpected method ${method}`);
+    });
+    const page = {
+      createCDPSession: vi.fn().mockResolvedValueOnce(primary).mockResolvedValueOnce(fresh),
+    };
+    const client = new V8InspectorClient(vi.fn().mockResolvedValue(page));
+
+    const result = await client.addInspectedHeapObject(
+      undefined,
+      'globalThis.__probe',
+      '__jshookHeapProbe',
+    );
+
+    expect(result).toMatchObject({
+      added: true,
+      heapObjectId: '1:99',
+      globalHandle: {
+        name: '__jshookHeapProbe',
+        assigned: true,
+        sameSession: { verified: true, className: 'JshookHeapProbe' },
+        freshSession: { verified: true, className: 'JshookHeapProbe' },
+      },
+    });
+    expect(primary.send).toHaveBeenCalledWith('Runtime.evaluate', {
+      expression: 'globalThis["__jshookHeapProbe"] = $0; globalThis["__jshookHeapProbe"]',
+      includeCommandLineAPI: true,
+      returnByValue: false,
+      generatePreview: true,
+    });
+    expect(fresh.send).toHaveBeenCalledWith('Runtime.evaluate', {
+      expression: 'globalThis["__jshookHeapProbe"]',
+      includeCommandLineAPI: false,
+      returnByValue: false,
+      generatePreview: true,
+    });
+    expect(fresh.detach).toHaveBeenCalled();
+  });
+
   it('evaluates, maps and verifies an expression in addInspectedHeapObject', async () => {
     let runtimeEvaluations = 0;
     const { client } = createClient(async (method) => {

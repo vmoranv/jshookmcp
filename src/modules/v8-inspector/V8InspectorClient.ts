@@ -19,17 +19,29 @@ interface HeapSnapshotChunkEvent {
   chunk: string;
 }
 
+export interface RemoteObjectVerification {
+  verified: boolean;
+  error?: string;
+  type?: string | null;
+  className?: string | null;
+  description?: string | null;
+}
+
+export interface GlobalHeapHandleVerification {
+  name: string;
+  assigned: boolean;
+  sameSession: RemoteObjectVerification;
+  freshSession: RemoteObjectVerification;
+  error?: string;
+}
+
 export interface AddInspectedHeapObjectResult {
   added: boolean;
   heapObjectId?: string;
   error?: string;
-  verification?: {
-    verified: boolean;
-    error?: string;
-    type?: string | null;
-    className?: string | null;
-    description?: string | null;
-  };
+  verification?: RemoteObjectVerification;
+  /** Present when globalName was supplied; proves the handle survives a new CDP session. */
+  globalHandle?: GlobalHeapHandleVerification;
 }
 
 interface RuntimeGetPropertiesResponse {
@@ -164,6 +176,24 @@ function isCDPSessionLike(value: unknown): value is CDPSessionLike {
   return (
     isRecord(value) && typeof value['send'] === 'function' && typeof value['detach'] === 'function'
   );
+}
+
+function readRemoteVerification(response: Record<string, unknown>): RemoteObjectVerification {
+  const remote = isRecord(response['result']) ? response['result'] : null;
+  const exception = isRecord(response['exceptionDetails'])
+    ? String(response['exceptionDetails']['text'] ?? 'console reference failed')
+    : null;
+  return {
+    verified: exception === null && remote !== null && remote['type'] !== 'undefined',
+    ...(exception !== null ? { error: exception } : {}),
+    ...(remote !== null
+      ? {
+          type: typeof remote['type'] === 'string' ? remote['type'] : null,
+          className: typeof remote['className'] === 'string' ? remote['className'] : null,
+          description: typeof remote['description'] === 'string' ? remote['description'] : null,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -479,13 +509,32 @@ export class V8InspectorClient {
   async addInspectedHeapObject(
     heapObjectId?: string,
     expression?: string,
+    globalName?: string,
   ): Promise<AddInspectedHeapObjectResult> {
     const session = await this.createSession();
     if (!session) return { added: false, error: 'no CDP session' };
 
     await this.beginHeapTracking(session);
     try {
-      return await this.addInspectedHeapObjectInSession(session, heapObjectId, expression);
+      const result = await this.addInspectedHeapObjectInSession(session, heapObjectId, expression);
+      if (!result.added || globalName === undefined || globalName.length === 0) {
+        return result;
+      }
+
+      const sameSession = await this.assignGlobalHandle(session, globalName);
+      const freshSession = sameSession.verified
+        ? await this.verifyGlobalHandleInFreshSession(globalName)
+        : { verified: false, error: 'global assignment failed' };
+      return {
+        ...result,
+        globalHandle: {
+          name: globalName,
+          assigned: sameSession.verified,
+          sameSession,
+          freshSession,
+          ...(sameSession.error !== undefined ? { error: sameSession.error } : {}),
+        },
+      };
     } finally {
       await this.endHeapTracking(session);
     }
@@ -521,41 +570,82 @@ export class V8InspectorClient {
       return { added: false, error: error instanceof Error ? error.message : String(error) };
     }
 
+    const verification = await this.evaluateRemoteObject(session, '$0', true);
+    return {
+      added: true,
+      heapObjectId: targetHeapObjectId,
+      verification,
+    };
+  }
+
+  private async evaluateRemoteObject(
+    session: CDPSessionLike,
+    expression: string,
+    includeCommandLineAPI: boolean,
+  ): Promise<RemoteObjectVerification> {
     try {
       const response = await session.send<Record<string, unknown>>('Runtime.evaluate', {
-        expression: '$0',
-        includeCommandLineAPI: true,
+        expression,
+        includeCommandLineAPI,
         returnByValue: false,
         generatePreview: true,
       });
-      const remote = isRecord(response['result']) ? response['result'] : null;
-      const exception = isRecord(response['exceptionDetails'])
-        ? String(response['exceptionDetails']['text'] ?? 'console reference failed')
-        : null;
-      return {
-        added: true,
-        heapObjectId: targetHeapObjectId,
-        verification: {
-          verified: exception === null && remote !== null && remote['type'] !== 'undefined',
-          ...(exception !== null ? { error: exception } : {}),
-          ...(remote !== null
-            ? {
-                type: typeof remote['type'] === 'string' ? remote['type'] : null,
-                className: typeof remote['className'] === 'string' ? remote['className'] : null,
-                description:
-                  typeof remote['description'] === 'string' ? remote['description'] : null,
-              }
-            : {}),
-        },
-      };
+      return readRemoteVerification(response);
     } catch (error) {
       return {
-        added: true,
-        verification: {
-          verified: false,
-          error: error instanceof Error ? error.message : String(error),
-        },
+        verified: false,
+        error: error instanceof Error ? error.message : String(error),
       };
+    }
+  }
+
+  /**
+   * Bind the current `$0` inspected object to `globalThis[globalName]` in the
+   * profiling session. A global is visible from every later session on the
+   * page, unlike `$0` which is command-line-API state of one CDP session.
+   */
+  private async assignGlobalHandle(
+    session: CDPSessionLike,
+    globalName: string,
+  ): Promise<RemoteObjectVerification> {
+    const literal = JSON.stringify(globalName);
+    return this.evaluateRemoteObject(
+      session,
+      `globalThis[${literal}] = $0; globalThis[${literal}]`,
+      true,
+    );
+  }
+
+  /** Verify the global handle from a brand-new CDP session on the same page. */
+  private async verifyGlobalHandleInFreshSession(
+    globalName: string,
+  ): Promise<RemoteObjectVerification> {
+    if (!this.getPage) {
+      return { verified: false, error: 'no page available for cross-session verification' };
+    }
+    let session: CDPSessionLike | null = null;
+    try {
+      const page = await this.getPage();
+      if (!isCDPPageLike(page)) {
+        return { verified: false, error: 'page does not support CDP sessions' };
+      }
+      const created = await page.createCDPSession();
+      if (!isCDPSessionLike(created)) {
+        return { verified: false, error: 'could not create a fresh CDP session' };
+      }
+      session = created;
+      return await this.evaluateRemoteObject(
+        session,
+        `globalThis[${JSON.stringify(globalName)}]`,
+        false,
+      );
+    } catch (error) {
+      return {
+        verified: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      await session?.detach().catch(() => undefined);
     }
   }
 

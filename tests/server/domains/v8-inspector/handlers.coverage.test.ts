@@ -604,7 +604,7 @@ describe('v8-inspector handler coverage', () => {
     });
 
     describe('v8_heap_add_inspected_object', () => {
-      it('registers a heap object for console $x inspection', async () => {
+      it('registers a heap object for console $0 inspection', async () => {
         mockAddInspectedHeapObject.mockResolvedValueOnce({
           added: true,
           verification: { verified: true, className: 'Object' },
@@ -621,7 +621,7 @@ describe('v8-inspector handler coverage', () => {
           heapObjectId: '1:42',
           consoleExpression: '$0',
         });
-        expect(mockAddInspectedHeapObject).toHaveBeenCalledWith('1:42');
+        expect(mockAddInspectedHeapObject).toHaveBeenCalledWith('1:42', undefined, undefined);
       });
 
       it('evaluates an expression and registers its result', async () => {
@@ -648,7 +648,56 @@ describe('v8-inspector handler coverage', () => {
         expect(mockAddInspectedHeapObject).toHaveBeenCalledWith(
           undefined,
           'globalThis.__jshookHeapProbe',
+          undefined,
         );
+      });
+
+      it('binds and returns a cross-session global handle', async () => {
+        mockAddInspectedHeapObject.mockResolvedValueOnce({
+          added: true,
+          heapObjectId: '1:99',
+          verification: { verified: true, className: 'JshookHeapProbe' },
+          globalHandle: {
+            name: '__jshookProbe',
+            assigned: true,
+            sameSession: { verified: true, className: 'JshookHeapProbe' },
+            freshSession: { verified: true, className: 'JshookHeapProbe' },
+          },
+        });
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.v8_heap_add_inspected_object({
+            expression: 'globalThis.__jshookHeapProbe',
+            globalName: '__jshookProbe',
+          }),
+        );
+
+        expect(result['globalHandle']).toMatchObject({
+          name: '__jshookProbe',
+          assigned: true,
+          freshSession: { verified: true },
+        });
+        expect(mockAddInspectedHeapObject).toHaveBeenCalledWith(
+          undefined,
+          'globalThis.__jshookHeapProbe',
+          '__jshookProbe',
+        );
+      });
+
+      it('rejects an invalid globalName before touching CDP', async () => {
+        const handlers = new V8InspectorHandlers(createMockDeps());
+
+        const result = parseBody(
+          await handlers.v8_heap_add_inspected_object({
+            expression: 'globalThis.__jshookHeapProbe',
+            globalName: 'not valid',
+          }),
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.code).toBe('VALIDATION');
+        expect(mockAddInspectedHeapObject).not.toHaveBeenCalled();
       });
 
       it('fails when CDP rejects the heap object id', async () => {

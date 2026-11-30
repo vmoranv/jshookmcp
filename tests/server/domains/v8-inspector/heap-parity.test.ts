@@ -408,6 +408,74 @@ describe('heap tool argument parity', () => {
       expect((body['nodes'] as Array<{ id: number }>).map((node) => node.id)).toEqual([4, 5, 6]);
     });
 
+    it('aggregates self sizes by native context with shared and unattributed buckets', async () => {
+      const chunk = buildSnapshot(NATIVE_CONTEXT_NODES, NATIVE_CONTEXT_EDGES);
+      storeSnapshot({
+        id: NATIVE_CONTEXT_SNAPSHOT_ID,
+        chunks: [chunk],
+        capturedAt: new Date(1_700_000_000_000).toISOString(),
+        sizeBytes: chunk.length,
+      });
+
+      const body = await call('v8_heap_native_context_sizes', {
+        snapshotId: NATIVE_CONTEXT_SNAPSHOT_ID,
+        includeRetainedSize: false,
+      });
+      const contexts = body['nativeContexts'] as Array<{
+        nodeId: number;
+        nodeIndex: number;
+        nodeName: string;
+        attributedSize: number;
+        retainedSize: number;
+        selfSize: number;
+      }>;
+      expect(contexts.map((context) => context.nodeId)).toEqual([2, 3]);
+      expect(contexts.map((context) => context.attributedSize)).toEqual([136, 136]);
+      expect(contexts.map((context) => context.selfSize)).toEqual([100, 100]);
+      expect(contexts.every((context) => context.retainedSize === 0)).toBe(true);
+      expect(body['sharedSize']).toBe(10);
+      expect(body['noAttributionSize']).toBe(10);
+      expect(body['includeRetainedSize']).toBe(false);
+    });
+
+    it('reports a limitation when the snapshot has no NativeContext', async () => {
+      const body = await call('v8_heap_native_context_sizes', {
+        snapshotId: SNAPSHOT_ID,
+        includeRetainedSize: false,
+      });
+      expect(body['nativeContexts']).toEqual([]);
+      expect(body['sharedSize']).toBe(0);
+      expect(body['noAttributionSize']).toBe(90);
+      expect(body['limitations']).toBeInstanceOf(Array);
+    });
+
+    it('computes retained sizes when requested', async () => {
+      const chunk = buildSnapshot(NATIVE_CONTEXT_NODES, NATIVE_CONTEXT_EDGES);
+      storeSnapshot({
+        id: NATIVE_CONTEXT_SNAPSHOT_ID,
+        chunks: [chunk],
+        capturedAt: new Date(1_700_000_000_000).toISOString(),
+        sizeBytes: chunk.length,
+      });
+
+      const body = await call('v8_heap_native_context_sizes', {
+        snapshotId: NATIVE_CONTEXT_SNAPSHOT_ID,
+        includeRetainedSize: true,
+      });
+      const contexts = body['nativeContexts'] as Array<{ retainedSize: number }>;
+      expect(body['includeRetainedSize']).toBe(true);
+      expect(contexts.length).toBe(2);
+      expect(contexts.every((context) => context.retainedSize >= 100)).toBe(true);
+    });
+
+    it('returns NOT_FOUND for an unknown snapshot id', async () => {
+      const body = await call('v8_heap_native_context_sizes', {
+        snapshotId: 'snap-does-not-exist',
+      });
+      expect(body['success']).toBe(false);
+      expect(body['code']).toBe('NOT_FOUND');
+    });
+
     it('attributes objects through map/meta-map chains and marks shared ownership', async () => {
       const chunk = buildSnapshot(NATIVE_CONTEXT_NODES, NATIVE_CONTEXT_EDGES);
       storeSnapshot({

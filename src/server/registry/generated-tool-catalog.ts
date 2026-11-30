@@ -8362,7 +8362,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_cdp_send',
       description:
-        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
+        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. HeapProfiler.* and Runtime.* are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -31312,7 +31312,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'v8_heap_add_inspected_object',
       description:
-        'Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. Pass an expression to evaluate the object in the page (recommended), or a heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating "$0" with the command-line API in the same session and returns added=true only after CDP acknowledges the registration.',
+        'Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. Pass an expression to evaluate the object in the page (recommended), or a heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating "$0" with the command-line API in the same session and returns added=true only after CDP acknowledges the registration. `$0` is scoped to that CDP session; pass globalName to also bind the object to globalThis[name], which is verified from a fresh CDP session and survives later tool calls until the page reloads.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -31324,6 +31324,11 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description:
               'JavaScript expression evaluated in the page; its result is registered and verified',
+          },
+          globalName: {
+            type: 'string',
+            description:
+              'Optional identifier (A-Za-z_$ then A-Za-z0-9_$) to bind the object as globalThis[name]; verified across CDP sessions',
           },
         },
       },
@@ -31740,6 +31745,40 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'v8-inspector',
     sceneKeywords: ['which objects are leaking', 'growing retained set', 'find the memory leak'],
+  },
+  {
+    tool: {
+      name: 'v8_heap_native_context_sizes',
+      description:
+        'Aggregate heap self sizes by V8 NativeContext, matching the DevTools Memory panel native-context breakdown. Returns one row per NativeContext with nodeId/nodeIndex/nodeName, attributedSize (sum of self sizes owned by that context), retainedSize (dominator-tree retained size of the NativeContext node), and selfSize, plus sharedSize (owned by multiple contexts) and noAttributionSize. Uses the same attribution pass as filterName=attributedToSpecificNativeContext, so aggregates and filter results agree. Reads a cached snapshot or a .heapsnapshot filePath.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.',
+          },
+          includeRetainedSize: {
+            type: 'boolean',
+            description:
+              'Compute dominator-tree retainedSize for each NativeContext (default: true; set false to skip the extra pass)',
+            default: true,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
   },
   {
     tool: {

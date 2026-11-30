@@ -9,12 +9,17 @@ export const gatewayToolDefinitions: Tool[] = [
           'This is the escape hatch for CDP domains the dedicated tools do not wrap yet ' +
           '(Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, ' +
           'WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by ' +
-          'default; state-changing methods require allowDestructive=true. Prefer the dedicated ' +
-          'devtools_*/page_*/network_* tools when one exists — they validate arguments and shape ' +
-          'the response.',
+          'default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and ' +
+          '`Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read ' +
+          'methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* ' +
+          'tools when one exists — they validate arguments and shape the response.',
       )
       .string('method', 'Fully-qualified CDP method, e.g. "Accessibility.getFullAXTree"')
-      .object('params', {}, 'CDP method parameters as a JSON object')
+      .prop('params', {
+        type: 'object',
+        description: 'CDP method parameters as a JSON object',
+        additionalProperties: true,
+      })
       .boolean(
         'allowDestructive',
         'Permit state-changing methods from the destructive allowlist (storage clearing, emulation overrides, extension install/uninstall, ...)',

@@ -64,10 +64,45 @@ describe('devtools_cdp_send', () => {
   it('rejects methods outside the allowlist', async () => {
     const handlers = handlersWith(createSession(vi.fn()));
 
-    const payload = await call(handlers, { method: 'Runtime.evaluate' });
+    const payload = await call(handlers, { method: 'DOM.removeNode' });
 
     expect(payload.success).toBe(false);
     expect(payload.code).toBe('PERMISSION');
+  });
+
+  it('treats Runtime and HeapProfiler as raw passthrough domains', async () => {
+    const send = vi.fn(async () => ({ result: { type: 'object' } }));
+    const handlers = handlersWith(createSession(send));
+
+    const denied = await call(handlers, {
+      method: 'Runtime.evaluate',
+      params: { expression: '1 + 1' },
+    });
+    expect(denied.success).toBe(false);
+    expect(denied.code).toBe('PERMISSION');
+
+    const allowed = await call(handlers, {
+      method: 'Runtime.evaluate',
+      params: { expression: '1 + 1' },
+      allowDestructive: true,
+    });
+    expect(allowed.success).toBe(true);
+    expect(allowed.destructive).toBe(true);
+    expect(send).toHaveBeenCalledWith('Runtime.evaluate', { expression: '1 + 1' });
+
+    const peek = await call(handlers, {
+      method: 'HeapProfiler.getHeapObjectId',
+      params: { objectId: '1' },
+    });
+    expect(peek.success).toBe(true);
+    expect(peek.destructive).toBe(false);
+
+    const future = await call(handlers, {
+      method: 'HeapProfiler.futureMethod',
+      allowDestructive: true,
+    });
+    expect(future.success).toBe(true);
+    expect(future.destructive).toBe(true);
   });
 
   it('requires allowDestructive for state-changing methods', async () => {

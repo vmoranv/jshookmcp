@@ -224,6 +224,7 @@ export class V8InspectorHandlers {
       v8_heap_retaining_paths: (toolArgs) => this.v8_heap_retaining_paths(toolArgs),
       v8_heap_query_objects: (toolArgs) => this.v8_heap_query_objects(toolArgs),
       v8_heap_analyze_contexts: (toolArgs) => this.v8_heap_analyze_contexts(toolArgs),
+      v8_heap_native_context_sizes: (toolArgs) => this.v8_heap_native_context_sizes(toolArgs),
     };
 
     // Own-property guard: an inherited key ('constructor', 'toString', ...)
@@ -616,6 +617,13 @@ export class V8InspectorHandlers {
     });
   }
 
+  async v8_heap_native_context_sizes(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapNativeContextSizes } = await import('./heap-native-context-sizes');
+      return handleHeapNativeContextSizes(args);
+    });
+  }
+
   async v8_heap_snapshot_analyze(args: ToolArgs): Promise<ToolResponse> {
     return handleSafe(async () => {
       // Preserve the historical missing-argument message for callers that only
@@ -895,6 +903,7 @@ export class V8InspectorHandlers {
     return handleSafe(async () => {
       const heapObjectId = argString(args, 'heapObjectId')?.trim();
       const expression = argString(args, 'expression')?.trim();
+      const globalName = argString(args, 'globalName')?.trim();
       if (
         (heapObjectId === undefined || heapObjectId.length === 0) ===
         (expression === undefined || expression.length === 0)
@@ -904,9 +913,15 @@ export class V8InspectorHandlers {
         });
       }
 
+      if (globalName !== undefined && !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(globalName)) {
+        throw new ToolError('VALIDATION', 'globalName must be a valid JavaScript identifier', {
+          details: { globalName },
+        });
+      }
+
       const result = expression
-        ? await this.deps.client.addInspectedHeapObject(undefined, expression)
-        : await this.deps.client.addInspectedHeapObject(heapObjectId);
+        ? await this.deps.client.addInspectedHeapObject(undefined, expression, globalName)
+        : await this.deps.client.addInspectedHeapObject(heapObjectId, undefined, globalName);
       if (!result.added) {
         throw new Error(
           `V8 refused addInspectedHeapObject: ${result.error ?? 'unknown error'}. ` +
@@ -919,6 +934,7 @@ export class V8InspectorHandlers {
         ...(expression ? { expression } : {}),
         consoleExpression: '$0',
         verification: result.verification ?? { verified: false },
+        ...(result.globalHandle ? { globalHandle: result.globalHandle } : {}),
       };
     });
   }

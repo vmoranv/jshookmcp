@@ -20191,6 +20191,10 @@
             "description": "JavaScript expression evaluated in the page; its result is registered and verified",
             "type": "string"
           },
+          "globalName": {
+            "description": "Optional identifier (A-Za-z_$ then A-Za-z0-9_$) to bind the object as globalThis[name]; verified across CDP sessions",
+            "type": "string"
+          },
           "heapObjectId": {
             "description": "Heap-snapshot object id from v8_heap_object_id",
             "type": "string"
@@ -20472,6 +20476,24 @@
           },
           "snapshotId": {
             "description": "Snapshot ID to analyze",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "v8_inspector_v8_heap_native_context_sizes": {
+        "properties": {
+          "filePath": {
+            "description": "Alternative to snapshotId: a .heapsnapshot path loaded into the snapshot cache on first use.",
+            "type": "string"
+          },
+          "includeRetainedSize": {
+            "default": true,
+            "description": "Compute dominator-tree retainedSize for each NativeContext (default: true; set false to skip the extra pass)",
+            "type": "boolean"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
             "type": "string"
           }
         },
@@ -30201,7 +30223,7 @@
     },
     "/devtools/devtools_cdp_send": {
       "post": {
-        "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
+        "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. HeapProfiler.* and Runtime.* are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
         "operationId": "devtools_cdp_send",
         "requestBody": {
           "content": {
@@ -36490,7 +36512,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 812 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 813 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -36514,7 +36536,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 812 tools across 37 capability domains.",
+        "summary": "Search 813 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -45355,7 +45377,7 @@
     },
     "/v8-inspector/v8_heap_add_inspected_object": {
       "post": {
-        "description": "Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. Pass an expression to evaluate the object in the page (recommended), or a heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating \"$0\" with the command-line API in the same session and returns added=true only after CDP acknowledges the registration.",
+        "description": "Register a live object for console inspection via HeapProfiler.addInspectedHeapObject. Pass an expression to evaluate the object in the page (recommended), or a heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating \"$0\" with the command-line API in the same session and returns added=true only after CDP acknowledges the registration. `$0` is scoped to that CDP session; pass globalName to also bind the object to globalThis[name], which is verified from a fresh CDP session and survives later tool calls until the page reloads.",
         "operationId": "v8_heap_add_inspected_object",
         "requestBody": {
           "content": {
@@ -45597,6 +45619,37 @@
           }
         },
         "summary": "Find suspected memory leaks in a heap snapshot.",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
+    "/v8-inspector/v8_heap_native_context_sizes": {
+      "post": {
+        "description": "Aggregate heap self sizes by V8 NativeContext, matching the DevTools Memory panel native-context breakdown. Returns one row per NativeContext with nodeId/nodeIndex/nodeName, attributedSize (sum of self sizes owned by that context), retainedSize (dominator-tree retained size of the NativeContext node), and selfSize, plus sharedSize (owned by multiple contexts) and noAttributionSize. Uses the same attribution pass as filterName=attributedToSpecificNativeContext, so aggregates and filter results agree. Reads a cached snapshot or a .heapsnapshot filePath.",
+        "operationId": "v8_heap_native_context_sizes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_native_context_sizes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Aggregate heap self sizes by V8 NativeContext, matching the DevTools Memory panel native-context breakdown.",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }

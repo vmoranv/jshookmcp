@@ -101,12 +101,18 @@ export const v8InspectorTools: Tool[] = [
           'Pass an expression to evaluate the object in the page (recommended), or a ' +
           'heapObjectId from v8_heap_object_id. The tool verifies the result by evaluating ' +
           '"$0" with the command-line API in the same session and returns added=true only ' +
-          'after CDP acknowledges the registration.',
+          'after CDP acknowledges the registration. `$0` is scoped to that CDP session; ' +
+          'pass globalName to also bind the object to globalThis[name], which is verified ' +
+          'from a fresh CDP session and survives later tool calls until the page reloads.',
       )
       .string('heapObjectId', 'Heap-snapshot object id from v8_heap_object_id')
       .string(
         'expression',
         'JavaScript expression evaluated in the page; its result is registered and verified',
+      )
+      .string(
+        'globalName',
+        'Optional identifier (A-Za-z_$ then A-Za-z0-9_$) to bind the object as globalThis[name]; verified across CDP sessions',
       )
       .openWorld()
       .query(),
@@ -708,6 +714,27 @@ export const v8InspectorTools: Tool[] = [
         minimum: 1,
         maximum: 1000,
       })
+      .readOnly(),
+  ),
+  tool('v8_heap_native_context_sizes', (t) =>
+    t
+      .desc(
+        'Aggregate heap self sizes by V8 NativeContext, matching the DevTools Memory ' +
+          'panel native-context breakdown. Returns one row per NativeContext with ' +
+          'nodeId/nodeIndex/nodeName, attributedSize (sum of self sizes owned by that ' +
+          'context), retainedSize (dominator-tree retained size of the NativeContext node), ' +
+          'and selfSize, plus sharedSize (owned by multiple contexts) and noAttributionSize. ' +
+          'Uses the same attribution pass as filterName=attributedToSpecificNativeContext, so ' +
+          'aggregates and filter results agree. Reads a cached snapshot or a .heapsnapshot ' +
+          'filePath.',
+      )
+      .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .string('filePath', SNAPSHOT_SOURCE_DESC)
+      .boolean(
+        'includeRetainedSize',
+        'Compute dominator-tree retainedSize for each NativeContext (default: true; set false to skip the extra pass)',
+        { default: true },
+      )
       .readOnly(),
   ),
   tool('v8_heap_analyze_contexts', (t) =>

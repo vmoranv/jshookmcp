@@ -3,7 +3,7 @@
  */
 
 import { ToolError } from '@errors/ToolError';
-import { DESTRUCTIVE_CDP_METHODS, READ_ONLY_CDP_METHODS } from '../cdp-allowlist';
+import { DESTRUCTIVE_CDP_METHODS, RAW_CDP_DOMAINS, READ_ONLY_CDP_METHODS } from '../cdp-allowlist';
 import {
   argBool,
   argNumber,
@@ -40,8 +40,12 @@ export async function handleDevtoolsCdpSend(
     const timeoutMs = argNumber(args, 'timeoutMs', 15000);
     const params = argObject(args, 'params') ?? {};
 
+    const domain = method.slice(0, method.indexOf('.'));
     const readOnly = READ_ONLY_CDP_METHODS.has(method);
-    const destructive = DESTRUCTIVE_CDP_METHODS.has(method);
+    // HeapProfiler and Runtime are raw-passthrough domains: every method is
+    // reachable, but anything not explicitly read-only is gated as destructive.
+    const destructive =
+      DESTRUCTIVE_CDP_METHODS.has(method) || (!readOnly && RAW_CDP_DOMAINS.has(domain));
     if (!readOnly && !destructive) {
       throw new ToolError(
         'PERMISSION',
@@ -69,7 +73,7 @@ export async function handleDevtoolsCdpSend(
 
     return R.ok()
       .set('method', method)
-      .set('domain', method.slice(0, method.indexOf('.')))
+      .set('domain', domain)
       .set('destructive', destructive)
       .set('result', result === undefined ? null : result)
       .json();

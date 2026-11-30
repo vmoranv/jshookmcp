@@ -754,6 +754,7 @@ export const GENERATED_TOOL_DOMAIN_MAP: Readonly<Record<string, string>> = {
   v8_heap_dominators: 'v8-inspector',
   v8_heap_duplicate_strings: 'v8-inspector',
   v8_heap_find_leaks: 'v8-inspector',
+  v8_heap_native_context_sizes: 'v8-inspector',
   v8_heap_object_id: 'v8-inspector',
   v8_heap_query_objects: 'v8-inspector',
   v8_heap_retainers: 'v8-inspector',

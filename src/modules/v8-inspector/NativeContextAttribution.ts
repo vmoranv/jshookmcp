@@ -203,3 +203,67 @@ export function buildNativeContextAttribution(
 
   return { attribution, ordinalById, nativeContextOrdinals: anchors.nativeContextOrdinals };
 }
+
+export interface NativeContextSize {
+  nodeId: number;
+  /** Zero-based node ordinal in the snapshot's node table. */
+  nodeIndex: number;
+  nodeName: string;
+  /** Sum of self sizes of nodes attributed to this context. */
+  attributedSize: number;
+  /** Retained size of the NativeContext node itself (0 when not computed). */
+  retainedSize: number;
+  selfSize: number;
+}
+
+export interface NativeContextSizes {
+  nativeContexts: NativeContextSize[];
+  sharedSize: number;
+  noAttributionSize: number;
+}
+
+/**
+ * Aggregate self sizes by native-context owner, matching DevTools'
+ * `calculateNativeContextSizes`. `nativeContexts` follows the snapshot's node
+ * order; `sharedSize` and `noAttributionSize` cover all remaining nodes.
+ */
+export function calculateNativeContextSizes(
+  nodes: ParsedNode[],
+  attribution: NativeContextAttribution,
+  retainedSizes?: ReadonlyMap<number, number>,
+): NativeContextSizes {
+  const byOrdinal = new Map<number, NativeContextSize>();
+  const nativeContexts: NativeContextSize[] = [];
+
+  for (const ordinal of attribution.nativeContextOrdinals) {
+    const node = nodes[ordinal];
+    if (!node) continue;
+    const info: NativeContextSize = {
+      nodeId: node.id,
+      nodeIndex: ordinal,
+      nodeName: node.name,
+      attributedSize: 0,
+      retainedSize: retainedSizes?.get(node.id) ?? 0,
+      selfSize: node.selfSize,
+    };
+    byOrdinal.set(ordinal, info);
+    nativeContexts.push(info);
+  }
+
+  let sharedSize = 0;
+  let noAttributionSize = 0;
+  for (let ordinal = 0; ordinal < nodes.length; ordinal += 1) {
+    const selfSize = nodes[ordinal]?.selfSize ?? 0;
+    const owner = attribution.attribution[ordinal] ?? NO_NATIVE_CONTEXT;
+    if (owner === SHARED_NATIVE_CONTEXT) {
+      sharedSize += selfSize;
+    } else if (owner === NO_NATIVE_CONTEXT) {
+      noAttributionSize += selfSize;
+    } else {
+      const info = byOrdinal.get(owner);
+      if (info) info.attributedSize += selfSize;
+    }
+  }
+
+  return { nativeContexts, sharedSize, noAttributionSize };
+}
