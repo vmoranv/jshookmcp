@@ -12,7 +12,10 @@ export const browserPageSystemTools: Tool[] = [
   ),
   tool('console_get_logs', (t) =>
     t
-      .desc('Retrieve captured console logs with type, time, and pagination filters.')
+      .desc(
+        'Retrieve captured console logs with type, time, and pagination filters. ' +
+          'Optionally include logs preserved across the last 3 main-frame navigations.',
+      )
       .enum('type', ['log', 'warn', 'error', 'info', 'debug'], 'Single log type filter')
       .array(
         'types',
@@ -29,6 +32,12 @@ export const browserPageSystemTools: Tool[] = [
       .boolean('includeStackTraces', 'Include stack traces on messages (default false)', {
         default: false,
       })
+      .boolean(
+        'includePreservedMessages',
+        'Include messages preserved from the last 3 main-frame navigations, oldest first ' +
+          '(default false)',
+        { default: false },
+      )
       .query(),
   ),
   tool('console_execute', (t) =>

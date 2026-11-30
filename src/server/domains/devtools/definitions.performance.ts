@@ -30,11 +30,15 @@ export const performanceToolDefinitions: Tool[] = [
   tool('devtools_lighthouse_audit', (t) =>
     t
       .desc(
-        'Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and ' +
-          'save the JSON report under artifacts/reports. Requires the optional lighthouse and ' +
-          'chrome-launcher packages; the audit does not touch the active browser page.',
+        'Run a Lighthouse audit and save the JSON report under artifacts/reports. Navigation mode ' +
+          '(default) audits an http(s) URL in a separate headless Chrome instance and requires url. ' +
+          'Snapshot mode audits the active page in its current state, connecting Lighthouse to the ' +
+          'running browser via port or the page browser ws endpoint; url defaults to the current ' +
+          'page URL. Requires the optional lighthouse package (navigation also needs ' +
+          'chrome-launcher).',
       )
-      .string('url', 'http or https URL to audit')
+      .enum('mode', ['navigation', 'snapshot'], 'Audit mode', { default: 'navigation' })
+      .string('url', 'http or https URL to audit. Required for navigation mode.')
       .array(
         'categories',
         {
@@ -46,13 +50,17 @@ export const performanceToolDefinitions: Tool[] = [
       .enum('formFactor', ['mobile', 'desktop'], 'Emulated device form factor', {
         default: 'mobile',
       })
+      .number(
+        'port',
+        'Debugging port of the running browser (snapshot mode). Derived from the page when omitted.',
+        { minimum: 1, maximum: 65535 },
+      )
       .string('outputDir', 'Report directory under the project root (default artifacts/reports)')
       .number('timeoutMs', 'Overall audit budget in milliseconds', {
         default: 120000,
         minimum: 1000,
         maximum: 600000,
       })
-      .required('url')
       .destructive()
       .openWorld(),
   ),

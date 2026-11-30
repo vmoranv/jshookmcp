@@ -20,7 +20,7 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## 工具清单（30）
+## 工具清单（31）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -54,3 +54,4 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 | `v8_heap_dominators` | 沿着某个堆节点的立即支配者链向上遍历：每一步给出直接支配下一层的节点、浅层/保留大小与 chainDepth（查询节点为 0）。链终止于支配树根，用于判断是谁单独持有目标对象。仅读取内存中的快照缓存。 |
 | `v8_heap_retaining_paths` | 用反向边 BFS 找出某个堆节点到 GC 根的最短引用路径。路径从查询节点开始（edgeName 为空）并以根结束；后续每一项携带指向前一项的持有者边标签。受 maxDepth 跳数与 maxPaths 结果数限制。仅读取内存中的快照缓存。 |
 | `v8_heap_query_objects` | 用组合条件检索堆快照节点：className（大小写不敏感正则）、nameIncludes（子串）、type、minRetainedSize、propertyName（匹配出边标签的子串）与 isDetached。结果分页并按 retainedSize（默认）、selfSize 或 name 排序。仅读取内存中的快照缓存。 |
+| `v8_heap_analyze_contexts` | 分析堆快照中的闭包上下文，找出已无存活闭包可读取的“死”捕获字段，并按这些值的保留大小排序。可读取 .heapsnapshot 文件或缓存快照，支持按 ScopeInfo、死字段分数区间过滤与分页；分数仅作排序启发式，响应中的 limitations 会说明无法精确处理的阶段。 |

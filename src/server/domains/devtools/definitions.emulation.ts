@@ -83,21 +83,46 @@ export const emulationToolDefinitions: Tool[] = [
       .desc(
         'Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. ' +
           'Address the node either by an accessibility uid already seen in this session or by a CSS ' +
-          'selector. The computed style is truncated to 200 entries.',
+          'selector. The rich "styles" view lists paginated cascade entries (inline, matched and ' +
+          'inherited rules) with wrappers, source locations, declaration status and resolved custom ' +
+          'properties. The computed style is truncated to 200 entries unless computedProperties ' +
+          'filters it; display, width and height are always kept when present.',
       )
       .string('uid', 'Accessibility node uid resolved earlier in this session')
       .string('selector', 'CSS selector for the target element')
+      .number('pageIdx', 'Zero-based page of style entries', { default: 0, minimum: 0 })
+      .number('pageSize', 'Style entries per page', { default: 10, minimum: 1, maximum: 100 })
+      .array(
+        'computedProperties',
+        { type: 'string' },
+        'Computed style properties to return. Omit for the full style (truncated to 200 entries).',
+      )
+      .boolean('includeInherited', 'Include rules inherited from ancestor elements', {
+        default: true,
+      })
       .readOnly()
       .openWorld(),
   ),
   tool('devtools_screencast_start', (t) =>
     t
       .desc(
-        'Start capturing page frames over a persistent CDP session and buffer them in memory. ' +
-          'Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to ' +
-          'persist the frames as a JSON artifact. Requires an active page.',
+        'Start a screencast over a persistent CDP session. With captureFormat "frames" (default) ' +
+          'page frames are buffered in memory and persisted as a JSON artifact by ' +
+          'devtools_screencast_stop; frames mode stops automatically after maxFrames or durationMs. ' +
+          'With captureFormat "mp4" Chrome records a video (Chrome 137+) and stop writes the MP4 to ' +
+          'filePath, defaulting to artifacts/videos/screencast-<recordingId>.mp4. Requires an ' +
+          'active page.',
       )
-      .enum('format', ['jpeg', 'png'], 'Frame image format', { default: 'jpeg' })
+      .enum('captureFormat', ['frames', 'mp4'], 'Screencast output format', {
+        default: 'frames',
+      })
+      .enum('format', ['jpeg', 'png'], 'Frame image format (frames mode)', { default: 'jpeg' })
+      .number('frameRate', 'MP4 capture frame rate (mp4 mode)', {
+        default: 24,
+        minimum: 1,
+        maximum: 120,
+      })
+      .string('filePath', 'MP4 destination path (mp4 mode); defaults under artifacts/videos')
       .number('quality', 'JPEG quality (0-100)', { default: 70, minimum: 0, maximum: 100 })
       .number('maxWidth', 'Maximum frame width in pixels', { minimum: 1 })
       .number('maxHeight', 'Maximum frame height in pixels', { minimum: 1 })
@@ -118,9 +143,10 @@ export const emulationToolDefinitions: Tool[] = [
   tool('devtools_screencast_stop', (t) =>
     t
       .desc(
-        'Stop one or all active screencasts and persist the buffered frames as a JSON artifact under ' +
-          'artifacts/captures. Without recordingId every active recording is stopped. Unknown ' +
-          'recording ids are rejected.',
+        'Stop one or all active screencasts and persist their output. Frame recordings are written ' +
+          'as JSON under artifacts/captures; MP4 recordings are written to their destination and ' +
+          'report filePath, sizeBytes, durationMs and mimeType. Without recordingId every active ' +
+          'recording is stopped. Unknown recording ids are rejected.',
       )
       .string('recordingId', 'Recording to stop. Omit to stop every active recording.')
       .destructive()

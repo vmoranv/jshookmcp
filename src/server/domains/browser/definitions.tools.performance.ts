@@ -105,20 +105,36 @@ export const browserPerformanceToolDefinitions: Tool[] = [
           'page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. ' +
           'Use a sensible categories list when you have a specific hypothesis (e.g. ' +
           '["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers ' +
-          'most profiling needs.',
+          'most profiling needs. reload=true reloads the page after tracing starts (so the ' +
+          'trace covers the full document lifecycle); ignoreCache bypasses the HTTP cache for ' +
+          'that reload; autoStop=true stops and saves the trace immediately to filePath.',
       )
       .array('categories', { type: 'string' }, 'Trace categories to capture (omit = default set)')
-      .boolean('screenshots', 'Capture screenshots during tracing', { default: false }),
+      .boolean('screenshots', 'Capture screenshots during tracing', { default: false })
+      .boolean('reload', 'Reload the active page after tracing starts', { default: false })
+      .boolean('ignoreCache', 'Bypass the HTTP cache for the reload (reload=true)', {
+        default: false,
+      })
+      .boolean('autoStop', 'Stop tracing and save immediately after the reload', {
+        default: false,
+      })
+      .string('filePath', 'Output path for autoStop (use .gz to gzip)'),
   ),
   tool('browser_trace_stop', (t) =>
     t
       .desc(
         'Atomic primitive: stop the Chrome performance trace started by browser_trace_start ' +
-          'and persist it to artifacts/traces/ (or to a custom path). Returns event count, ' +
-          'file size, and a Chrome DevTools hint. Fails clearly if tracing was never started ' +
-          'or has already been stopped.',
+          'and persist it to artifacts/traces/ (or to a custom path). Pass filePath as an alias ' +
+          'for artifactPath; a path ending in .gz gzip-compresses the trace. Returns event ' +
+          'count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never ' +
+          'started or has already been stopped.',
       )
       .string('artifactPath', 'Custom output path (omit = auto path under artifacts/traces/)')
+      .string('filePath', 'Alias for artifactPath (use a .gz suffix to gzip the trace)')
+      .number('maxSizeMB', 'Cap the saved trace size in MB; larger traces are truncated', {
+        minimum: 1,
+        maximum: 100000,
+      })
       .query(),
   ),
   tool('browser_cpu_profile_start', (t) =>

@@ -2577,12 +2577,31 @@
       },
       "browser_browser_trace_start": {
         "properties": {
+          "autoStop": {
+            "default": false,
+            "description": "Stop tracing and save immediately after the reload",
+            "type": "boolean"
+          },
           "categories": {
             "description": "Trace categories to capture (omit = default set)",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "filePath": {
+            "description": "Output path for autoStop (use .gz to gzip)",
+            "type": "string"
+          },
+          "ignoreCache": {
+            "default": false,
+            "description": "Bypass the HTTP cache for the reload (reload=true)",
+            "type": "boolean"
+          },
+          "reload": {
+            "default": false,
+            "description": "Reload the active page after tracing starts",
+            "type": "boolean"
           },
           "screenshots": {
             "default": false,
@@ -2597,6 +2616,16 @@
           "artifactPath": {
             "description": "Custom output path (omit = auto path under artifacts/traces/)",
             "type": "string"
+          },
+          "filePath": {
+            "description": "Alias for artifactPath (use a .gz suffix to gzip the trace)",
+            "type": "string"
+          },
+          "maxSizeMB": {
+            "description": "Cap the saved trace size in MB; larger traces are truncated",
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "number"
           }
         },
         "type": "object"
@@ -2897,6 +2926,11 @@
       },
       "browser_console_get_logs": {
         "properties": {
+          "includePreservedMessages": {
+            "default": false,
+            "description": "Include messages preserved from the last 3 main-frame navigations, oldest first (default false)",
+            "type": "boolean"
+          },
           "includeStackTraces": {
             "default": false,
             "description": "Include stack traces on messages (default false)",
@@ -3541,6 +3575,21 @@
             "description": "Enable network monitoring before navigation",
             "type": "boolean"
           },
+          "handleBeforeUnload": {
+            "default": "accept",
+            "description": "Answer beforeunload dialogs",
+            "enum": ["accept", "decline"],
+            "type": "string"
+          },
+          "ignoreCache": {
+            "default": false,
+            "description": "Bypass the HTTP cache for url/reload navigations",
+            "type": "boolean"
+          },
+          "initScript": {
+            "description": "JavaScript to evaluate on the new document once; removed after this navigation",
+            "type": "string"
+          },
           "timeout": {
             "default": 30000,
             "description": "Navigation timeout in ms",
@@ -3548,8 +3597,14 @@
             "minimum": 1000,
             "type": "number"
           },
+          "type": {
+            "default": "url",
+            "description": "Navigation type",
+            "enum": ["url", "back", "forward", "reload"],
+            "type": "string"
+          },
           "url": {
-            "description": "Target URL",
+            "description": "Target URL (required when type=\"url\")",
             "type": "string"
           },
           "waitUntil": {
@@ -3559,7 +3614,6 @@
             "type": "string"
           }
         },
-        "required": ["url"],
         "type": "object"
       },
       "browser_page_press_key": {
@@ -3903,6 +3957,7 @@
               "list",
               "alias_bind",
               "alias_open",
+              "open",
               "navigate",
               "wait_for",
               "context_set",
@@ -3916,6 +3971,11 @@
             "description": "Tab alias",
             "type": "string"
           },
+          "background": {
+            "default": false,
+            "description": "Open the tab without focusing it (action=open)",
+            "type": "boolean"
+          },
           "expression": {
             "description": "JS expression for transfer",
             "type": "string"
@@ -3928,6 +3988,11 @@
             "description": "Tab index (0-based)",
             "type": "number"
           },
+          "isolatedContext": {
+            "default": false,
+            "description": "Open the tab in a separate browser context (action=open)",
+            "type": "boolean"
+          },
           "key": {
             "description": "Context key",
             "type": "string"
@@ -3935,6 +4000,13 @@
           "selector": {
             "description": "CSS selector to wait for",
             "type": "string"
+          },
+          "timeout": {
+            "default": 30000,
+            "description": "Navigation timeout ms for action=open",
+            "maximum": 120000,
+            "minimum": 1000,
+            "type": "number"
           },
           "timeoutMs": {
             "default": 10000,
@@ -6781,6 +6853,46 @@
         },
         "type": "object"
       },
+      "devtools_devtools_evaluate_script": {
+        "properties": {
+          "args": {
+            "description": "Accessibility snapshot uids passed to the function as element arguments. Only valid with format \"function\".",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dialogAction": {
+            "default": "accept",
+            "description": "Dialog handling while the script runs: \"accept\", \"dismiss\", or the text to type into window.prompt.",
+            "type": "string"
+          },
+          "filePath": {
+            "description": "Path to write the JSON result to. When omitted the result is returned inline.",
+            "type": "string"
+          },
+          "format": {
+            "default": "function",
+            "description": "How to interpret the source",
+            "enum": ["function", "script"],
+            "type": "string"
+          },
+          "function": {
+            "description": "Inline JavaScript source. Provide either this or sourcePath, but not both. The source is interpreted according to format, e.g. \"() => document.title\" or \"(el) => el.innerText\".",
+            "type": "string"
+          },
+          "sourcePath": {
+            "description": "Absolute or relative path to a JavaScript file on the MCP server. Relative paths resolve from the current working directory. Provide either this or function, not both.",
+            "type": "string"
+          },
+          "waitForStableDom": {
+            "default": true,
+            "description": "Wait for DOM mutations to stop after the action",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "devtools_devtools_execute_3p_tool": {
         "properties": {
           "params": {
@@ -6900,6 +7012,31 @@
       },
       "devtools_devtools_get_css_styles": {
         "properties": {
+          "computedProperties": {
+            "description": "Computed style properties to return. Omit for the full style (truncated to 200 entries).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "includeInherited": {
+            "default": true,
+            "description": "Include rules inherited from ancestor elements",
+            "type": "boolean"
+          },
+          "pageIdx": {
+            "default": 0,
+            "description": "Zero-based page of style entries",
+            "minimum": 0,
+            "type": "number"
+          },
+          "pageSize": {
+            "default": 10,
+            "description": "Style entries per page",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+          },
           "selector": {
             "description": "CSS selector for the target element",
             "type": "string"
@@ -6937,9 +7074,21 @@
             "enum": ["mobile", "desktop"],
             "type": "string"
           },
+          "mode": {
+            "default": "navigation",
+            "description": "Audit mode",
+            "enum": ["navigation", "snapshot"],
+            "type": "string"
+          },
           "outputDir": {
             "description": "Report directory under the project root (default artifacts/reports)",
             "type": "string"
+          },
+          "port": {
+            "description": "Debugging port of the running browser (snapshot mode). Derived from the page when omitted.",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "number"
           },
           "timeoutMs": {
             "default": 120000,
@@ -6949,11 +7098,10 @@
             "type": "number"
           },
           "url": {
-            "description": "http or https URL to audit",
+            "description": "http or https URL to audit. Required for navigation mode.",
             "type": "string"
           }
         },
-        "required": ["url"],
         "type": "object"
       },
       "devtools_devtools_list_3p_tools": {
@@ -7045,6 +7193,12 @@
       },
       "devtools_devtools_screencast_start": {
         "properties": {
+          "captureFormat": {
+            "default": "frames",
+            "description": "Screencast output format",
+            "enum": ["frames", "mp4"],
+            "type": "string"
+          },
           "durationMs": {
             "description": "Stop automatically after this many milliseconds",
             "minimum": 1,
@@ -7057,11 +7211,22 @@
             "minimum": 1,
             "type": "number"
           },
+          "filePath": {
+            "description": "MP4 destination path (mp4 mode); defaults under artifacts/videos",
+            "type": "string"
+          },
           "format": {
             "default": "jpeg",
-            "description": "Frame image format",
+            "description": "Frame image format (frames mode)",
             "enum": ["jpeg", "png"],
             "type": "string"
+          },
+          "frameRate": {
+            "default": 24,
+            "description": "MP4 capture frame rate (mp4 mode)",
+            "maximum": 120,
+            "minimum": 1,
+            "type": "number"
           },
           "maxFrames": {
             "default": 300,
@@ -14414,10 +14579,33 @@
             "description": "Remove all rules",
             "type": "boolean"
           },
+          "allowOrigin": {
+            "description": "Access-Control-Allow-Origin value for fulfilled responses; requires body, upstream, or responseBody.",
+            "type": "string"
+          },
+          "body": {
+            "description": "Local file path whose bytes are read fresh on every match (max 5 MiB). Mutually exclusive with upstream and responseBody.",
+            "type": "string"
+          },
           "interceptAction": {
             "default": "fulfill",
             "description": "Match action",
             "enum": ["continue", "abort", "fulfill"],
+            "type": "string"
+          },
+          "resourceType": {
+            "description": "Only match paused requests with this CDP resource type (default: any). Also usable as a disable filter.",
+            "enum": [
+              "fetch",
+              "xhr",
+              "script",
+              "stylesheet",
+              "image",
+              "font",
+              "media",
+              "websocket",
+              "other"
+            ],
             "type": "string"
           },
           "responseBody": {
@@ -14448,8 +14636,28 @@
             "description": "Rule objects to add",
             "items": {
               "properties": {
+                "allowOrigin": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
                 "interceptAction": {
                   "enum": ["continue", "abort", "fulfill"],
+                  "type": "string"
+                },
+                "resourceType": {
+                  "enum": [
+                    "fetch",
+                    "xhr",
+                    "script",
+                    "stylesheet",
+                    "image",
+                    "font",
+                    "media",
+                    "websocket",
+                    "other"
+                  ],
                   "type": "string"
                 },
                 "responseBody": {
@@ -14466,6 +14674,9 @@
                 },
                 "stage": {
                   "enum": ["Request", "Response"],
+                  "type": "string"
+                },
+                "upstream": {
                   "type": "string"
                 },
                 "urlPattern": {
@@ -14487,8 +14698,12 @@
             "enum": ["Request", "Response"],
             "type": "string"
           },
+          "upstream": {
+            "description": "http(s) URL fetched server-side on every match; its status, content-type and safe headers plus body become the response. Authorization/Cookie are never forwarded. Mutually exclusive with body.",
+            "type": "string"
+          },
           "urlPattern": {
-            "description": "URL pattern to match",
+            "description": "URL pattern to match (also a disable filter)",
             "type": "string"
           },
           "urlPatternType": {
@@ -19141,6 +19356,46 @@
         "required": ["snapshotId", "pattern"],
         "type": "object"
       },
+      "v8_inspector_v8_heap_analyze_contexts": {
+        "properties": {
+          "filePath": {
+            "description": "Absolute or cwd-relative .heapsnapshot path to read fresh (max 512 MiB)",
+            "type": "string"
+          },
+          "maxNameLength": {
+            "default": 50,
+            "description": "Truncate names longer than this (default: 50)",
+            "minimum": 1,
+            "type": "number"
+          },
+          "pageIdx": {
+            "default": 0,
+            "description": "Zero-based page index (default: 0)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "pageSize": {
+            "default": 10,
+            "description": "Contexts per page (default: 10, max: 100)",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+          },
+          "retainedSize": {
+            "description": "Inclusive range for a context dead-field score: \"10KB\" (minimum), \"1MB-2MB\", \"-1MB\", or \"1MB-\"",
+            "type": "string"
+          },
+          "scopeInfoNodeId": {
+            "description": "Only return contexts declared by this ScopeInfo node id",
+            "type": "number"
+          },
+          "snapshotId": {
+            "description": "Cached imported/captured snapshot ID (alternative to filePath; provide exactly one)",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "v8_inspector_v8_heap_class_nodes": {
         "properties": {
           "className": {
@@ -23598,7 +23853,7 @@
     },
     "/browser/browser_launch": {
       "post": {
-        "description": "Launch Chromium/Camoufox or connect to a running browser.",
+        "description": "Launch Chromium/Camoufox for browser automation, or connect to a running browser.",
         "operationId": "browser_launch",
         "requestBody": {
           "content": {
@@ -23622,7 +23877,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Launch Chromium/Camoufox or connect to a running browser.",
+        "summary": "Launch Chromium/Camoufox for browser automation, or connect to a running browser.",
         "tags": ["browser"],
         "x-domain": "browser"
       }
@@ -23877,7 +24132,7 @@
     },
     "/browser/browser_trace_start": {
       "post": {
-        "description": "Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. [\"devtools.timeline\",\"v8.execute\",\"blink.user_timing\"]); the default set covers most profiling needs.",
+        "description": "Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. [\"devtools.timeline\",\"v8.execute\",\"blink.user_timing\"]); the default set covers most profiling needs. reload=true reloads the page after tracing starts (so the trace covers the full document lifecycle); ignoreCache bypasses the HTTP cache for that reload; autoStop=true stops and saves the trace immediately to filePath.",
         "operationId": "browser_trace_start",
         "requestBody": {
           "content": {
@@ -23908,7 +24163,7 @@
     },
     "/browser/browser_trace_stop": {
       "post": {
-        "description": "Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped.",
+        "description": "Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Pass filePath as an alias for artifactPath; a path ending in .gz gzip-compresses the trace. Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped.",
         "operationId": "browser_trace_stop",
         "requestBody": {
           "content": {
@@ -24218,7 +24473,7 @@
     },
     "/browser/console_get_logs": {
       "post": {
-        "description": "Retrieve captured console logs with type, time, and pagination filters.",
+        "description": "Retrieve captured console logs with type, time, and pagination filters. Optionally include logs preserved across the last 3 main-frame navigations.",
         "operationId": "console_get_logs",
         "requestBody": {
           "content": {
@@ -25024,7 +25279,7 @@
     },
     "/browser/page_navigate": {
       "post": {
-        "description": "Navigate the page to a URL with wait and network options.",
+        "description": "Navigate the page: type=\"url\" (default) loads url, while type=\"back\"|\"forward\"|\"reload\" move through history or reload and do not need url. ignoreCache bypasses the HTTP cache for url/reload navigations, initScript runs once on the new document and is removed afterwards, and handleBeforeUnload answers beforeunload dialogs (accept = leave the page).",
         "operationId": "page_navigate",
         "requestBody": {
           "content": {
@@ -25048,7 +25303,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Navigate the page to a URL with wait and network options.",
+        "summary": "Navigate the page: type=\"url\" (default) loads url, while type=\"back\"|\"forward\"|\"reload\" move through history or reloa...",
         "tags": ["browser"],
         "x-domain": "browser"
       }
@@ -25613,7 +25868,7 @@
     },
     "/browser/tab_workflow": {
       "post": {
-        "description": "Cross-tab coordination.",
+        "description": "Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action=\"open\" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context).",
         "operationId": "tab_workflow",
         "requestBody": {
           "content": {
@@ -25637,7 +25892,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Cross-tab coordination.",
+        "summary": "Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action=\"open\" to create a fresh tab without ...",
         "tags": ["browser"],
         "x-domain": "browser"
       }
@@ -28768,6 +29023,37 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_evaluate_script": {
+      "post": {
+        "description": "Evaluate JavaScript in the active page. Provide exactly one source: the inline \"function\" body or \"sourcePath\" (a local file, max 2 MiB). With format \"function\" (default) the source is called as a function and \"args\" may pass accessible element uids as arguments; with format \"script\" the source is evaluated as a classic script and \"args\" is rejected. The returned value must be JSON-serializable; it is returned inline unless \"filePath\" is given, in which case the JSON result is written there. Dialogs opened by the page are handled according to \"dialogAction\" (\"accept\", \"dismiss\", or the text to type into window.prompt). After the action the tool waits for DOM mutations to settle when \"waitForStableDom\" is true.",
+        "operationId": "devtools_evaluate_script",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_evaluate_script"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Evaluate JavaScript in the active page.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_execute_3p_tool": {
       "post": {
         "description": "Execute a third-party developer tool discovered through 'devtoolstooldiscovery' and return its serialized result. Non-serializable results fall back to a string representation. Fails with NOT_FOUND when the page does not expose the tool.",
@@ -29049,7 +29335,7 @@
     },
     "/devtools/devtools_get_css_styles": {
       "post": {
-        "description": "Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The computed style is truncated to 200 entries.",
+        "description": "Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The rich \"styles\" view lists paginated cascade entries (inline, matched and inherited rules) with wrappers, source locations, declaration status and resolved custom properties. The computed style is truncated to 200 entries unless computedProperties filters it; display, width and height are always kept when present.",
         "operationId": "devtools_get_css_styles",
         "requestBody": {
           "content": {
@@ -29111,7 +29397,7 @@
     },
     "/devtools/devtools_lighthouse_audit": {
       "post": {
-        "description": "Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under artifacts/reports. Requires the optional lighthouse and chrome-launcher packages; the audit does not touch the active browser page.",
+        "description": "Run a Lighthouse audit and save the JSON report under artifacts/reports. Navigation mode (default) audits an http(s) URL in a separate headless Chrome instance and requires url. Snapshot mode audits the active page in its current state, connecting Lighthouse to the running browser via port or the page browser ws endpoint; url defaults to the current page URL. Requires the optional lighthouse package (navigation also needs chrome-launcher).",
         "operationId": "devtools_lighthouse_audit",
         "requestBody": {
           "content": {
@@ -29135,7 +29421,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under a...",
+        "summary": "Run a Lighthouse audit and save the JSON report under artifacts/reports.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -29328,7 +29614,7 @@
     },
     "/devtools/devtools_screencast_start": {
       "post": {
-        "description": "Start capturing page frames over a persistent CDP session and buffer them in memory. Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to persist the frames as a JSON artifact. Requires an active page.",
+        "description": "Start a screencast over a persistent CDP session. With captureFormat \"frames\" (default) page frames are buffered in memory and persisted as a JSON artifact by devtools_screencast_stop; frames mode stops automatically after maxFrames or durationMs. With captureFormat \"mp4\" Chrome records a video (Chrome 137+) and stop writes the MP4 to filePath, defaulting to artifacts/videos/screencast-<recordingId>.mp4. Requires an active page.",
         "operationId": "devtools_screencast_start",
         "requestBody": {
           "content": {
@@ -29352,14 +29638,14 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Start capturing page frames over a persistent CDP session and buffer them in memory.",
+        "summary": "Start a screencast over a persistent CDP session.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
     },
     "/devtools/devtools_screencast_stop": {
       "post": {
-        "description": "Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures. Without recordingId every active recording is stopped. Unknown recording ids are rejected.",
+        "description": "Stop one or all active screencasts and persist their output. Frame recordings are written as JSON under artifacts/captures; MP4 recordings are written to their destination and report filePath, sizeBytes, durationMs and mimeType. Without recordingId every active recording is stopped. Unknown recording ids are rejected.",
         "operationId": "devtools_screencast_stop",
         "requestBody": {
           "content": {
@@ -29383,7 +29669,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures.",
+        "summary": "Stop one or all active screencasts and persist their output.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -34470,7 +34756,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 787 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 789 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -34494,7 +34780,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 787 tools across 37 capability domains.",
+        "summary": "Search 789 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -37600,7 +37886,7 @@
     },
     "/network/network_intercept": {
       "post": {
-        "description": "Intercept, block, or mock network requests and responses: add URL-pattern rules (glob or regex) that abort, fulfill with a custom status/body, or continue at the request or response stage. List and disable active rules with the same tool.",
+        "description": "Intercept, block, or mock network requests and responses: add URL-pattern rules (glob or regex) that abort, fulfill with a custom status/body, or continue at the request or response stage. Rules can be scoped to a CDP resourceType; a fulfill body comes from a local file re-read on every hit (body, max 5 MiB), a server-side proxy of an http(s) URL (upstream, status/headers/body copied; page Authorization/Cookie are never forwarded), an inline responseBody, or an explicit responseCode/responseHeaders. A fulfill rule with no body source passes the request through to the network. allowOrigin sets Access-Control-Allow-Origin on fulfilled responses. Adding a rule with the same urlPattern+resourceType+stage updates it in place (same id/hit count). List and disable rules with the same tool; disable accepts ruleId, all:true, or a urlPattern/resourceType filter.",
         "operationId": "network_intercept",
         "requestBody": {
           "content": {
@@ -43329,6 +43615,37 @@
           }
         },
         "summary": "Find all heap objects retained by functions matching a name pattern.",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
+    "/v8-inspector/v8_heap_analyze_contexts": {
+      "post": {
+        "description": "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB) or a cached imported/captured snapshot. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
+        "operationId": "v8_heap_analyze_contexts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_analyze_contexts"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by ...",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }

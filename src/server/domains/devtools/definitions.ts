@@ -6,6 +6,7 @@ import { emulationToolDefinitions } from '@server/domains/devtools/definitions.e
 import { gatewayToolDefinitions } from '@server/domains/devtools/definitions.gateway';
 import { logpointTools } from '@server/domains/devtools/definitions.logpoints';
 import { performanceToolDefinitions } from '@server/domains/devtools/definitions.performance';
+import { scriptToolDefinitions } from '@server/domains/devtools/definitions.script';
 
 export const devtoolsTools: Tool[] = [
   ...gatewayToolDefinitions,
@@ -14,5 +15,6 @@ export const devtoolsTools: Tool[] = [
   ...appsToolDefinitions,
   ...consoleToolDefinitions,
   ...performanceToolDefinitions,
+  ...scriptToolDefinitions,
   ...logpointTools,
 ];

@@ -13,13 +13,18 @@ export const advancedBrowserToolDefinitions: Tool[] = [
   ),
   tool('tab_workflow', (t) =>
     t
-      .desc('Cross-tab coordination.')
+      .desc(
+        'Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" ' +
+          'to create a fresh tab without an alias (background=true leaves it unfocused, ' +
+          'isolatedContext=true opens it in a separate browser context).',
+      )
       .enum(
         'action',
         [
           'list',
           'alias_bind',
           'alias_open',
+          'open',
           'navigate',
           'wait_for',
           'context_set',
@@ -39,6 +44,15 @@ export const advancedBrowserToolDefinitions: Tool[] = [
       .string('value', 'Context value')
       .string('expression', 'JS expression for transfer')
       .number('timeoutMs', 'Timeout ms', { default: 10000 })
+      .number('timeout', 'Navigation timeout ms for action=open', {
+        default: 30000,
+        minimum: 1000,
+        maximum: 120000,
+      })
+      .boolean('background', 'Open the tab without focusing it (action=open)', { default: false })
+      .boolean('isolatedContext', 'Open the tab in a separate browser context (action=open)', {
+        default: false,
+      })
       .requiredOpenWorld('action'),
   ),
   tool('page_coverage_start', (t) =>

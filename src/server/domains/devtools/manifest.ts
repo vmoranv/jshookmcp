@@ -52,6 +52,7 @@ const registrations = defineMethodRegistrations<H, (typeof toolDefinitions)[numb
     { tool: 'devtools_get_console_message', method: 'handleDevtoolsGetConsoleMessage' },
     { tool: 'devtools_performance_insight', method: 'handleDevtoolsPerformanceInsight' },
     { tool: 'devtools_lighthouse_audit', method: 'handleDevtoolsLighthouseAudit' },
+    { tool: 'devtools_evaluate_script', method: 'handleDevtoolsEvaluateScript' },
   ],
 });
 
@@ -68,7 +69,9 @@ async function ensure(ctx: MCPServerContext): Promise<H> {
       getConsoleMessage: async (id) => {
         const monitor = ctx.consoleMonitor;
         if (!monitor) return null;
-        const found = monitor.getLogs().find((message) => message.id === id);
+        const found = monitor
+          .getLogs({ includePreservedMessages: true })
+          .find((message) => message.id === id);
         if (!found) return null;
         return {
           id,

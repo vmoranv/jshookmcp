@@ -9,6 +9,7 @@ interface TabPageLike {
   evaluate<T = unknown>(pageFunction: string | (() => T), ...args: unknown[]): Promise<T>;
   url(): string;
   title(): Promise<string>;
+  bringToFront?(): Promise<unknown>;
 }
 
 interface CamoufoxContextLike {
@@ -20,9 +21,20 @@ interface CamoufoxPageLike extends TabPageLike {
   context(): CamoufoxContextLike;
 }
 
+interface BrowserContextLike {
+  newPage(): Promise<TabPageLike>;
+  close?(): Promise<void>;
+}
+
 interface BrowserLike {
   newPage(): Promise<TabPageLike>;
   pages(): Promise<TabPageLike[]>;
+  createBrowserContext?(): Promise<BrowserContextLike>;
+}
+
+interface PageControllerLike {
+  getBrowser?: () => unknown;
+  selectPage?: (index: number) => Promise<void>;
 }
 
 interface TabWorkflowDeps {
@@ -32,9 +44,21 @@ interface TabWorkflowDeps {
   getTabRegistry: () => TabRegistry;
 }
 
+/**
+ * Isolated browser contexts must outlive the `open` call: letting the
+ * BrowserContext be garbage-collected can tear down its page in some
+ * Puppeteer versions, so keep a strong reference keyed by pageId.
+ */
+function asPageController(value: unknown): PageControllerLike {
+  return isRecord(value) ? (value as PageControllerLike) : {};
+}
+
+const isolatedContexts = new Map<string, BrowserContextLike>();
+
 type TabAction =
   | 'alias_bind'
   | 'alias_open'
+  | 'open'
   | 'navigate'
   | 'wait_for'
   | 'context_set'
@@ -46,6 +70,7 @@ type TabAction =
 const TAB_ACTIONS: ReadonlySet<TabAction> = new Set<TabAction>([
   'alias_bind',
   'alias_open',
+  'open',
   'navigate',
   'wait_for',
   'context_set',
@@ -129,7 +154,7 @@ export class TabWorkflowHandlers {
     try {
       if (!isTabAction(action)) {
         return R.fail(
-          `Unknown action: "${String(action)}". Valid: list, alias_bind, alias_open, navigate, wait_for, context_set,` +
+          `Unknown action: "${String(action)}". Valid: list, alias_bind, alias_open, open, navigate, wait_for, context_set,` +
             ` context_get, transfer, clear`,
         ).build();
       }
@@ -143,6 +168,8 @@ export class TabWorkflowHandlers {
           return await this.aliasBind(args);
         case 'alias_open':
           return await this.aliasOpen(args);
+        case 'open':
+          return await this.openTab(args);
         case 'navigate':
           return await this.navigateAlias(args);
         case 'wait_for':
@@ -247,6 +274,141 @@ export class TabWorkflowHandlers {
     });
     this.registry.bindAlias(alias, pageId);
     return R.ok().build({ alias, index: idx, pageId, url: newPage.url(), title: pageTitle });
+  }
+
+  private async openTab(args: Record<string, unknown>): Promise<ToolResponse> {
+    const url = readRequiredString(args.url) ?? 'about:blank';
+    const background = args.background === true;
+    const isolatedContext = args.isolatedContext === true;
+    const timeout = readTimeout(args.timeout, readTimeout(args.timeoutMs, 30_000));
+    const shouldNavigate = /^(https?:|file:)/i.test(url);
+
+    if (this.deps.getActiveDriver() === 'camoufox') {
+      if (isolatedContext) {
+        return R.fail('isolatedContext is only supported on the Chrome driver').build();
+      }
+
+      const currentPage = await this.deps.getCamoufoxPage();
+      if (!isCamoufoxPageLike(currentPage)) {
+        return R.fail('Cannot open new tab: camoufox page context not accessible').build();
+      }
+
+      const context = currentPage.context();
+      const newPage = await context.newPage();
+      if (shouldNavigate) {
+        await newPage.goto(url, { waitUntil: 'domcontentloaded', timeout });
+      }
+      const idx = context.pages().indexOf(newPage);
+      const pageTitle = await newPage.title();
+      const pageId = this.registry.registerPage(newPage, {
+        index: idx,
+        url: newPage.url(),
+        title: pageTitle,
+      });
+      const selected = background ? false : await this.bringPageToFront(newPage);
+      return R.ok().build({
+        action: 'open',
+        index: idx,
+        pageId,
+        url: newPage.url(),
+        title: pageTitle,
+        isolatedContext: false,
+        selected,
+      });
+    }
+
+    const browser = await this.getBrowserFromController();
+    if (!browser) {
+      return R.fail(
+        'Cannot open new tab: browser instance not accessible via PageController',
+      ).build();
+    }
+
+    let context: BrowserContextLike | null = null;
+    if (isolatedContext) {
+      if (typeof browser.createBrowserContext !== 'function') {
+        return R.fail(
+          'Cannot open isolated tab: browser does not support browser contexts',
+        ).build();
+      }
+      context = await browser.createBrowserContext();
+    }
+
+    const newPage = context ? await context.newPage() : await browser.newPage();
+    if (shouldNavigate) {
+      await newPage.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    }
+
+    const pages = await browser.pages();
+    const idx = pages.indexOf(newPage);
+    const pageTitle = await newPage.title();
+    const pageId = this.registry.registerPage(newPage, {
+      index: idx,
+      url: newPage.url(),
+      title: pageTitle,
+    });
+    if (context) {
+      isolatedContexts.set(pageId, context);
+    }
+
+    let selected = false;
+    let selectionNote: string | undefined;
+    if (!background) {
+      await this.bringPageToFront(newPage);
+      const selection = await this.selectOpenedPage(idx);
+      selected = selection.selected;
+      selectionNote = selection.selected
+        ? 'Selected the new tab; console/network monitoring bindings were not rebound to it'
+        : selection.note;
+    }
+
+    const result: Record<string, unknown> = {
+      action: 'open',
+      index: idx,
+      pageId,
+      url: newPage.url(),
+      title: pageTitle,
+      isolatedContext: context !== null,
+      selected,
+    };
+    if (selectionNote) {
+      result['note'] = selectionNote;
+    }
+    return R.ok().build(result);
+  }
+
+  private async bringPageToFront(page: TabPageLike): Promise<boolean> {
+    if (typeof page.bringToFront !== 'function') {
+      return false;
+    }
+    try {
+      await page.bringToFront();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async selectOpenedPage(index: number): Promise<{ selected: boolean; note?: string }> {
+    if (index < 0) {
+      return { selected: false, note: 'Opened tab is not visible in the page list' };
+    }
+
+    const pc = asPageController(this.deps.getPageController());
+    if (typeof pc.selectPage !== 'function') {
+      return {
+        selected: false,
+        note: 'PageController.selectPage is unavailable; tab was focused but not selected',
+      };
+    }
+
+    await pc.selectPage(index);
+    const registryRecord = this.registry as unknown as Record<string, unknown>;
+    const setCurrent = registryRecord['setCurrentByIndex'];
+    if (typeof setCurrent === 'function') {
+      Reflect.apply(setCurrent, this.registry, [index]);
+    }
+    return { selected: true };
   }
 
   private async navigateAlias(args: Record<string, unknown>): Promise<ToolResponse> {
@@ -384,8 +546,8 @@ export class TabWorkflowHandlers {
   }
 
   private async getBrowserFromController(): Promise<BrowserLike | null> {
-    const pc = this.deps.getPageController();
-    if (!isRecord(pc) || typeof pc.getBrowser !== 'function') {
+    const pc = asPageController(this.deps.getPageController());
+    if (typeof pc.getBrowser !== 'function') {
       return null;
     }
 

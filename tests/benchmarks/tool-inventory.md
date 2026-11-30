@@ -304,13 +304,14 @@ Actions:
 - evaluate_all: Evaluate all enabled watches (optional callFrameId)
 - clear_all: Clear all watches
 
-## devtools (34)
+## devtools (35)
 
 - devtools_cdp_send: Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.
 - devtools_click: Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events.
 - devtools_close_page: Close the active page, or one page target by its 0-based index in Target.getTargets order. Closing the active page ends the current tab and invalidates its snapshot uids.
 - devtools_drag: Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.
 - devtools_emulate: Replace the active page emulation overrides: color scheme, forced colors, CPU throttling, geolocation, extra HTTP headers, timezone, locale, vision deficiency, touch and script execution. Every call resets all unspecified settings to browser defaults, so one call fully defines the emulated environment. Requires an active page.
+- devtools_evaluate_script: Execute JavaScript in the active page. Source comes inline or from a local file; function format supports element-uid arguments, dialogAction handles alert/confirm/prompt, waitForStableDom waits for DOM mutations to settle, and the JSON result can be written to a file.
 - devtools_execute_3p_tool: Execute a third-party developer tool discovered through 'devtoolstooldiscovery' and return its serialized result. Non-serializable results fall back to a string representation. Fails with NOT_FOUND when the page does not expose the tool.
 - devtools_extensions_install: Install an unpacked Chrome extension from an absolute local directory and return its id. The extension stays loaded until it is uninstalled or the browser closes.
 - devtools_extensions_list: List unpacked extensions loaded in the browser with id, name, version, path and enabled state. Uses the experimental Extensions CDP domain; extensions installed from the Web Store are not included.
@@ -813,11 +814,12 @@ Actions:
 - crypto_test_harness: Run extracted crypto code in worker_threads + vm sandbox and return deterministic test results.
 - transform_workbench: Run a reproducible binary transform workbench over base64 inputs: base64, hex, XOR, RC4, AES-CBC/ECB decrypt, zlib/gzip inflate, entropy, previews, and magic hints.
 
-## v8-inspector (30)
+## v8-inspector (31)
 - v8_allocation_track: Track live V8 allocations via CDP HeapProfiler object tracking. Enables the HeapProfiler, calls startTrackingHeapObjects({ trackAllocations: true }) to collect lastSeenObjectId events for a capture window (default 3s), then stopTrackingHeapObjects (with an explicit takeHeapSnapshot fallback) to return currently-live objects seen during the window with their allocation stack (top frame + size). Useful for finding objects that survive GC during a specific interaction. Requires browser/page CDP context and V8 natives for full stack resolution.
 - v8_bytecode_extract: Extract V8 bytecode for a script by scriptId, with source fallback.
 - v8_deopt_trace: Trace V8 deoptimization events during a capture window. Primary path uses CDP Tracing (v8 category, V8.DeoptimizeFrame events — no natives syntax needed, structured reason/type/line data, timestamps aligned with profiler_cpu). Falls back to %TraceDeoptimizations console parsing when Tracing is unavailable (requires V8 natives syntax).
 - v8_function_retained: Find all heap objects retained by functions matching a name pattern. Walks the dominator tree to find objects whose constructor/class name matches the given pattern, then returns each with its retainer chain. Useful for understanding which objects a specific function/class is holding alive.
+- v8_heap_analyze_contexts: Find closure contexts whose captured fields are dead — variables no live closure can read — ranked by the retained size of those values. Reads a .heapsnapshot file or a cached snapshot; filters by ScopeInfo, dead-field score range and pagination. Scores are ranking heuristics, not reclaimable bytes.
 - v8_heap_class_nodes: List the nodes of one constructor/class in a captured heap snapshot, ranked by retained size. Rows carry id, name, type, shallow size, retained size and outgoing edge count. Exact match; use v8_heap_query_objects for pattern matching.
 - v8_heap_diff: Compare two heap snapshots to find allocation changes.
 - v8_heap_dominators: Walk the immediate-dominator chain for one heap node up to the dominator-tree root, with shallow/retained size and chainDepth per step. Shows which single owner retains the queried object.
@@ -891,5 +893,5 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 787 tools in 37 domains
+TOTAL: 789 tools in 37 domains
 

@@ -549,4 +549,39 @@ export const v8InspectorTools: Tool[] = [
       .required('snapshotId')
       .readOnly(),
   ),
+  tool('v8_heap_analyze_contexts', (t) =>
+    t
+      .desc(
+        'Find closure contexts whose captured fields are dead — variables no live closure can ' +
+          'read anymore — and rank them by the retained size of those values. Reads a ' +
+          '`.heapsnapshot` file (max 512 MiB) or a cached imported/captured snapshot. Works on ' +
+          "V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are " +
+          'filtered by dead-field score and paginated, and scripts whose contexts lack scope ' +
+          'metadata are listed separately. Retained-size scores are a ranking heuristic, not ' +
+          'reclaimable bytes; response.limitations reports any phase that could not run ' +
+          'exactly on this snapshot.',
+      )
+      .string('filePath', 'Absolute or cwd-relative .heapsnapshot path to read fresh (max 512 MiB)')
+      .string(
+        'snapshotId',
+        'Cached imported/captured snapshot ID (alternative to filePath; provide exactly one)',
+      )
+      .string(
+        'retainedSize',
+        'Inclusive range for a context dead-field score: "10KB" (minimum), "1MB-2MB", ' +
+          '"-1MB", or "1MB-"',
+      )
+      .number('scopeInfoNodeId', 'Only return contexts declared by this ScopeInfo node id')
+      .number('maxNameLength', 'Truncate names longer than this (default: 50)', {
+        default: 50,
+        minimum: 1,
+      })
+      .number('pageIdx', 'Zero-based page index (default: 0)', { default: 0, minimum: 0 })
+      .number('pageSize', 'Contexts per page (default: 10, max: 100)', {
+        default: 10,
+        minimum: 1,
+        maximum: 100,
+      })
+      .readOnly(),
+  ),
 ];

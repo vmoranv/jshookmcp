@@ -75,11 +75,31 @@ export interface PlaywrightConsoleMessageLike {
   text(): string;
 }
 
+/** Minimal Playwright frame surface used to detect main-frame navigations. */
+export interface PlaywrightFrameLike {
+  parentFrame?(): PlaywrightFrameLike | null;
+  url?(): string;
+}
+
 export interface PlaywrightConsolePageLike {
   on(event: 'console', handler: (msg: PlaywrightConsoleMessageLike) => void): void;
   on(event: 'pageerror', handler: (error: Error) => void): void;
+  on(event: 'framenavigated', handler: (frame: PlaywrightFrameLike) => void): void;
   off(event: 'console', handler: (msg: PlaywrightConsoleMessageLike) => void): void;
   off(event: 'pageerror', handler: (error: Error) => void): void;
+  off(event: 'framenavigated', handler: (frame: PlaywrightFrameLike) => void): void;
+  mainFrame?(): PlaywrightFrameLike;
+}
+
+export interface PageFrameLike {
+  id?: string;
+  /** Present for subframes; absent/undefined for the main frame. */
+  parentId?: string;
+  url?: string;
+}
+
+export interface PageFrameNavigatedEvent {
+  frame?: PageFrameLike;
 }
 
 export interface ConsoleMessage {

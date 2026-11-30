@@ -9,8 +9,10 @@ import {
 } from '@server/domains/devtools/cdp';
 import { performanceToolDefinitions } from '@server/domains/devtools/definitions.performance';
 import {
+  buildLighthouseAuditOptions,
   handleDevtoolsLighthouseAudit,
   handleDevtoolsPerformanceInsight,
+  parseDebugPort,
 } from '@server/domains/devtools/handlers/performance';
 import type { ToolResponse } from '@server/types';
 import { getResponseText, parseJson } from '@tests/test-utils';
@@ -317,6 +319,32 @@ async function callLighthouse(args: Record<string, unknown>): Promise<ErrorPaylo
   return parseJson<ErrorPayload>(getResponseText(await handleDevtoolsLighthouseAudit(ctx, args)));
 }
 
+function snapshotContext(options: { wsEndpoint?: string; url?: string }) {
+  const page: DevtoolsPage = {
+    url: () => options.url ?? TEST_URLS.root,
+    createCDPSession: async () => {
+      throw new Error('snapshot audit must not create a devtools CDP session');
+    },
+    evaluate: async () => undefined,
+    ...(options.wsEndpoint === undefined
+      ? {}
+      : { browser: () => ({ wsEndpoint: () => options.wsEndpoint as string }) }),
+  };
+  const ctx: DevtoolsContext = {
+    deps: { getPage: async () => page },
+    state: createDevtoolsState(),
+  };
+  return ctx;
+}
+
+async function callSnapshot(
+  args: Record<string, unknown>,
+  options: { wsEndpoint?: string; url?: string } = {},
+): Promise<ErrorPayload> {
+  const ctx = snapshotContext(options);
+  return parseJson<ErrorPayload>(getResponseText(await handleDevtoolsLighthouseAudit(ctx, args)));
+}
+
 describe('devtools_lighthouse_audit', () => {
   it('rejects non-http URLs before loading any dependency', async () => {
     const payload = await callLighthouse({ url: 'file:///tmp/index.html' });
@@ -356,6 +384,82 @@ describe('devtools_lighthouse_audit', () => {
   });
 });
 
+describe('devtools_lighthouse_audit snapshot mode', () => {
+  it('builds navigation and snapshot Lighthouse flags', () => {
+    const snapshot = buildLighthouseAuditOptions({
+      mode: 'snapshot',
+      url: TEST_URLS.root,
+      categories: ['performance'],
+      formFactor: 'desktop',
+      timeoutMs: 30_000,
+      port: 9222,
+    });
+    expect(snapshot.url).toBe(TEST_URLS.root);
+    expect(snapshot.flags).toMatchObject({
+      port: 9222,
+      output: 'json',
+      onlyCategories: ['performance'],
+      formFactor: 'desktop',
+      gatherMode: 'snapshot',
+      disableStorageReset: true,
+      maxWaitForLoad: 30_000,
+    });
+
+    const navigation = buildLighthouseAuditOptions({
+      mode: 'navigation',
+      url: TEST_URLS.root,
+      categories: ['accessibility'],
+      formFactor: 'mobile',
+      timeoutMs: 10_000,
+    });
+    expect(navigation.flags).not.toHaveProperty('port');
+    expect(navigation.flags).not.toHaveProperty('gatherMode');
+    expect(navigation.flags).not.toHaveProperty('disableStorageReset');
+    expect(navigation.flags.onlyCategories).toEqual(['accessibility']);
+  });
+
+  it('derives and parses the browser debugging port', () => {
+    expect(parseDebugPort('ws://127.0.0.1:9222/devtools/browser/abc')).toBe(9222);
+    expect(parseDebugPort('ws://[::1]:9333/devtools/browser/abc')).toBe(9333);
+    expect(parseDebugPort('http://127.0.0.1:9222/devtools/browser/abc')).toBeUndefined();
+    expect(parseDebugPort('ws://example.com/devtools/browser/abc')).toBeUndefined();
+    expect(parseDebugPort('not a url')).toBeUndefined();
+  });
+
+  it('requires an active page for snapshot audits', async () => {
+    const payload = await callLighthouse({ mode: 'snapshot' });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('PREREQUISITE');
+    expect(payload.error).toContain('active browser page');
+  });
+
+  it('requires a debugging port when the page exposes no ws endpoint', async () => {
+    const payload = await callSnapshot({ mode: 'snapshot' });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('PREREQUISITE');
+    expect(payload.error).toContain('debugging port');
+  });
+
+  it('validates an explicit port and reports the missing dependency', async () => {
+    const invalid = await callSnapshot(
+      { mode: 'snapshot', port: 0 },
+      { wsEndpoint: 'ws://127.0.0.1:9222/devtools/browser/abc' },
+    );
+    expect(invalid.success).toBe(false);
+    expect(invalid.code).toBe('VALIDATION');
+
+    const missing = await callSnapshot(
+      { mode: 'snapshot', port: 9222 },
+      { wsEndpoint: 'ws://127.0.0.1:9222/devtools/browser/abc' },
+    );
+    expect(missing.success).toBe(false);
+    expect(missing.code).toBe('PREREQUISITE');
+    expect(missing.error).toContain('lighthouse is not installed');
+  });
+});
+
 describe('performance tool definitions', () => {
   it('registers the insight and lighthouse tools with the expected annotations', () => {
     expect(performanceToolDefinitions.map((definition) => definition.name)).toEqual([
@@ -365,7 +469,13 @@ describe('performance tool definitions', () => {
     const insight = performanceToolDefinitions[0];
     const lighthouse = performanceToolDefinitions[1];
     expect(insight?.annotations?.readOnlyHint).toBe(true);
-    expect(lighthouse?.inputSchema.required).toEqual(['url']);
+    expect(lighthouse?.inputSchema.required).toBeUndefined();
+    const properties = lighthouse?.inputSchema.properties as
+      | Record<string, { default?: unknown; enum?: unknown[] }>
+      | undefined;
+    expect(properties?.mode?.default).toBe('navigation');
+    expect(properties?.mode?.enum).toEqual(['navigation', 'snapshot']);
+    expect(properties?.port).toBeDefined();
     expect(lighthouse?.annotations?.destructiveHint).toBe(true);
     expect(lighthouse?.annotations?.openWorldHint).toBe(true);
   });

@@ -21,7 +21,7 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 - debugger + devtools
 - network + devtools
 
-## 工具清单（34）
+## 工具清单（35）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -59,3 +59,4 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 | `devtools_get_console_message` | 按 id 获取单条已捕获的控制台消息。id 来自 console_get_logs，在消息捕获时分配；需先用 console_monitor 开启控制台监控。 |
 | `devtools_performance_insight` | 将保存的 Chrome trace 归纳为确定性洞察：长任务、布局偏移、渲染阻塞与第三方资源、缓存命中率、LCP 阶段和 DOM 大小。可内联传入 traceEvents，或用 tracePath 指定项目根目录或系统临时目录下的 JSON trace；两者同时存在时 tracePath 优先。 |
 | `devtools_lighthouse_audit` | 在独立的无头 Chrome 实例中针对 http(s) URL 运行 Lighthouse 审计，并将 JSON 报告保存到 artifacts/reports。需要可选的 lighthouse 和 chrome-launcher 包；审计不会触碰活动浏览器页面。 |
+| `devtools_evaluate_script` | 在目标页面执行 JavaScript：源码可内联或从本地文件读取，支持 function（可传快照 uid 元素参数）与 script 两种格式、对话框自动处理、等待 DOM 稳定，并可将 JSON 结果写入文件。 |

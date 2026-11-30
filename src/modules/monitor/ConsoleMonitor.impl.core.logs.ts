@@ -8,6 +8,7 @@ interface LogsCoreContext {
   contextSwitchPending?: boolean;
   messages: ConsoleMessage[];
   exceptions: ExceptionInfo[];
+  preservedNavigations?: ConsoleMessage[][];
 }
 
 function asLogsCoreContext(ctx: unknown): LogsCoreContext {
@@ -20,13 +21,18 @@ export function getLogsCore(
     type?: 'log' | 'warn' | 'error' | 'info' | 'debug';
     limit?: number;
     since?: number;
+    includePreservedMessages?: boolean;
   },
 ): ConsoleMessage[] {
   const coreCtx = asLogsCoreContext(ctx);
   if (coreCtx.contextSwitchPending) {
     return [];
   }
-  let logs = coreCtx.messages;
+  // Preserved snapshots are stored oldest-first, so flattening them before the
+  // live buffer yields a chronological merged list.
+  let logs = filter?.includePreservedMessages
+    ? (coreCtx.preservedNavigations ?? []).flat().concat(coreCtx.messages)
+    : coreCtx.messages;
 
   if (filter?.type) {
     logs = logs.filter((msg) => msg.type === filter.type);
@@ -45,9 +51,21 @@ export function getLogsCore(
   return logs;
 }
 
+export function getPreservedNavigationInfoCore(ctx: unknown): {
+  preservedNavigationCount: number;
+  navigationArchived: boolean;
+} {
+  const preservedCount = asLogsCoreContext(ctx).preservedNavigations?.length ?? 0;
+  return {
+    preservedNavigationCount: preservedCount,
+    navigationArchived: preservedCount > 0,
+  };
+}
+
 export function clearLogsCore(ctx: unknown): void {
   const coreCtx = asLogsCoreContext(ctx);
   coreCtx.messages = [];
+  coreCtx.preservedNavigations = [];
   logger.info('Console logs cleared');
 }
 

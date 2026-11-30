@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDevtoolsState } from '@server/domains/devtools/cdp';
 import type {
@@ -126,14 +129,21 @@ interface CssPayload extends BasePayload {
 
 interface ScreencastStartPayload extends BasePayload {
   recordingId: string;
+  captureFormat: string;
   format: string;
   maxFrames: number;
 }
 
 interface ScreencastStopPayload extends BasePayload {
   recordingId?: string;
+  captureFormat?: string;
   frameCount?: number;
   artifact?: string;
+  filePath?: string;
+  artifactPath?: string;
+  sizeBytes?: number;
+  durationMs?: number;
+  mimeType?: string;
   stopped?: number;
 }
 
@@ -504,6 +514,7 @@ describe('devtools_screencast', () => {
     const started = await call<ScreencastStartPayload>(handleDevtoolsScreencastStart, ctx, {});
 
     expect(started.success).toBe(true);
+    expect(started.captureFormat).toBe('frames');
     expect(started.format).toBe('jpeg');
     expect(started.maxFrames).toBe(300);
     expect(fake.send).toHaveBeenCalledWith('Page.startScreencast', {
@@ -639,5 +650,108 @@ describe('devtools_screencast', () => {
     expect(started.code).toBe('RUNTIME');
     expect(fake.detach).toHaveBeenCalledTimes(1);
     expect(ctx.state.screencasts.size).toBe(0);
+  });
+});
+
+describe('devtools_screencast mp4', () => {
+  it('records an MP4 through Page.startScreenRecording and IO.read chunks', async () => {
+    let readCount = 0;
+    const fake = createFakeSession(async (method) => {
+      if (method === 'Page.startScreenRecording') return { stream: 'stream-1' };
+      if (method === 'Page.stopScreenRecording') return { stream: 'stream-1' };
+      if (method === 'IO.read') {
+        readCount += 1;
+        return readCount === 1
+          ? { data: Buffer.from('AAAA').toString('base64'), eof: false }
+          : { data: Buffer.from('BBBB').toString('base64'), eof: true };
+      }
+      if (method === 'IO.close') return {};
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+    const directory = await mkdtemp(join(tmpdir(), 'devtools-mp4-'));
+    try {
+      const destination = join(directory, 'capture.mp4');
+      const started = await call<ScreencastStartPayload>(handleDevtoolsScreencastStart, ctx, {
+        captureFormat: 'mp4',
+        filePath: destination,
+        frameRate: 30,
+      });
+
+      expect(started.success).toBe(true);
+      expect(started.captureFormat).toBe('mp4');
+      expect(fake.send).toHaveBeenCalledWith('Page.startScreenRecording', { frameRate: 30 });
+      expect(fake.detach).not.toHaveBeenCalled();
+
+      const stopped = await call<ScreencastStopPayload>(handleDevtoolsScreencastStop, ctx, {
+        recordingId: started.recordingId,
+      });
+
+      expect(stopped.success).toBe(true);
+      expect(stopped.captureFormat).toBe('mp4');
+      expect(stopped.mimeType).toBe('video/mp4');
+      expect(stopped.filePath).toBe(destination);
+      expect(stopped.sizeBytes).toBe(8);
+      expect(typeof stopped.durationMs).toBe('number');
+      expect(await readFile(destination, 'utf8')).toBe('AAAABBBB');
+      expect(fake.send).toHaveBeenCalledWith('IO.read', { handle: 'stream-1' });
+      expect(fake.send).toHaveBeenCalledWith('IO.close', { handle: 'stream-1' });
+      expect(fake.send).toHaveBeenCalledWith('Page.stopScreenRecording');
+      expect(fake.detach).toHaveBeenCalledTimes(1);
+      expect(ctx.state.screencasts.size).toBe(0);
+
+      const again = await call<ScreencastStopPayload>(handleDevtoolsScreencastStop, ctx, {
+        recordingId: started.recordingId,
+      });
+      expect(again.success).toBe(true);
+      expect(again.captureFormat).toBe('mp4');
+      expect(again.sizeBytes).toBe(8);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up state and session when stopping the MP4 recording fails', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'Page.startScreenRecording') return { stream: 'stream-1' };
+      if (method === 'Page.stopScreenRecording') throw new Error('stop failed');
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+    const started = await call<ScreencastStartPayload>(handleDevtoolsScreencastStart, ctx, {
+      captureFormat: 'mp4',
+    });
+
+    const stopped = await call<ScreencastStopPayload>(handleDevtoolsScreencastStop, ctx, {
+      recordingId: started.recordingId,
+    });
+
+    expect(stopped.success).toBe(false);
+    expect(stopped.code).toBe('RUNTIME');
+    expect(fake.detach).toHaveBeenCalledTimes(1);
+    expect(ctx.state.screencasts.size).toBe(0);
+  });
+
+  it('cleans up the persistent session when screen recording fails to start', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'Page.startScreenRecording') throw new Error('Screen recording unavailable');
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const started = await call<ScreencastStartPayload>(handleDevtoolsScreencastStart, ctx, {
+      captureFormat: 'mp4',
+    });
+
+    expect(started.success).toBe(false);
+    expect(started.code).toBe('RUNTIME');
+    expect(fake.detach).toHaveBeenCalledTimes(1);
+    expect(ctx.state.screencasts.size).toBe(0);
+
+    const stopped = await call<ScreencastStopPayload>(handleDevtoolsScreencastStop, ctx, {
+      recordingId: 'missing',
+    });
+    expect(stopped.success).toBe(false);
+    expect(stopped.code).toBe('NOT_FOUND');
   });
 });

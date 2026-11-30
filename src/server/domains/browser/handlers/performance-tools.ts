@@ -14,6 +14,7 @@
  */
 
 import { PerformanceMonitor } from '@modules/monitor/PerformanceMonitor';
+import type { TraceStopResult } from '@modules/monitor/PerformanceMonitor.tracing';
 import {
   argBool,
   argEnum,
@@ -22,6 +23,7 @@ import {
   argStringArray,
 } from '@server/domains/shared/parse-args';
 import { handleSafe, R } from '@server/domains/shared/ResponseBuilder';
+import { ToolError } from '@errors/ToolError';
 import { logger } from '@utils/logger';
 import { resolveArtifactPath } from '@utils/artifacts';
 import { getSafeOutputRoots } from '@utils/outputPaths';
@@ -421,6 +423,129 @@ export async function handleBrowserGetMetrics(
   });
 }
 
+/** browser_trace_start/stop helpers. */
+
+const TRACE_RELOAD_TIMEOUT_MS = 30_000;
+const TRACE_AUTO_STOP_SETTLE_MS = 1_000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForDomContentLoaded(page: unknown, timeoutMs: number): Promise<void> {
+  const record = page as Record<string, unknown>;
+  const evaluate = record['evaluate'];
+  if (typeof evaluate !== 'function') {
+    return;
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const state = await Reflect.apply(evaluate, page, [() => document.readyState]);
+      if (state === 'complete' || state === 'interactive') {
+        return;
+      }
+    } catch {
+      // The execution context is swapped during reload — keep polling.
+    }
+    await sleep(100);
+  }
+  throw new ToolError('TIMEOUT', `Page did not finish reloading within ${timeoutMs}ms`, {
+    toolName: 'browser_trace_start',
+  });
+}
+
+/**
+ * Reload the active page so the trace captures the full document lifecycle.
+ * Uses `page.reload({ ignoreCache })` (Puppeteer/Playwright both expose it) and
+ * falls back to CDP Page.reload when the page has no reload helper. Cache
+ * disabling through CDP is restored best-effort afterwards.
+ */
+async function reloadActivePageForTrace(
+  collector: PerformanceMonitorDeps['collector'],
+  ignoreCache: boolean,
+): Promise<void> {
+  const page = await collector.getActivePage();
+  const record = page as Record<string, unknown>;
+  const reload = record['reload'];
+  if (typeof reload === 'function') {
+    await Reflect.apply(reload, page, [
+      {
+        waitUntil: 'load',
+        timeout: TRACE_RELOAD_TIMEOUT_MS,
+        ...(ignoreCache ? { ignoreCache: true } : {}),
+      },
+    ]);
+    return;
+  }
+
+  const createCDPSession = record['createCDPSession'];
+  if (typeof createCDPSession !== 'function') {
+    throw new ToolError(
+      'PREREQUISITE',
+      'Cannot reload while tracing: active page exposes neither reload() nor a CDP session',
+      { toolName: 'browser_trace_start' },
+    );
+  }
+
+  const created = await Reflect.apply(createCDPSession, page, []);
+  const session = created as CDPSessionLike | null;
+  if (!session || typeof session.send !== 'function') {
+    throw new ToolError('PREREQUISITE', 'Cannot reload while tracing: invalid CDP session', {
+      toolName: 'browser_trace_start',
+    });
+  }
+
+  try {
+    if (ignoreCache) {
+      await session.send('Network.enable');
+      await session.send('Network.setCacheDisabled', { cacheDisabled: true });
+    }
+    await session.send('Page.reload', { ignoreCache });
+  } finally {
+    if (ignoreCache) {
+      try {
+        await session.send('Network.setCacheDisabled', { cacheDisabled: false });
+      } catch {
+        // Session-scoped state; discarded with the session.
+      }
+    }
+    try {
+      await session.detach();
+    } catch {
+      // Best-effort.
+    }
+  }
+
+  await waitForDomContentLoaded(page, TRACE_RELOAD_TIMEOUT_MS);
+}
+
+function buildTraceStopPayload(result: TraceStopResult): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    success: true,
+    artifactPath: result.artifactPath,
+    filePath: result.artifactPath,
+    eventCount: result.eventCount,
+    sizeBytes: result.sizeBytes,
+    sizeKB: (result.sizeBytes / 1024).toFixed(1),
+  };
+  if (result.compressed) {
+    out['compressed'] = true;
+    out['contentEncoding'] = result.contentEncoding ?? 'gzip';
+    if (result.uncompressedSizeBytes !== undefined) {
+      out['uncompressedSizeBytes'] = result.uncompressedSizeBytes;
+    }
+  }
+  if (result.truncated) {
+    out['truncated'] = true;
+    out['originalSizeBytes'] = result.originalSizeBytes;
+    out['hint'] = '⚠️ Trace was truncated (exceeded size limit). Open in Chrome DevTools may fail.';
+  } else {
+    out['hint'] = 'Open the trace file in Chrome DevTools → Performance tab → Load profile';
+  }
+  return out;
+}
+
 /** browser_trace_start — begin a Chrome performance trace. */
 export async function handleBrowserTraceStart(
   deps: PerformanceMonitorDeps,
@@ -428,22 +553,56 @@ export async function handleBrowserTraceStart(
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
     if (_tracingActive) {
-      throw new Error('Tracing already in progress. Call browser_trace_stop first.');
+      throw new ToolError(
+        'PREREQUISITE',
+        'Tracing already in progress. Call browser_trace_stop first.',
+        {
+          toolName: 'browser_trace_start',
+        },
+      );
     }
     const monitor = getPerformanceMonitor(deps.collector);
     const categories = argStringArray(args, 'categories');
     // Pass undefined (not false) when the agent didn't opt in, so the
     // PerformanceMonitor default-categories path picks the default set.
     const screenshots = args['screenshots'] === true ? true : undefined;
+    const reload = argBool(args, 'reload', false);
+    const ignoreCache = argBool(args, 'ignoreCache', false);
+    const autoStop = argBool(args, 'autoStop', false);
+    const filePath = argString(args, 'filePath', '') || undefined;
+
     await monitor.startTracing({
       categories: categories.length > 0 ? categories : undefined,
       screenshots,
     });
     _tracingActive = true;
-    return {
+
+    if (reload) {
+      // A failed reload leaves the trace running so the caller can still stop
+      // it; only a successful navigation proceeds to autoStop.
+      await reloadActivePageForTrace(deps.collector, ignoreCache);
+    }
+
+    if (autoStop) {
+      if (!reload) {
+        await sleep(TRACE_AUTO_STOP_SETTLE_MS);
+      }
+      // stopTracing resets monitor state in its own finally; the wrapper flag
+      // must be reset even when the stop itself fails.
+      const result = await monitor.stopTracing({ artifactPath: filePath }).finally(() => {
+        _tracingActive = false;
+      });
+      return buildTraceStopPayload(result);
+    }
+
+    const out: Record<string, unknown> = {
       success: true,
       message: 'Performance tracing started. Call browser_trace_stop to save the trace.',
     };
+    if (reload) {
+      out['reloaded'] = true;
+    }
+    return out;
   });
 }
 
@@ -454,28 +613,30 @@ export async function handleBrowserTraceStop(
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
     if (!_tracingActive) {
-      throw new Error('Tracing not in progress. Call browser_trace_start first.');
+      throw new ToolError(
+        'PREREQUISITE',
+        'Tracing not in progress. Call browser_trace_start first.',
+        {
+          toolName: 'browser_trace_stop',
+        },
+      );
     }
     const monitor = getPerformanceMonitor(deps.collector);
-    const artifactPath = argString(args, 'artifactPath', '') || undefined;
-    const result = await monitor.stopTracing({ artifactPath });
-    _tracingActive = false;
-    const out: Record<string, unknown> = {
-      success: true,
-      artifactPath: result.artifactPath,
-      eventCount: result.eventCount,
-      sizeBytes: result.sizeBytes,
-      sizeKB: (result.sizeBytes / 1024).toFixed(1),
-    };
-    if (result.truncated) {
-      out['truncated'] = true;
-      out['originalSizeBytes'] = result.originalSizeBytes;
-      out['hint'] =
-        '⚠️ Trace was truncated (exceeded size limit). Open in Chrome DevTools may fail.';
-    } else {
-      out['hint'] = 'Open the trace file in Chrome DevTools → Performance tab → Load profile';
+    const artifactPath =
+      argString(args, 'artifactPath', '') || argString(args, 'filePath', '') || undefined;
+    const maxSizeMB = argNumber(args, 'maxSizeMB');
+    const stopOptions: { artifactPath?: string; maxSizeMB?: number } = {};
+    if (artifactPath !== undefined) {
+      stopOptions.artifactPath = artifactPath;
     }
-    return out;
+    if (maxSizeMB !== undefined) {
+      stopOptions.maxSizeMB = maxSizeMB;
+    }
+
+    const result = await monitor.stopTracing(stopOptions).finally(() => {
+      _tracingActive = false;
+    });
+    return buildTraceStopPayload(result);
   });
 }
 

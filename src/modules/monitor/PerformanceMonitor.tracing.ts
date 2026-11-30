@@ -3,6 +3,8 @@ import type { CodeCollector } from '@modules/collector/CodeCollector';
 import { PrerequisiteError } from '@errors/PrerequisiteError';
 import { logger } from '@utils/logger';
 import { cdpLimit } from '@utils/concurrency';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { resolveArtifactPath } from '@utils/artifacts';
 import { getSafeOutputRoots } from '@utils/outputPaths';
@@ -11,6 +13,19 @@ import { countTraceEvents } from './PerformanceMonitor.types';
 
 /** Default cap on saved trace size; larger traces are truncated with a warning. */
 const DEFAULT_MAX_TRACE_SIZE_MB = 500;
+
+const gzipAsync = promisify(gzip);
+
+export interface TraceStopResult {
+  artifactPath?: string;
+  eventCount: number;
+  sizeBytes: number;
+  truncated?: boolean;
+  originalSizeBytes?: number;
+  compressed?: boolean;
+  contentEncoding?: 'gzip';
+  uncompressedSizeBytes?: number;
+}
 
 export async function startTracing(
   collector: CodeCollector,
@@ -54,13 +69,7 @@ export async function stopTracing(
     artifactPath?: string;
     maxSizeMB?: number;
   },
-): Promise<{
-  artifactPath?: string;
-  eventCount: number;
-  sizeBytes: number;
-  truncated?: boolean;
-  originalSizeBytes?: number;
-}> {
+): Promise<TraceStopResult> {
   return cdpLimit(async () => {
     if (!tracingEnabled) {
       throw new PrerequisiteError('Tracing not in progress. Call startTracing() first.');
@@ -91,13 +100,23 @@ export async function stopTracing(
 
     // Counting markers is much cheaper than materializing a large trace JSON object.
     const eventCount = countTraceEvents(outBuffer);
-    const sizeBytes = outBuffer.length;
+    const uncompressedSizeBytes = outBuffer.length;
     const traceData = oversized ? undefined : outBuffer.toString('utf-8');
+
+    // A `.gz` artifact path means gzip-compress the trace; every other path
+    // keeps the existing plain JSON/buffer behavior.
+    const compressed = Boolean(options?.artifactPath?.toLowerCase().endsWith('.gz'));
+    let writtenContent: string | Buffer = traceData ?? outBuffer;
+    let sizeBytes = uncompressedSizeBytes;
+    if (compressed) {
+      writtenContent = await gzipAsync(outBuffer);
+      sizeBytes = writtenContent.length;
+    }
 
     // Save to artifact file
     let savedPath: string | undefined;
     if (options?.artifactPath) {
-      savedPath = await writeOutputFile(options.artifactPath, traceData ?? outBuffer, {
+      savedPath = await writeOutputFile(options.artifactPath, writtenContent, {
         allowedRoots: getSafeOutputRoots(),
         allowedRootsDescription: 'project root or system temp directory',
       });
@@ -115,6 +134,7 @@ export async function stopTracing(
       eventCount,
       sizeBytes,
       path: savedPath,
+      ...(compressed ? { compressed: true, contentEncoding: 'gzip' } : {}),
       ...(oversized ? { truncated: true, originalSizeBytes: rawBuffer.length } : {}),
     });
 
@@ -122,6 +142,9 @@ export async function stopTracing(
       artifactPath: savedPath,
       eventCount,
       sizeBytes,
+      ...(compressed
+        ? { compressed: true, contentEncoding: 'gzip' as const, uncompressedSizeBytes }
+        : {}),
       ...(oversized ? { truncated: true, originalSizeBytes: rawBuffer.length } : {}),
     };
   });

@@ -98,10 +98,18 @@ export const analysisTools: Tool[] = [
       .desc(
         'Intercept, block, or mock network requests and responses: add URL-pattern rules ' +
           '(glob or regex) that abort, fulfill with a custom status/body, or continue at the ' +
-          'request or response stage. List and disable active rules with the same tool.',
+          'request or response stage. Rules can be scoped to a CDP resourceType; a fulfill body ' +
+          'comes from a local file re-read on every hit (body, max 5 MiB), a server-side proxy ' +
+          'of an http(s) URL (upstream, status/headers/body copied; page Authorization/Cookie ' +
+          'are never forwarded), an inline responseBody, or an explicit responseCode/' +
+          'responseHeaders. A fulfill rule with no body source passes the request through to ' +
+          'the network. allowOrigin sets Access-Control-Allow-Origin on fulfilled responses. ' +
+          'Adding a rule with the same urlPattern+resourceType+stage updates it in place ' +
+          '(same id/hit count). List and disable rules with the same tool; disable accepts ' +
+          'ruleId, all:true, or a urlPattern/resourceType filter.',
       )
       .enum('action', ['add', 'list', 'disable'], 'Intercept operation')
-      .string('urlPattern', 'URL pattern to match')
+      .string('urlPattern', 'URL pattern to match (also a disable filter)')
       .enum('urlPatternType', ['glob', 'regex'], 'How to interpret urlPattern', { default: 'glob' })
       .enum('interceptAction', ['continue', 'abort', 'fulfill'], 'Match action', {
         default: 'fulfill',
@@ -111,6 +119,12 @@ export const analysisTools: Tool[] = [
         ['Request', 'Response'],
         'Intercept stage. Response (default) intercepts after server responds.',
         { default: 'Response' },
+      )
+      .enum(
+        'resourceType',
+        ['fetch', 'xhr', 'script', 'stylesheet', 'image', 'font', 'media', 'websocket', 'other'],
+        'Only match paused requests with this CDP resource type (default: any). ' +
+          'Also usable as a disable filter.',
       )
       .number('responseCode', 'HTTP status code to return', {
         default: 200,
@@ -123,6 +137,22 @@ export const analysisTools: Tool[] = [
         'Custom response headers as key-value pairs.',
       )
       .string('responseBody', 'Custom response body string.')
+      .string(
+        'body',
+        'Local file path whose bytes are read fresh on every match (max 5 MiB). ' +
+          'Mutually exclusive with upstream and responseBody.',
+      )
+      .string(
+        'upstream',
+        'http(s) URL fetched server-side on every match; its status, content-type and safe ' +
+          'headers plus body become the response. Authorization/Cookie are never forwarded. ' +
+          'Mutually exclusive with body.',
+      )
+      .string(
+        'allowOrigin',
+        'Access-Control-Allow-Origin value for fulfilled responses; requires body, upstream, ' +
+          'or responseBody.',
+      )
       .array(
         'rules',
         {
@@ -132,9 +162,26 @@ export const analysisTools: Tool[] = [
             urlPatternType: { type: 'string', enum: ['glob', 'regex'] },
             interceptAction: { type: 'string', enum: ['continue', 'abort', 'fulfill'] },
             stage: { type: 'string', enum: ['Request', 'Response'] },
+            resourceType: {
+              type: 'string',
+              enum: [
+                'fetch',
+                'xhr',
+                'script',
+                'stylesheet',
+                'image',
+                'font',
+                'media',
+                'websocket',
+                'other',
+              ],
+            },
             responseCode: { type: 'number' },
             responseHeaders: { type: 'object', additionalProperties: { type: 'string' } },
             responseBody: { type: 'string' },
+            body: { type: 'string' },
+            upstream: { type: 'string' },
+            allowOrigin: { type: 'string' },
           },
           required: ['urlPattern'],
         },

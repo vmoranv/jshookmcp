@@ -9,9 +9,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { relative, resolve } from 'node:path';
 import { ToolError } from '@errors/ToolError';
 import { resolveArtifactPath, writeArtifactContent } from '@utils/artifacts';
-import { argBool, argEnum, argNumber, argString } from '@server/domains/shared/parse-args';
+import { getProjectRoot, getSafeOutputRoots } from '@utils/outputPaths';
+import { writeOutputFile } from '@utils/safeOutput';
+import {
+  argBool,
+  argEnum,
+  argNumber,
+  argString,
+  argStringArray,
+} from '@server/domains/shared/parse-args';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import type { ToolArgs, ToolResponse } from '@server/types';
 import type { DevtoolsCdpSession, DevtoolsContext, DevtoolsPage, DevtoolsState } from '../cdp';
@@ -29,6 +38,7 @@ const VISION_DEFICIENCIES = new Set([
   'achromatopsia',
 ] as const);
 const SCREENCAST_FORMATS = new Set(['jpeg', 'png'] as const);
+const SCREENCAST_CAPTURE_FORMATS = new Set(['frames', 'mp4'] as const);
 
 interface GeolocationOverride {
   latitude: number;
@@ -45,21 +55,47 @@ interface ViewportOverride {
 }
 
 interface ScreencastResult {
+  kind: 'frames';
   frameCount: number;
   artifact: string;
 }
 
-interface ScreencastRuntime {
+interface Mp4ScreencastResult {
+  kind: 'mp4';
+  filePath: string;
+  artifactPath: string;
+  sizeBytes: number;
+  durationMs: number;
+  mimeType: 'video/mp4';
+}
+
+type AnyScreencastResult = ScreencastResult | Mp4ScreencastResult;
+
+interface ScreencastRuntimeBase {
   readonly session: DevtoolsCdpSession;
+  readonly startedAt: number;
+  timer?: NodeJS.Timeout;
+  completion?: Promise<AnyScreencastResult>;
+}
+
+interface FramesScreencastRuntime extends ScreencastRuntimeBase {
+  readonly kind: 'frames';
   readonly format: 'jpeg' | 'png';
   readonly maxFrames: number;
-  timer?: NodeJS.Timeout;
-  completion?: Promise<ScreencastResult>;
 }
+
+interface Mp4ScreencastRuntime extends ScreencastRuntimeBase {
+  readonly kind: 'mp4';
+  readonly frameRate: number;
+  readonly requestedPath?: string;
+  streamHandle?: string;
+}
+
+type ScreencastRuntime = FramesScreencastRuntime | Mp4ScreencastRuntime;
 
 interface SliceState {
   readonly runtimes: Map<string, ScreencastRuntime>;
-  readonly completed: Map<string, ScreencastResult>;
+  readonly completed: Map<string, AnyScreencastResult>;
 }
 
 /**
@@ -77,7 +113,7 @@ function sliceState(state: DevtoolsState): SliceState {
   return created;
 }
 
-function rememberCompleted(state: DevtoolsState, id: string, result: ScreencastResult): void {
+function rememberCompleted(state: DevtoolsState, id: string, result: AnyScreencastResult): void {
   const { completed } = sliceState(state);
   completed.set(id, result);
   while (completed.size > MAX_COMPLETED_RECORDINGS) {
@@ -360,16 +396,101 @@ interface CssProperty {
   value: string;
 }
 
+interface DeclarationView {
+  property: string;
+  value: string;
+  important: boolean;
+  overloaded: boolean;
+  resolvedValue?: string;
+}
+
+interface WrappersView {
+  layer?: string;
+  media?: string;
+  supports?: string;
+  container?: string;
+  scope?: string;
+}
+
+interface StyleSource {
+  url: string;
+  lineNumber: number;
+  columnNumber?: number;
+}
+
+interface InheritedFrom {
+  nodeId: number;
+  nodeName?: string;
+  pseudoType?: string;
+}
+
+interface StyleEntry {
+  origin: 'inline' | 'regular' | 'inherited';
+  selector: string;
+  source: StyleSource;
+  wrappers: WrappersView;
+  inheritedFrom?: InheritedFrom;
+  declarations: DeclarationView[];
+}
+
+interface CustomPropertyView {
+  name: string;
+  value?: string;
+  initialValue?: string;
+}
+
+interface CascadeView {
+  layers: string[];
+  counts: {
+    layer: number;
+    media: number;
+    supports: number;
+    container: number;
+    scope: number;
+  };
+}
+
+interface AncestorNode {
+  nodeId: number;
+  nodeName?: string;
+}
+
 function toCssProperties(value: unknown): CssProperty[] {
   const properties: CssProperty[] = [];
+  const seen = new Set<string>();
   for (const entry of asArray(value)) {
     const name = readString(entry, 'name');
     const propertyValue = readString(entry, 'value');
-    if (name !== undefined) {
-      properties.push({ name, value: propertyValue ?? '' });
-    }
+    if (name === undefined) continue;
+    // Chrome 158 echoes longhand custom properties twice (one ranged entry,
+    // one implicit longhand) inside CSSInlineStyle.cssProperties.
+    const key = `${name}\u0000${propertyValue ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    properties.push({ name, value: propertyValue ?? '' });
   }
   return properties;
+}
+
+function toDeclarations(value: unknown): DeclarationView[] {
+  const declarations: DeclarationView[] = [];
+  const seen = new Set<string>();
+  for (const entry of asArray(value)) {
+    const name = readString(entry, 'name');
+    const propertyValue = readString(entry, 'value');
+    if (name === undefined) continue;
+    const important = asRecord(entry).important === true;
+    const key = `${name}\u0000${propertyValue ?? ''}\u0000${important}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    declarations.push({
+      property: name,
+      value: propertyValue ?? '',
+      important,
+      overloaded: false,
+    });
+  }
+  return declarations;
 }
 
 function toMatchedRule(entry: unknown): {
@@ -378,15 +499,289 @@ function toMatchedRule(entry: unknown): {
   properties: CssProperty[];
 } {
   const rule = asRecord(asRecord(entry).rule);
-  const selectorList = asRecord(rule.selectorList);
+  return {
+    origin: readString(rule, 'origin') ?? 'regular',
+    selector: ruleSelector(rule),
+    properties: toCssProperties(asRecord(rule.style).cssProperties),
+  };
+}
+
+function ruleSelector(rule: unknown): string {
+  const selectorList = asRecord(asRecord(rule).selectorList);
   const selectors = asArray(selectorList.selectors)
     .map((selector) => readString(selector, 'text'))
     .filter((text): text is string => text !== undefined);
+  return selectors.join(', ');
+}
+
+function firstText(value: unknown): string | undefined {
+  return readString(asArray(value)[0], 'text');
+}
+
+function wrappersFor(rule: unknown): WrappersView {
+  const wrappers: WrappersView = {};
+  const layer = firstText(asRecord(rule).layers);
+  const media = firstText(asRecord(rule).media);
+  const supports = firstText(asRecord(rule).supports);
+  const container = firstText(asRecord(rule).containerQueries);
+  const scope = firstText(asRecord(rule).scopes);
+  if (layer !== undefined) wrappers.layer = layer;
+  if (media !== undefined) wrappers.media = media;
+  if (supports !== undefined) wrappers.supports = supports;
+  if (container !== undefined) wrappers.container = container;
+  if (scope !== undefined) wrappers.scope = scope;
+  return wrappers;
+}
+
+function sourceFor(rule: unknown, sheetUrls: Map<string, string>): StyleSource {
+  const record = asRecord(rule);
+  const styleSheetId = readString(record, 'styleSheetId');
+  const styleRange = asRecord(asRecord(record.style).range);
+  const selectorRange = asRecord(
+    asRecord(asArray(asRecord(asRecord(record.selectorList)).selectors)[0]).range,
+  );
+  const range = Object.keys(styleRange).length > 0 ? styleRange : selectorRange;
+  const lineNumber = readNumber(range, 'startLine') ?? 0;
+  const columnNumber = readNumber(range, 'startColumn');
   return {
-    origin: readString(rule, 'origin') ?? 'regular',
-    selector: selectors.join(', '),
-    properties: toCssProperties(asRecord(rule.style).cssProperties),
+    url: styleSheetId === undefined ? '' : (sheetUrls.get(styleSheetId) ?? ''),
+    lineNumber,
+    ...(columnNumber === undefined ? {} : { columnNumber }),
   };
+}
+
+function ruleEntry(
+  rule: unknown,
+  origin: 'regular' | 'inherited',
+  sheetUrls: Map<string, string>,
+  inheritedFrom?: InheritedFrom,
+): StyleEntry {
+  return {
+    origin,
+    selector: ruleSelector(rule),
+    source: sourceFor(rule, sheetUrls),
+    wrappers: wrappersFor(rule),
+    ...(inheritedFrom === undefined ? {} : { inheritedFrom }),
+    declarations: toDeclarations(asRecord(asRecord(rule).style).cssProperties),
+  };
+}
+
+function inlineEntry(properties: unknown, url: string, inheritedFrom?: InheritedFrom): StyleEntry {
+  return {
+    origin: 'inline',
+    selector: '[inline]',
+    source: { url, lineNumber: 0 },
+    wrappers: {},
+    ...(inheritedFrom === undefined ? {} : { inheritedFrom }),
+    declarations: toDeclarations(properties),
+  };
+}
+
+/**
+ * Mark every declaration that loses the cascade within one element. Rules are
+ * supplied in precedence order (inline first, then matched rules as CDP
+ * returns them); `!important` outranks normal declarations, and for equal
+ * importance the earlier declaration wins.
+ */
+function markOverloaded(groups: DeclarationView[][]): void {
+  const winners = new Map<string, DeclarationView>();
+  for (const declarations of groups) {
+    for (const declaration of declarations) {
+      const winner = winners.get(declaration.property);
+      if (winner === undefined) {
+        winners.set(declaration.property, declaration);
+        continue;
+      }
+      if (!winner.important && declaration.important) {
+        winner.overloaded = true;
+        winners.set(declaration.property, declaration);
+      } else {
+        declaration.overloaded = true;
+      }
+    }
+  }
+}
+
+function applyResolvedValues(entries: StyleEntry[], computed: Record<string, string>): void {
+  for (const entry of entries) {
+    for (const declaration of entry.declarations) {
+      if (!declaration.value.includes('var(')) continue;
+      const resolved = computed[declaration.property];
+      if (resolved !== undefined) declaration.resolvedValue = resolved;
+    }
+  }
+}
+
+interface IndexedNode {
+  parentId?: number;
+  nodeName?: string;
+}
+
+function indexNode(
+  node: unknown,
+  parentId: number | undefined,
+  nodes: Map<number, IndexedNode>,
+): void {
+  const nodeId = readNumber(node, 'nodeId');
+  if (nodeId === undefined) return;
+  const nodeName = readString(node, 'nodeName');
+  nodes.set(nodeId, nodeName === undefined ? { parentId } : { parentId, nodeName });
+  for (const child of asArray(asRecord(node).children)) {
+    indexNode(child, nodeId, nodes);
+  }
+}
+
+/**
+ * Resolve the flat-tree ancestor chain for inherited style entries. CDP does
+ * not attach node ids to `InheritedStyleEntry`, but Chrome emits one entry per
+ * parent element in order, so the chain is zipped by position. Each
+ * `DOM.getDocument` call hands out a fresh node-id space, so the target is
+ * re-resolved against the same tree it is indexed from.
+ */
+async function resolveAncestorChain(
+  ctx: DevtoolsContext,
+  session: DevtoolsCdpSession,
+  page: DevtoolsPage,
+  target: { uid?: string; selector?: string },
+  count: number,
+): Promise<AncestorNode[]> {
+  const chain: AncestorNode[] = [];
+  if (count <= 0) return chain;
+
+  const nodes = new Map<number, IndexedNode>();
+  let rootNodeId: number | undefined;
+  try {
+    const document = asRecord(
+      await sendCdp(session, 'DOM.getDocument', { depth: -1, pierce: false }),
+    );
+    rootNodeId = readNumber(asRecord(document.root), 'nodeId');
+    indexNode(document.root, undefined, nodes);
+  } catch {
+    return chain;
+  }
+  if (rootNodeId === undefined) return chain;
+
+  let targetNodeId: number | undefined;
+  try {
+    if (target.uid !== undefined) {
+      const backendNodeId = ctx.state.uidMaps.get(page)?.get(target.uid);
+      if (backendNodeId !== undefined) {
+        const pushed = asRecord(
+          await sendCdp(session, 'DOM.pushNodesByBackendIdsToFrontend', {
+            backendNodeIds: [backendNodeId],
+          }),
+        );
+        const first = asArray(pushed.nodeIds)[0];
+        targetNodeId = finiteNumber(first) ? first : undefined;
+      }
+    } else if (target.selector !== undefined) {
+      const queried = asRecord(
+        await sendCdp(session, 'DOM.querySelector', {
+          nodeId: rootNodeId,
+          selector: target.selector,
+        }),
+      );
+      targetNodeId = readNumber(queried, 'nodeId');
+    }
+  } catch {
+    return chain;
+  }
+  if (targetNodeId === undefined || targetNodeId === 0) return chain;
+
+  let current = targetNodeId;
+  for (let index = 0; index < count; index += 1) {
+    const entry = nodes.get(current);
+    const parentId = entry?.parentId;
+    if (parentId === undefined) break;
+    const parent = nodes.get(parentId);
+    chain.push(
+      parent?.nodeName === undefined
+        ? { nodeId: parentId }
+        : { nodeId: parentId, nodeName: parent.nodeName },
+    );
+    current = parentId;
+  }
+  return chain;
+}
+
+function selectComputed(
+  computed: Record<string, string>,
+  requested: string[],
+): Record<string, string> {
+  if (requested.length === 0) {
+    const truncated: Record<string, string> = {};
+    let count = 0;
+    for (const [name, value] of Object.entries(computed)) {
+      if (count >= 200) break;
+      truncated[name] = value;
+      count += 1;
+    }
+    return truncated;
+  }
+  const filtered: Record<string, string> = {};
+  for (const name of requested) {
+    const value = computed[name];
+    if (value !== undefined) filtered[name] = value;
+  }
+  for (const name of ['display', 'width', 'height']) {
+    const value = computed[name];
+    if (value !== undefined) filtered[name] = value;
+  }
+  return filtered;
+}
+
+function collectCustomProperties(
+  matchedResult: unknown,
+  entries: StyleEntry[],
+  computed: Record<string, string>,
+): CustomPropertyView[] {
+  const custom = new Map<string, CustomPropertyView>();
+  for (const registration of asArray(asRecord(matchedResult).cssPropertyRegistrations)) {
+    const name = readString(registration, 'propertyName');
+    if (name === undefined) continue;
+    const initialValue = readString(asRecord(asRecord(registration).initialValue), 'text');
+    const resolved = computed[name] ?? initialValue;
+    custom.set(name, {
+      name,
+      ...(resolved === undefined ? {} : { value: resolved }),
+      ...(initialValue === undefined ? {} : { initialValue }),
+    });
+  }
+
+  for (const entry of entries) {
+    for (const declaration of entry.declarations) {
+      if (!declaration.property.startsWith('--')) continue;
+      const resolved = computed[declaration.property] ?? declaration.value;
+      const existing = custom.get(declaration.property);
+      if (existing !== undefined) {
+        if (existing.value === undefined) existing.value = resolved;
+        continue;
+      }
+      custom.set(declaration.property, {
+        name: declaration.property,
+        value: resolved,
+      });
+    }
+  }
+
+  return [...custom.values()];
+}
+
+function buildCascade(entries: StyleEntry[]): CascadeView {
+  const layers: string[] = [];
+  const counts = { layer: 0, media: 0, supports: 0, container: 0, scope: 0 };
+  for (const entry of entries) {
+    const { wrappers } = entry;
+    if (wrappers.layer !== undefined) {
+      counts.layer += 1;
+      if (!layers.includes(wrappers.layer)) layers.push(wrappers.layer);
+    }
+    if (wrappers.media !== undefined) counts.media += 1;
+    if (wrappers.supports !== undefined) counts.supports += 1;
+    if (wrappers.container !== undefined) counts.container += 1;
+    if (wrappers.scope !== undefined) counts.scope += 1;
+  }
+  return { layers, counts };
 }
 
 async function resolveCssNodeId(
@@ -446,6 +841,19 @@ export async function handleDevtoolsGetCssStyles(
       throw invalid('Provide either "uid" or "selector".');
     }
 
+    const pageIdx = argNumber(args, 'pageIdx', 0);
+    if (!Number.isInteger(pageIdx) || pageIdx < 0) {
+      throw invalid('pageIdx must be a non-negative integer.');
+    }
+    const pageSize = argNumber(args, 'pageSize', 10);
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      throw invalid('pageSize must be an integer between 1 and 100.');
+    }
+    const computedProperties = argStringArray(args, 'computedProperties')
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+    const includeInherited = argBool(args, 'includeInherited', true);
+
     return withSession(ctx.deps, async (session, page) => {
       const nodeId = await resolveCssNodeId(
         ctx,
@@ -454,111 +862,496 @@ export async function handleDevtoolsGetCssStyles(
         uid || undefined,
         selector || undefined,
       );
-      await sendCdp(session, 'CSS.enable');
 
-      const matchedResult = asRecord(
-        await sendCdp(session, 'CSS.getMatchedStylesForNode', { nodeId }),
-      );
-      const inlineResult = asRecord(
-        await sendCdp(session, 'CSS.getInlineStylesForNode', { nodeId }),
-      );
-      const computedResult = asRecord(
-        await sendCdp(session, 'CSS.getComputedStyleForNode', { nodeId }),
-      );
-      const fontsResult = asRecord(
-        await sendCdp(session, 'CSS.getPlatformFontsForNode', { nodeId }),
-      );
+      const sheetUrls = new Map<string, string>();
+      const onStyleSheetAdded = (payload: unknown): void => {
+        const header = asRecord(asRecord(payload).header);
+        const styleSheetId = readString(header, 'styleSheetId');
+        const sourceURL = readString(header, 'sourceURL');
+        if (styleSheetId !== undefined && sourceURL !== undefined) {
+          sheetUrls.set(styleSheetId, sourceURL);
+        }
+      };
+      session.on('CSS.styleSheetAdded', onStyleSheetAdded);
+      try {
+        await sendCdp(session, 'CSS.enable');
 
-      const matched = asArray(matchedResult.matchedCSSRules).map(toMatchedRule);
-      const inline = toCssProperties(asRecord(inlineResult.inlineStyle).cssProperties);
+        const matchedResult = asRecord(
+          await sendCdp(session, 'CSS.getMatchedStylesForNode', { nodeId }),
+        );
+        const inlineResult = asRecord(
+          await sendCdp(session, 'CSS.getInlineStylesForNode', { nodeId }),
+        );
+        const computedResult = asRecord(
+          await sendCdp(session, 'CSS.getComputedStyleForNode', { nodeId }),
+        );
+        const fontsResult = asRecord(
+          await sendCdp(session, 'CSS.getPlatformFontsForNode', { nodeId }),
+        );
 
-      const computed: Record<string, string> = {};
-      let computedCount = 0;
-      for (const entry of asArray(computedResult.computedStyle)) {
-        if (computedCount >= 200) break;
-        const name = readString(entry, 'name');
-        const value = readString(entry, 'value');
-        if (name === undefined || value === undefined) continue;
-        computed[name] = value;
-        computedCount += 1;
+        const matched = asArray(matchedResult.matchedCSSRules).map(toMatchedRule);
+        const inline = toCssProperties(asRecord(inlineResult.inlineStyle).cssProperties);
+
+        const computedFull: Record<string, string> = {};
+        for (const entry of asArray(computedResult.computedStyle)) {
+          const name = readString(entry, 'name');
+          const value = readString(entry, 'value');
+          if (name === undefined || value === undefined) continue;
+          computedFull[name] = value;
+        }
+
+        const matchedRules = asArray(matchedResult.matchedCSSRules).map(
+          (entry) => asRecord(entry).rule,
+        );
+        const matchedEntries = matchedRules.map((rule) => ruleEntry(rule, 'regular', sheetUrls));
+        const targetInline = inlineEntry(
+          asRecord(inlineResult.inlineStyle).cssProperties,
+          page.url(),
+        );
+        const targetEntries =
+          targetInline.declarations.length > 0 ? [targetInline, ...matchedEntries] : matchedEntries;
+        markOverloaded(targetEntries.map((entry) => entry.declarations));
+        applyResolvedValues(targetEntries, computedFull);
+
+        const inheritedRaw = includeInherited ? asArray(matchedResult.inherited) : [];
+        const ancestors = await resolveAncestorChain(
+          ctx,
+          session,
+          page,
+          { ...(uid ? { uid } : {}), ...(selector ? { selector } : {}) },
+          inheritedRaw.length,
+        );
+        const inheritedEntries: StyleEntry[] = [];
+        for (let index = 0; index < inheritedRaw.length; index += 1) {
+          const entry = asRecord(inheritedRaw[index]);
+          const ancestor = ancestors[index];
+          const inheritedFrom: InheritedFrom | undefined =
+            ancestor === undefined
+              ? undefined
+              : {
+                  nodeId: ancestor.nodeId,
+                  ...(ancestor.nodeName === undefined ? {} : { nodeName: ancestor.nodeName }),
+                };
+          const rules = asArray(entry.matchedCSSRules).map((match) => asRecord(match).rule);
+          const local: StyleEntry[] = [];
+          const inheritedInline = inlineEntry(
+            asRecord(entry.inlineStyle).cssProperties,
+            page.url(),
+            inheritedFrom,
+          );
+          if (inheritedInline.declarations.length > 0) local.push(inheritedInline);
+          for (const rule of rules) {
+            local.push(ruleEntry(rule, 'inherited', sheetUrls, inheritedFrom));
+          }
+          markOverloaded(local.map((existing) => existing.declarations));
+          inheritedEntries.push(...local);
+        }
+
+        const entries = [...targetEntries, ...inheritedEntries];
+        const total = entries.length;
+        const pages = total === 0 ? 0 : Math.ceil(total / pageSize);
+        const start = pageIdx * pageSize;
+        const items = entries.slice(start, start + pageSize);
+
+        const platformFonts = asArray(fontsResult.fonts).map((entry) => ({
+          familyName: readString(entry, 'familyName') ?? '',
+          glyphCount: readNumber(entry, 'glyphCount') ?? 0,
+        }));
+
+        return {
+          nodeId,
+          matched,
+          inline,
+          computed: selectComputed(computedFull, computedProperties),
+          platformFonts,
+          styles: { pageIdx, pageSize, total, pages, items },
+          customProperties: collectCustomProperties(matchedResult, entries, computedFull),
+          cascade: buildCascade(entries),
+          inheritedCount: inheritedEntries.length,
+        };
+      } finally {
+        session.off?.('CSS.styleSheetAdded', onStyleSheetAdded);
       }
-
-      const platformFonts = asArray(fontsResult.fonts).map((entry) => ({
-        familyName: readString(entry, 'familyName') ?? '',
-        glyphCount: readNumber(entry, 'glyphCount') ?? 0,
-      }));
-
-      return { nodeId, matched, inline, computed, platformFonts };
     });
   });
 }
 
 function newRecordingId(state: DevtoolsState): string {
   let id = randomUUID().slice(0, 8);
-  while (state.screencasts.has(id)) {
+  while (state.screencasts.has(id) || sliceState(state).runtimes.has(id)) {
     id = randomUUID().slice(0, 8);
   }
   return id;
 }
 
+function clearRuntime(ctx: DevtoolsContext, id: string): void {
+  const sliced = sliceState(ctx.state);
+  const runtime = sliced.runtimes.get(id);
+  if (runtime?.timer !== undefined) {
+    clearTimeout(runtime.timer);
+    runtime.timer = undefined;
+  }
+  sliced.runtimes.delete(id);
+  ctx.state.screencasts.delete(id);
+}
+
+function artifactDisplayPath(absolutePath: string): string {
+  const root = getProjectRoot();
+  const rel = relative(root, absolutePath);
+  const normalized = rel.replace(/\\/g, '/');
+  return normalized === '' || normalized.startsWith('..') || /^[A-Za-z]:/.test(normalized)
+    ? absolutePath
+    : normalized;
+}
+
+async function finishFrames(
+  ctx: DevtoolsContext,
+  id: string,
+  runtime: FramesScreencastRuntime,
+): Promise<ScreencastResult> {
+  const recording = ctx.state.screencasts.get(id);
+  if (runtime.timer !== undefined) {
+    clearTimeout(runtime.timer);
+    runtime.timer = undefined;
+  }
+  const frames = recording?.frames ?? [];
+  const payload = {
+    recordingId: id,
+    pageUrl: recording?.pageUrl ?? '',
+    startedAt: recording?.startedAt ?? Date.now(),
+    format: runtime.format,
+    frameCount: frames.length,
+    frames,
+  };
+
+  try {
+    await runtime.session.send('Page.stopScreencast');
+  } catch {
+    // The page or session may already be gone; the buffers are still valid.
+  }
+  if (recording !== undefined && runtime.session.off !== undefined) {
+    runtime.session.off('Page.screencastFrame', recording.listener);
+  }
+  await runtime.session.detach().catch(() => undefined);
+
+  ctx.state.screencasts.delete(id);
+  sliceState(ctx.state).runtimes.delete(id);
+
+  const { absolutePath, displayPath } = await resolveArtifactPath({
+    category: 'captures',
+    toolName: 'devtools_screencast',
+    target: id,
+    ext: 'json',
+  });
+  await writeArtifactContent(absolutePath, JSON.stringify(payload), {
+    encrypt: false,
+    category: 'captures',
+  });
+
+  const result: ScreencastResult = {
+    kind: 'frames',
+    frameCount: frames.length,
+    artifact: displayPath,
+  };
+  rememberCompleted(ctx.state, id, result);
+  return result;
+}
+
+async function finishMp4(
+  ctx: DevtoolsContext,
+  id: string,
+  runtime: Mp4ScreencastRuntime,
+): Promise<Mp4ScreencastResult> {
+  const durationMs = Math.max(0, Date.now() - runtime.startedAt);
+  try {
+    const stopped = asRecord(await sendCdp(runtime.session, 'Page.stopScreenRecording'));
+    const streamHandle = readString(stopped, 'stream') ?? runtime.streamHandle;
+    if (streamHandle === undefined) {
+      throw new ToolError('RUNTIME', 'Page.stopScreenRecording did not return a stream handle.');
+    }
+    runtime.streamHandle = streamHandle;
+
+    const chunks: Buffer[] = [];
+    for (;;) {
+      const read = asRecord(await sendCdp(runtime.session, 'IO.read', { handle: streamHandle }));
+      const data = readString(read, 'data');
+      if (data !== undefined && data !== '') {
+        chunks.push(Buffer.from(data, read.base64Encoded === false ? 'utf8' : 'base64'));
+      }
+      if (read.eof === true) break;
+    }
+    await runtime.session.send('IO.close', { handle: streamHandle }).catch(() => undefined);
+
+    const bytes = Buffer.concat(chunks);
+    const targetPath =
+      runtime.requestedPath ??
+      resolve(getProjectRoot(), 'artifacts', 'videos', `screencast-${id}.mp4`);
+    let filePath: string;
+    try {
+      filePath = await writeOutputFile(targetPath, bytes, {
+        allowedRoots: getSafeOutputRoots(),
+        allowedRootsDescription: 'project root or system temp directory',
+      });
+    } catch (error) {
+      throw new ToolError(
+        'RUNTIME',
+        `Failed to write the MP4 recording: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { cause: error instanceof Error ? error : undefined },
+      );
+    }
+    const result: Mp4ScreencastResult = {
+      kind: 'mp4',
+      filePath,
+      artifactPath: artifactDisplayPath(filePath),
+      sizeBytes: bytes.byteLength,
+      durationMs,
+      mimeType: 'video/mp4',
+    };
+    rememberCompleted(ctx.state, id, result);
+    return result;
+  } finally {
+    clearRuntime(ctx, id);
+    await runtime.session.detach().catch(() => undefined);
+  }
+}
+
 /**
- * Stop the screencast, detach its persistent session and persist the buffered
- * frames. Idempotent per runtime: concurrent callers share one completion.
+ * Stop one recording, detach its persistent session and persist the output.
+ * Idempotent per runtime: concurrent callers share one completion.
  */
 function finishScreencast(
   ctx: DevtoolsContext,
   id: string,
   runtime: ScreencastRuntime,
-): Promise<ScreencastResult> {
+): Promise<AnyScreencastResult> {
   if (runtime.completion) return runtime.completion;
-
-  const completion = (async (): Promise<ScreencastResult> => {
-    const recording = ctx.state.screencasts.get(id);
-    if (runtime.timer !== undefined) {
-      clearTimeout(runtime.timer);
-      runtime.timer = undefined;
-    }
-    const frames = recording?.frames ?? [];
-    const payload = {
-      recordingId: id,
-      pageUrl: recording?.pageUrl ?? '',
-      startedAt: recording?.startedAt ?? Date.now(),
-      format: runtime.format,
-      frameCount: frames.length,
-      frames,
-    };
-
-    try {
-      await runtime.session.send('Page.stopScreencast');
-    } catch {
-      // The page or session may already be gone; the buffers are still valid.
-    }
-    if (recording !== undefined && runtime.session.off !== undefined) {
-      runtime.session.off('Page.screencastFrame', recording.listener);
-    }
-    await runtime.session.detach().catch(() => undefined);
-
-    ctx.state.screencasts.delete(id);
-    sliceState(ctx.state).runtimes.delete(id);
-
-    const { absolutePath, displayPath } = await resolveArtifactPath({
-      category: 'captures',
-      toolName: 'devtools_screencast',
-      target: id,
-      ext: 'json',
-    });
-    await writeArtifactContent(absolutePath, JSON.stringify(payload), {
-      encrypt: false,
-      category: 'captures',
-    });
-
-    const result: ScreencastResult = { frameCount: frames.length, artifact: displayPath };
-    rememberCompleted(ctx.state, id, result);
-    return result;
-  })();
-
+  const completion =
+    runtime.kind === 'mp4' ? finishMp4(ctx, id, runtime) : finishFrames(ctx, id, runtime);
   runtime.completion = completion;
   return completion;
+}
+
+function summarizeRecording(
+  recordingId: string,
+  result: AnyScreencastResult,
+): Record<string, unknown> {
+  if (result.kind === 'frames') {
+    return {
+      recordingId,
+      captureFormat: 'frames',
+      frameCount: result.frameCount,
+      artifact: result.artifact,
+    };
+  }
+  return {
+    recordingId,
+    captureFormat: 'mp4',
+    filePath: result.filePath,
+    artifactPath: result.artifactPath,
+    sizeBytes: result.sizeBytes,
+    durationMs: result.durationMs,
+    mimeType: result.mimeType,
+  };
+}
+
+interface ScreencastStartOptions {
+  captureFormat: 'frames' | 'mp4';
+  format: 'jpeg' | 'png';
+  quality: number;
+  everyNthFrame: number;
+  maxFrames: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  durationMs?: number;
+  frameRate: number;
+  requestedPath?: string;
+}
+
+function requireAtLeast(name: string, value: number, minimum = 1): number {
+  if (!finiteNumber(value) || value < minimum) {
+    throw invalid(`${name} must be at least ${minimum}.`);
+  }
+  return value;
+}
+
+function optionalAtLeast(name: string, value: number | undefined): number | undefined {
+  return value === undefined ? undefined : requireAtLeast(name, value);
+}
+
+function parseScreencastStartOptions(args: ToolArgs): ScreencastStartOptions {
+  const captureFormat = argEnum(args, 'captureFormat', SCREENCAST_CAPTURE_FORMATS, 'frames');
+  const format = argEnum(args, 'format', SCREENCAST_FORMATS, 'jpeg');
+  const quality = argNumber(args, 'quality', 70);
+  if (!finiteNumber(quality) || quality < 0 || quality > 100) {
+    throw invalid('quality must be between 0 and 100.');
+  }
+  const everyNthFrame = requireAtLeast('everyNthFrame', argNumber(args, 'everyNthFrame', 1));
+  const maxFrames = requireAtLeast('maxFrames', argNumber(args, 'maxFrames', 300));
+  const maxWidth = optionalAtLeast('maxWidth', argNumber(args, 'maxWidth'));
+  const maxHeight = optionalAtLeast('maxHeight', argNumber(args, 'maxHeight'));
+  const durationMs = optionalAtLeast('durationMs', argNumber(args, 'durationMs'));
+  const frameRate = argNumber(args, 'frameRate', 24);
+  if (!finiteNumber(frameRate) || frameRate < 1 || frameRate > 120) {
+    throw invalid('frameRate must be between 1 and 120.');
+  }
+  const requestedPath = argString(args, 'filePath')?.trim();
+  return {
+    captureFormat,
+    format,
+    quality,
+    everyNthFrame,
+    maxFrames,
+    frameRate,
+    ...(maxWidth === undefined ? {} : { maxWidth }),
+    ...(maxHeight === undefined ? {} : { maxHeight }),
+    ...(durationMs === undefined ? {} : { durationMs }),
+    ...(requestedPath === undefined || requestedPath === '' ? {} : { requestedPath }),
+  };
+}
+
+async function createScreencastSession(page: DevtoolsPage): Promise<DevtoolsCdpSession> {
+  try {
+    return await page.createCDPSession();
+  } catch (error) {
+    throw new ToolError('CONNECTION', 'Failed to create a persistent CDP session.', {
+      cause: error instanceof Error ? error : undefined,
+    });
+  }
+}
+
+function scheduleScreencastStop(
+  ctx: DevtoolsContext,
+  id: string,
+  runtime: ScreencastRuntime,
+  durationMs: number | undefined,
+): void {
+  if (durationMs === undefined) return;
+  runtime.timer = setTimeout(() => {
+    void finishScreencast(ctx, id, runtime).catch(() => undefined);
+  }, durationMs);
+  runtime.timer.unref?.();
+}
+
+async function startMp4Screencast(
+  ctx: DevtoolsContext,
+  session: DevtoolsCdpSession,
+  id: string,
+  options: ScreencastStartOptions,
+): Promise<Record<string, unknown>> {
+  const runtime: Mp4ScreencastRuntime = {
+    kind: 'mp4',
+    session,
+    startedAt: Date.now(),
+    frameRate: options.frameRate,
+    ...(options.requestedPath === undefined ? {} : { requestedPath: options.requestedPath }),
+  };
+  const params: Record<string, unknown> = { frameRate: options.frameRate };
+  if (options.maxWidth !== undefined) params.maxWidth = options.maxWidth;
+  if (options.maxHeight !== undefined) params.maxHeight = options.maxHeight;
+  try {
+    const started = asRecord(await sendCdp(session, 'Page.startScreenRecording', params));
+    const streamHandle = readString(started, 'stream');
+    if (streamHandle !== undefined) runtime.streamHandle = streamHandle;
+  } catch (error) {
+    await session.detach().catch(() => undefined);
+    throw error;
+  }
+  sliceState(ctx.state).runtimes.set(id, runtime);
+  scheduleScreencastStop(ctx, id, runtime, options.durationMs);
+  return {
+    recordingId: id,
+    captureFormat: 'mp4',
+    frameRate: options.frameRate,
+    ...(options.requestedPath === undefined ? {} : { filePath: options.requestedPath }),
+  };
+}
+
+function attachFrameListener(
+  ctx: DevtoolsContext,
+  session: DevtoolsCdpSession,
+  id: string,
+): (payload: unknown) => void {
+  return (payload) => {
+    const active = sliceState(ctx.state).runtimes.get(id);
+    const frameSessionId = readNumber(payload, 'sessionId');
+    if (frameSessionId !== undefined) {
+      void session
+        .send('Page.screencastFrameAck', { sessionId: frameSessionId })
+        .catch(() => undefined);
+    }
+    const data = readString(payload, 'data');
+    const recording = ctx.state.screencasts.get(id);
+    if (
+      active === undefined ||
+      active.kind !== 'frames' ||
+      active.completion !== undefined ||
+      recording === undefined
+    ) {
+      return;
+    }
+    if (data === undefined) return;
+    recording.frames.push(data);
+    if (recording.frames.length >= active.maxFrames) {
+      void finishScreencast(ctx, id, active).catch(() => undefined);
+    }
+  };
+}
+
+async function startFramesScreencast(
+  ctx: DevtoolsContext,
+  session: DevtoolsCdpSession,
+  page: DevtoolsPage,
+  id: string,
+  options: ScreencastStartOptions,
+): Promise<Record<string, unknown>> {
+  const runtime: FramesScreencastRuntime = {
+    kind: 'frames',
+    session,
+    format: options.format,
+    maxFrames: options.maxFrames,
+    startedAt: Date.now(),
+  };
+  const listener = attachFrameListener(ctx, session, id);
+
+  ctx.state.screencasts.set(id, {
+    id,
+    pageUrl: page.url(),
+    startedAt: runtime.startedAt,
+    frames: [],
+    listener,
+  });
+  sliceState(ctx.state).runtimes.set(id, runtime);
+  session.on('Page.screencastFrame', listener);
+
+  const params: Record<string, unknown> = {
+    format: options.format,
+    quality: options.quality,
+    everyNthFrame: options.everyNthFrame,
+  };
+  if (options.maxWidth !== undefined) params.maxWidth = options.maxWidth;
+  if (options.maxHeight !== undefined) params.maxHeight = options.maxHeight;
+
+  try {
+    await sendCdp(session, 'Page.startScreencast', params);
+  } catch (error) {
+    if (session.off !== undefined) {
+      session.off('Page.screencastFrame', listener);
+    }
+    ctx.state.screencasts.delete(id);
+    sliceState(ctx.state).runtimes.delete(id);
+    await session.detach().catch(() => undefined);
+    throw error;
+  }
+
+  scheduleScreencastStop(ctx, id, runtime, options.durationMs);
+  return {
+    recordingId: id,
+    captureFormat: 'frames',
+    format: options.format,
+    maxFrames: options.maxFrames,
+  };
 }
 
 export async function handleDevtoolsScreencastStart(
@@ -566,98 +1359,14 @@ export async function handleDevtoolsScreencastStart(
   args: ToolArgs,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    const format = argEnum(args, 'format', SCREENCAST_FORMATS, 'jpeg');
-    const quality = argNumber(args, 'quality', 70);
-    if (!finiteNumber(quality) || quality < 0 || quality > 100) {
-      throw invalid('quality must be between 0 and 100.');
-    }
-    const everyNthFrame = argNumber(args, 'everyNthFrame', 1);
-    if (!finiteNumber(everyNthFrame) || everyNthFrame < 1) {
-      throw invalid('everyNthFrame must be at least 1.');
-    }
-    const maxFrames = argNumber(args, 'maxFrames', 300);
-    if (!finiteNumber(maxFrames) || maxFrames < 1) {
-      throw invalid('maxFrames must be at least 1.');
-    }
-    const maxWidth = argNumber(args, 'maxWidth');
-    if (maxWidth !== undefined && (!finiteNumber(maxWidth) || maxWidth < 1)) {
-      throw invalid('maxWidth must be at least 1.');
-    }
-    const maxHeight = argNumber(args, 'maxHeight');
-    if (maxHeight !== undefined && (!finiteNumber(maxHeight) || maxHeight < 1)) {
-      throw invalid('maxHeight must be at least 1.');
-    }
-    const durationMs = argNumber(args, 'durationMs');
-    if (durationMs !== undefined && (!finiteNumber(durationMs) || durationMs < 1)) {
-      throw invalid('durationMs must be at least 1.');
-    }
-
+    const options = parseScreencastStartOptions(args);
     const page = await requirePage(ctx);
-    let session: DevtoolsCdpSession;
-    try {
-      session = await page.createCDPSession();
-    } catch (error) {
-      throw new ToolError('CONNECTION', 'Failed to create a persistent CDP session.', {
-        cause: error instanceof Error ? error : undefined,
-      });
-    }
-
+    const session = await createScreencastSession(page);
     const id = newRecordingId(ctx.state);
-    const runtime: ScreencastRuntime = { session, format, maxFrames };
-    const listener = (payload: unknown): void => {
-      const active = sliceState(ctx.state).runtimes.get(id);
-      const frameSessionId = readNumber(payload, 'sessionId');
-      if (frameSessionId !== undefined) {
-        void session
-          .send('Page.screencastFrameAck', { sessionId: frameSessionId })
-          .catch(() => undefined);
-      }
-      const data = readString(payload, 'data');
-      const recording = ctx.state.screencasts.get(id);
-      if (active === undefined || active.completion !== undefined || recording === undefined) {
-        return;
-      }
-      if (data === undefined) return;
-      recording.frames.push(data);
-      if (recording.frames.length >= active.maxFrames) {
-        void finishScreencast(ctx, id, active).catch(() => undefined);
-      }
-    };
-
-    ctx.state.screencasts.set(id, {
-      id,
-      pageUrl: page.url(),
-      startedAt: Date.now(),
-      frames: [],
-      listener,
-    });
-    sliceState(ctx.state).runtimes.set(id, runtime);
-    session.on('Page.screencastFrame', listener);
-
-    const params: Record<string, unknown> = { format, quality, everyNthFrame };
-    if (maxWidth !== undefined) params.maxWidth = maxWidth;
-    if (maxHeight !== undefined) params.maxHeight = maxHeight;
-
-    try {
-      await sendCdp(session, 'Page.startScreencast', params);
-    } catch (error) {
-      if (session.off !== undefined) {
-        session.off('Page.screencastFrame', listener);
-      }
-      ctx.state.screencasts.delete(id);
-      sliceState(ctx.state).runtimes.delete(id);
-      await session.detach().catch(() => undefined);
-      throw error;
+    if (options.captureFormat === 'mp4') {
+      return startMp4Screencast(ctx, session, id, options);
     }
-
-    if (durationMs !== undefined) {
-      runtime.timer = setTimeout(() => {
-        void finishScreencast(ctx, id, runtime).catch(() => undefined);
-      }, durationMs);
-      runtime.timer.unref?.();
-    }
-
-    return { recordingId: id, format, maxFrames };
+    return startFramesScreencast(ctx, session, page, id, options);
   });
 }
 
@@ -673,27 +1382,21 @@ export async function handleDevtoolsScreencastStop(
       const runtime = sliced.runtimes.get(requestedId);
       if (runtime !== undefined) {
         const result = await finishScreencast(ctx, requestedId, runtime);
-        return {
-          recordingId: requestedId,
-          frameCount: result.frameCount,
-          artifact: result.artifact,
-        };
+        return summarizeRecording(requestedId, result);
       }
       const completed = sliced.completed.get(requestedId);
       if (completed !== undefined) {
-        return { recordingId: requestedId, ...completed };
+        return summarizeRecording(requestedId, completed);
       }
       throw new ToolError('NOT_FOUND', `No screencast recording "${requestedId}" is active.`, {
         details: { recordingId: requestedId },
       });
     }
 
-    const recordings: Array<{ recordingId: string; frameCount: number; artifact: string }> = [];
-    for (const id of sliced.runtimes.keys()) {
-      const runtime = sliced.runtimes.get(id);
-      if (runtime === undefined) continue;
+    const recordings: Array<Record<string, unknown>> = [];
+    for (const [id, runtime] of sliced.runtimes) {
       const result = await finishScreencast(ctx, id, runtime);
-      recordings.push({ recordingId: id, ...result });
+      recordings.push(summarizeRecording(id, result));
     }
     return { stopped: recordings.length, recordings };
   });

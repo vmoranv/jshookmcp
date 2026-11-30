@@ -50,6 +50,12 @@ interface TraceResponse {
   sizeKB?: string;
   truncated?: boolean;
   hint?: string;
+  filePath?: string;
+  compressed?: boolean;
+  contentEncoding?: string;
+  uncompressedSizeBytes?: number;
+  reloaded?: boolean;
+  code?: string;
 }
 
 describe('Phase 2: browser_trace_start / browser_trace_stop', () => {
@@ -188,6 +194,134 @@ describe('Phase 2: browser_trace_start / browser_trace_stop', () => {
       expect(mockStopTracing).toHaveBeenCalledWith({ artifactPath: '/custom/trace.json' });
 
       resetPerformanceMonitorForTest();
+    });
+  });
+
+  describe('reload and autoStop', () => {
+    it('reloads the active page after starting the trace (ignoreCache forwarded)', async () => {
+      mockStartTracing.mockResolvedValue(undefined);
+      mockStopTracing.mockResolvedValue({
+        artifactPath: '/tmp/trace.json',
+        eventCount: 2,
+        sizeBytes: 20,
+      });
+      const reload = vi.fn(async () => null);
+      const collector = createCodeCollectorMock({
+        getActivePage: vi.fn(async () => ({ reload })),
+      } as any);
+
+      const { handleBrowserTraceStart, handleBrowserTraceStop } = await autoImport();
+
+      const started = parseJson<TraceResponse>(
+        await handleBrowserTraceStart({ collector }, { reload: true, ignoreCache: true }),
+      );
+      expect(started.success).toBe(true);
+      expect(started.reloaded).toBe(true);
+      expect(reload).toHaveBeenCalledWith(
+        expect.objectContaining({ waitUntil: 'load', ignoreCache: true }),
+      );
+
+      // The trace is still running after a plain reload-then-return start.
+      const stopped = parseJson<TraceResponse>(await handleBrowserTraceStop({ collector }, {}));
+      expect(stopped.success).toBe(true);
+    });
+
+    it('autoStops after reload and returns the stop summary shape', async () => {
+      mockStartTracing.mockResolvedValue(undefined);
+      mockStopTracing.mockResolvedValue({
+        artifactPath: '/tmp/trace.gz',
+        eventCount: 7,
+        sizeBytes: 42,
+        compressed: true,
+        contentEncoding: 'gzip',
+        uncompressedSizeBytes: 99,
+      });
+      const reload = vi.fn(async () => null);
+      const collector = createCodeCollectorMock({
+        getActivePage: vi.fn(async () => ({ reload })),
+      } as any);
+
+      const { handleBrowserTraceStart, handleBrowserTraceStop } = await autoImport();
+
+      const res = parseJson<TraceResponse>(
+        await handleBrowserTraceStart(
+          { collector },
+          { reload: true, autoStop: true, filePath: '/tmp/trace.gz' },
+        ),
+      );
+
+      expect(mockStopTracing).toHaveBeenCalledWith({ artifactPath: '/tmp/trace.gz' });
+      expect(res).toMatchObject({
+        success: true,
+        artifactPath: '/tmp/trace.gz',
+        filePath: '/tmp/trace.gz',
+        eventCount: 7,
+        sizeBytes: 42,
+        compressed: true,
+        contentEncoding: 'gzip',
+        uncompressedSizeBytes: 99,
+      });
+
+      // autoStop resets the pairing flag: another stop must fail.
+      const again = parseJson<TraceResponse>(await handleBrowserTraceStop({ collector }, {}));
+      expect(again.success).toBe(false);
+      expect(again.error).toContain('not in progress');
+    });
+
+    it('keeps tracing active when the reload fails so the trace can still be stopped', async () => {
+      mockStartTracing.mockResolvedValue(undefined);
+      mockStopTracing.mockResolvedValue({
+        artifactPath: '/tmp/trace.json',
+        eventCount: 1,
+        sizeBytes: 10,
+      });
+      const reload = vi.fn(async () => {
+        throw new Error('reload failed');
+      });
+      const collector = createCodeCollectorMock({
+        getActivePage: vi.fn(async () => ({ reload })),
+      } as any);
+
+      const { handleBrowserTraceStart, handleBrowserTraceStop } = await autoImport();
+
+      const started = parseJson<TraceResponse>(
+        await handleBrowserTraceStart({ collector }, { reload: true }),
+      );
+      expect(started.success).toBe(false);
+      expect(started.error).toBe('reload failed');
+
+      const stopped = parseJson<TraceResponse>(await handleBrowserTraceStop({ collector }, {}));
+      expect(stopped.success).toBe(true);
+    });
+
+    it('accepts filePath as an alias for artifactPath on stop and forwards maxSizeMB', async () => {
+      mockStartTracing.mockResolvedValue(undefined);
+      mockStopTracing.mockResolvedValue({
+        artifactPath: '/custom/trace.gz',
+        eventCount: 3,
+        sizeBytes: 50,
+        compressed: true,
+        contentEncoding: 'gzip',
+        uncompressedSizeBytes: 120,
+      });
+
+      const { handleBrowserTraceStart, handleBrowserTraceStop } = await autoImport();
+      const collector = createCodeCollectorMock();
+
+      await handleBrowserTraceStart({ collector }, {});
+      const res = parseJson<TraceResponse>(
+        await handleBrowserTraceStop({ collector }, { filePath: '/custom/trace.gz', maxSizeMB: 5 }),
+      );
+
+      expect(mockStopTracing).toHaveBeenCalledWith({
+        artifactPath: '/custom/trace.gz',
+        maxSizeMB: 5,
+      });
+      expect(res.success).toBe(true);
+      expect(res.filePath).toBe('/custom/trace.gz');
+      expect(res.compressed).toBe(true);
+      expect(res.contentEncoding).toBe('gzip');
+      expect(res.uncompressedSizeBytes).toBe(120);
     });
   });
 });

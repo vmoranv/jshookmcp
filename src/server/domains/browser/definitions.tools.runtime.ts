@@ -32,7 +32,7 @@ export const browserRuntimeTools: Tool[] = [
   ),
   tool('browser_launch', (t) =>
     t
-      .desc('Launch Chromium/Camoufox or connect to a running browser.')
+      .desc('Launch Chromium/Camoufox for browser automation, or connect to a running browser.')
       .enum('driver', ['chrome', 'camoufox'], 'Browser driver', { default: 'chrome' })
       .boolean('headless', 'Run headless', { default: false })
       .enum('os', ['windows', 'macos', 'linux'], 'OS fingerprint (camoufox)', {

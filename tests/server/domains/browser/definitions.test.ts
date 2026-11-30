@@ -229,9 +229,28 @@ describe('browser tool definitions', () => {
   // ── Page core tools ─────────────────────────────────────────
 
   describe('browserPageCoreTools', () => {
-    it('page_navigate requires url', async () => {
+    it('page_navigate allows history/reload navigation without url', async () => {
       const tool = getToolByName(browserPageCoreTools, 'page_navigate');
-      expect(getInputSchema(tool).required).toContain('url');
+      const schema = getInputSchema(tool);
+      expect(schema.required ?? []).not.toContain('url');
+      const typeProp = getSchemaProperty<Record<string, unknown>>(tool, 'type');
+      expect(typeProp.enum).toEqual(['url', 'back', 'forward', 'reload']);
+      expect(typeProp.default).toBe('url');
+    });
+
+    it('page_navigate exposes ignoreCache, initScript and handleBeforeUnload', async () => {
+      const tool = getToolByName(browserPageCoreTools, 'page_navigate');
+      const ignoreCache = getSchemaProperty<Record<string, unknown>>(tool, 'ignoreCache');
+      expect(ignoreCache.type).toBe('boolean');
+      expect(ignoreCache.default).toBe(false);
+      const initScript = getSchemaProperty<Record<string, unknown>>(tool, 'initScript');
+      expect(initScript.type).toBe('string');
+      const handleBeforeUnload = getSchemaProperty<Record<string, unknown>>(
+        tool,
+        'handleBeforeUnload',
+      );
+      expect(handleBeforeUnload.enum).toEqual(['accept', 'decline']);
+      expect(handleBeforeUnload.default).toBe('accept');
     });
 
     it('page_navigate has waitUntil enum', async () => {
@@ -597,6 +616,7 @@ describe('browser tool definitions', () => {
         'list',
         'alias_bind',
         'alias_open',
+        'open',
         'navigate',
         'wait_for',
         'context_set',
@@ -604,6 +624,19 @@ describe('browser tool definitions', () => {
         'transfer',
         'clear',
       ]);
+    });
+
+    it('tab_workflow open exposes background/isolatedContext/timeout', async () => {
+      const tool = getToolByName(advancedBrowserToolDefinitions, 'tab_workflow');
+      const background = getSchemaProperty<Record<string, unknown>>(tool, 'background');
+      expect(background.type).toBe('boolean');
+      expect(background.default).toBe(false);
+      const isolatedContext = getSchemaProperty<Record<string, unknown>>(tool, 'isolatedContext');
+      expect(isolatedContext.type).toBe('boolean');
+      expect(isolatedContext.default).toBe(false);
+      const timeout = getSchemaProperty<Record<string, unknown>>(tool, 'timeout');
+      expect(timeout.type).toBe('number');
+      expect(timeout.default).toBe(30000);
     });
 
     it('js_heap_search maxResults has default 50', async () => {

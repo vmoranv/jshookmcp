@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -280,6 +281,44 @@ describe('PerformanceMonitor', () => {
       'traceEvents',
     );
     expect(result.eventCount).toBe(1);
+  });
+
+  it('gzip-compresses the trace when the artifact path ends with .gz', async () => {
+    const { session } = createSession();
+    const { collector, page } = createCollector(session);
+    page.tracing.stop.mockResolvedValue(Buffer.from('{"traceEvents":[{"ph":"X"},{"ph":"E"}]}'));
+    const monitor = new PerformanceMonitor(collector as any);
+    const gzPath = join(tmpdir(), 'jshook-perf-gzip-trace.gz');
+
+    await monitor.startTracing();
+    const result = await monitor.stopTracing({ artifactPath: gzPath });
+
+    const compressed = readFileSync(gzPath);
+    expect(gunzipSync(compressed).toString('utf8')).toContain('traceEvents');
+    expect(result.compressed).toBe(true);
+    expect(result.contentEncoding).toBe('gzip');
+    expect(result.uncompressedSizeBytes).toBe(
+      Buffer.byteLength('{"traceEvents":[{"ph":"X"},{"ph":"E"}]}'),
+    );
+    expect(result.sizeBytes).toBe(compressed.length);
+    expect(result.eventCount).toBe(2);
+  });
+
+  it('keeps plain json artifacts uncompressed', async () => {
+    const { session } = createSession();
+    const { collector, page } = createCollector(session);
+    const raw = Buffer.from('{"traceEvents":[{"ph":"X"}]}');
+    page.tracing.stop.mockResolvedValue(raw);
+    const monitor = new PerformanceMonitor(collector as any);
+
+    await monitor.startTracing();
+    const result = await monitor.stopTracing({
+      artifactPath: join(tmpdir(), 'jshook-perf-plain-trace.json'),
+    });
+
+    expect(result.compressed).toBeUndefined();
+    expect(result.contentEncoding).toBeUndefined();
+    expect(result.sizeBytes).toBe(raw.length);
   });
 
   it('counts trace events without parsing the full trace payload', async () => {

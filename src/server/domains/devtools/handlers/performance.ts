@@ -21,7 +21,7 @@ import type { ToolResponse } from '@server/types';
 import { resolveArtifactPath, writeArtifactContent } from '@utils/artifacts';
 import { getProjectRoot, getSafeOutputRoots } from '@utils/outputPaths';
 import { resolveSafeOutputPath } from '@utils/safeOutput';
-import type { DevtoolsContext } from '../cdp';
+import type { DevtoolsContext, DevtoolsPage } from '../cdp';
 import { asArray, asRecord, readNumber, readString } from '../cdp';
 
 const DEFAULT_TOP_N = 10;
@@ -834,6 +834,15 @@ function pickModuleFunction(module: unknown, name: string): unknown {
   return typeof nested === 'function' ? nested : undefined;
 }
 
+/** Like `pickModuleFunction`, but never falls back to the module's default export. */
+function pickNamedFunction(module: unknown, name: string): unknown {
+  const record = asRecord(module);
+  const direct = record[name];
+  if (typeof direct === 'function') return direct;
+  const nested = asRecord(record['default'])[name];
+  return typeof nested === 'function' ? nested : undefined;
+}
+
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   const { promise: timeout, reject } = Promise.withResolvers<never>();
   const timer = setTimeout(() => {
@@ -861,12 +870,286 @@ function extractScores(result: unknown, categories: string[]): Record<string, nu
   return scores;
 }
 
+const LIGHTHOUSE_MODES = new Set(['navigation', 'snapshot'] as const);
+
+export function buildLighthouseAuditOptions(options: {
+  mode: 'navigation' | 'snapshot';
+  url: string;
+  categories: string[];
+  formFactor: 'mobile' | 'desktop';
+  timeoutMs: number;
+  port?: number;
+}): { url: string; flags: Record<string, unknown> } {
+  const flags: Record<string, unknown> = {
+    ...(options.port === undefined ? {} : { port: options.port }),
+    output: 'json',
+    logLevel: 'error',
+    onlyCategories: options.categories,
+    formFactor: options.formFactor,
+    screenEmulation: LIGHTHOUSE_SCREEN_EMULATION[options.formFactor],
+    maxWaitForLoad: Math.max(5000, Math.min(60000, options.timeoutMs)),
+    ...(options.mode === 'snapshot'
+      ? { gatherMode: 'snapshot' as const, disableStorageReset: true }
+      : {}),
+  };
+  return { url: options.url, flags };
+}
+
+/** Extract the debugging port from a Puppeteer browser websocket endpoint. */
+export function parseDebugPort(wsEndpoint: string): number | undefined {
+  try {
+    const parsed = new URL(wsEndpoint);
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return undefined;
+    if (parsed.port === '') return undefined;
+    const port = Number(parsed.port);
+    return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function requireAuditPage(ctx: DevtoolsContext): Promise<DevtoolsPage> {
+  try {
+    return await ctx.deps.getPage();
+  } catch (error) {
+    throw new ToolError('PREREQUISITE', 'Snapshot mode needs an active browser page.', {
+      cause: error instanceof Error ? error : undefined,
+    });
+  }
+}
+
+function resolveSnapshotPort(args: Record<string, unknown>, page: DevtoolsPage): number {
+  const explicit = argNumber(args, 'port');
+  if (explicit !== undefined) {
+    if (!Number.isInteger(explicit) || explicit < 1 || explicit > 65535) {
+      throw new ToolError('VALIDATION', 'port must be an integer between 1 and 65535.');
+    }
+    return explicit;
+  }
+  const endpoint = page.browser?.()?.wsEndpoint?.();
+  const derived = endpoint === undefined ? undefined : parseDebugPort(endpoint);
+  if (derived === undefined) {
+    throw new ToolError(
+      'PREREQUISITE',
+      'Snapshot mode needs a browser debugging port; pass "port" or use a page whose ' +
+        'browser exposes a ws endpoint.',
+    );
+  }
+  return derived;
+}
+
+type LighthouseMode = 'navigation' | 'snapshot';
+
+interface LighthouseTarget {
+  url: string;
+  page: DevtoolsPage | undefined;
+  port: number | undefined;
+}
+
+interface LighthouseRunner {
+  module: unknown;
+  run: (targetUrl: string, flags: Record<string, unknown>) => Promise<unknown>;
+}
+
+async function resolveAuditTarget(
+  ctx: DevtoolsContext,
+  args: Record<string, unknown>,
+  mode: LighthouseMode,
+): Promise<LighthouseTarget> {
+  if (mode === 'snapshot') {
+    const page = await requireAuditPage(ctx);
+    const requestedUrl = argString(args, 'url')?.trim();
+    const url = requestedUrl ? parseHttpUrl(requestedUrl) : page.url().trim();
+    if (url === '') {
+      throw new ToolError('PREREQUISITE', 'The active page has no URL to audit.');
+    }
+    return { url, page, port: resolveSnapshotPort(args, page) };
+  }
+  return { url: parseHttpUrl(argStringRequired(args, 'url')), page: undefined, port: undefined };
+}
+
+async function loadLighthouseRunner(): Promise<LighthouseRunner> {
+  // Variable specifiers keep TypeScript from resolving these optional peers.
+  const lighthouseSpec = 'lighthouse';
+  let lighthouseModule: unknown;
+  try {
+    lighthouseModule = await import(lighthouseSpec);
+  } catch {
+    throw new ToolError(
+      'PREREQUISITE',
+      'lighthouse is not installed; run `pnpm add -D lighthouse chrome-launcher`',
+    );
+  }
+  const lighthouseCandidate = pickModuleFunction(lighthouseModule, 'default');
+  if (typeof lighthouseCandidate !== 'function') {
+    throw new ToolError(
+      'PREREQUISITE',
+      'lighthouse could not be loaded; run `pnpm add -D lighthouse chrome-launcher`',
+    );
+  }
+  return {
+    module: lighthouseModule,
+    run: lighthouseCandidate as (
+      targetUrl: string,
+      flags: Record<string, unknown>,
+    ) => Promise<unknown>,
+  };
+}
+
+async function stopChrome(chrome: unknown): Promise<void> {
+  const kill = asRecord(chrome)['kill'];
+  if (typeof kill !== 'function') return;
+  try {
+    await (kill as () => Promise<unknown>).call(chrome);
+  } catch {
+    // Chrome already exited.
+  }
+}
+
+async function launchAuditChrome(timeoutMs: number): Promise<{ chrome: unknown; port: number }> {
+  const launcherSpec = 'chrome-launcher';
+  let launcherModule: unknown;
+  try {
+    launcherModule = await import(launcherSpec);
+  } catch {
+    throw new ToolError(
+      'PREREQUISITE',
+      'chrome-launcher is not installed; run `pnpm add -D lighthouse chrome-launcher`',
+    );
+  }
+  const launchCandidate = pickModuleFunction(launcherModule, 'launch');
+  if (typeof launchCandidate !== 'function') {
+    throw new ToolError(
+      'PREREQUISITE',
+      'chrome-launcher could not be loaded; run `pnpm add -D lighthouse chrome-launcher`',
+    );
+  }
+  const launchChrome = launchCandidate as (options: Record<string, unknown>) => Promise<unknown>;
+  let chrome: unknown;
+  try {
+    chrome = await withTimeout(
+      launchChrome({
+        chromeFlags: [
+          '--headless=new',
+          '--disable-gpu',
+          '--no-first-run',
+          '--no-default-browser-check',
+        ],
+      }),
+      timeoutMs,
+      'Chrome launch',
+    );
+  } catch (error) {
+    if (error instanceof ToolError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    const code = /not found|could not find|ENOENT|no chrome/i.test(message)
+      ? 'PREREQUISITE'
+      : 'CONNECTION';
+    throw new ToolError(code, `Failed to launch headless Chrome: ${message}`, {
+      cause: error instanceof Error ? error : undefined,
+    });
+  }
+
+  const port = readNumber(chrome, 'port');
+  if (port === undefined) {
+    await stopChrome(chrome);
+    throw new ToolError('CONNECTION', 'Headless Chrome did not expose a debugging port.');
+  }
+  return { chrome, port };
+}
+
+interface LighthouseAuditInput {
+  mode: LighthouseMode;
+  url: string;
+  categories: string[];
+  formFactor: 'mobile' | 'desktop';
+  timeoutMs: number;
+  startedAt: number;
+  port: number | undefined;
+  page: DevtoolsPage | undefined;
+  lighthouseModule: unknown;
+  runLighthouse: LighthouseRunner['run'];
+}
+
+async function runLighthouseAudit(input: LighthouseAuditInput): Promise<unknown> {
+  const remaining = Math.max(1000, input.timeoutMs - (Date.now() - input.startedAt));
+  const invocation = buildLighthouseAuditOptions({
+    mode: input.mode,
+    url: input.url,
+    categories: input.categories,
+    formFactor: input.formFactor,
+    timeoutMs: remaining,
+    ...(input.port === undefined ? {} : { port: input.port }),
+  });
+  try {
+    const snapshotCandidate =
+      input.mode === 'snapshot' ? pickNamedFunction(input.lighthouseModule, 'snapshot') : undefined;
+    if (
+      input.mode === 'snapshot' &&
+      typeof snapshotCandidate === 'function' &&
+      input.page?.raw !== undefined
+    ) {
+      const runSnapshot = snapshotCandidate as (
+        targetPage: unknown,
+        options: { flags: Record<string, unknown> },
+      ) => Promise<unknown>;
+      return await withTimeout(
+        runSnapshot(input.page.raw, { flags: invocation.flags }),
+        remaining,
+        'Lighthouse audit',
+      );
+    }
+    return await withTimeout(
+      input.runLighthouse(invocation.url, invocation.flags),
+      remaining,
+      'Lighthouse audit',
+    );
+  } catch (error) {
+    if (error instanceof ToolError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ToolError('RUNTIME', `Lighthouse audit failed: ${message}`, {
+      cause: error instanceof Error ? error : undefined,
+    });
+  }
+}
+
+async function persistLighthouseReport(
+  result: unknown,
+  outputDir: string | undefined,
+): Promise<string> {
+  const reportText = extractReportText(result);
+  if (!reportText) {
+    throw new ToolError('RUNTIME', 'Lighthouse did not return a JSON report.');
+  }
+  try {
+    const artifact = await resolveArtifactPath({
+      category: 'reports',
+      toolName: 'devtools_lighthouse',
+      ext: 'json',
+      ...(outputDir ? { customDir: outputDir } : {}),
+    });
+    await writeArtifactContent(artifact.absolutePath, reportText, {
+      encrypt: false,
+      category: 'reports',
+    });
+    return artifact.displayPath;
+  } catch (error) {
+    throw new ToolError(
+      'VALIDATION',
+      `Failed to write the Lighthouse report: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { cause: error instanceof Error ? error : undefined },
+    );
+  }
+}
+
 export async function handleDevtoolsLighthouseAudit(
-  _ctx: DevtoolsContext,
+  ctx: DevtoolsContext,
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    const url = parseHttpUrl(argStringRequired(args, 'url'));
+    const mode = argEnum(args, 'mode', LIGHTHOUSE_MODES, 'navigation');
     const categories = parseLighthouseCategories(args);
     const formFactor = argEnum(
       args,
@@ -876,135 +1159,48 @@ export async function handleDevtoolsLighthouseAudit(
     );
     const timeoutMs = parseLighthouseTimeout(args);
     const outputDir = argString(args, 'outputDir')?.trim();
-
-    // Variable specifiers keep TypeScript from resolving these optional peers.
-    const lighthouseSpec = 'lighthouse';
-    const launcherSpec = 'chrome-launcher';
-    let lighthouseModule: unknown;
-    let launcherModule: unknown;
-    try {
-      lighthouseModule = await import(lighthouseSpec);
-      launcherModule = await import(launcherSpec);
-    } catch {
-      throw new ToolError(
-        'PREREQUISITE',
-        'lighthouse is not installed; run `pnpm add -D lighthouse chrome-launcher`',
-      );
-    }
-
-    const lighthouseCandidate = pickModuleFunction(lighthouseModule, 'default');
-    const launchCandidate = pickModuleFunction(launcherModule, 'launch');
-    if (typeof lighthouseCandidate !== 'function' || typeof launchCandidate !== 'function') {
-      throw new ToolError(
-        'PREREQUISITE',
-        'lighthouse or chrome-launcher could not be loaded; run ' +
-          '`pnpm add -D lighthouse chrome-launcher`',
-      );
-    }
-    const runLighthouse = lighthouseCandidate as (
-      targetUrl: string,
-      flags: Record<string, unknown>,
-    ) => Promise<unknown>;
-    const launchChrome = launchCandidate as (options: Record<string, unknown>) => Promise<unknown>;
-
     const startedAt = Date.now();
-    let chromeInstance: unknown;
+
+    const target = await resolveAuditTarget(ctx, args, mode);
+    const runner = await loadLighthouseRunner();
+
+    let chrome: unknown;
     try {
-      try {
-        chromeInstance = await withTimeout(
-          launchChrome({
-            chromeFlags: [
-              '--headless=new',
-              '--disable-gpu',
-              '--no-first-run',
-              '--no-default-browser-check',
-            ],
-          }),
-          timeoutMs,
-          'Chrome launch',
-        );
-      } catch (error) {
-        if (error instanceof ToolError) throw error;
-        const message = error instanceof Error ? error.message : String(error);
-        const code = /not found|could not find|ENOENT|no chrome/i.test(message)
-          ? 'PREREQUISITE'
-          : 'CONNECTION';
-        throw new ToolError(code, `Failed to launch headless Chrome: ${message}`, {
-          cause: error instanceof Error ? error : undefined,
-        });
+      let port = target.port;
+      if (mode === 'navigation') {
+        const launched = await launchAuditChrome(timeoutMs);
+        chrome = launched.chrome;
+        port = launched.port;
       }
 
-      const port = readNumber(chromeInstance, 'port');
-      if (port === undefined) {
-        throw new ToolError('CONNECTION', 'Headless Chrome did not expose a debugging port.');
-      }
-
-      const remaining = Math.max(1000, timeoutMs - (Date.now() - startedAt));
-      const flags: Record<string, unknown> = {
-        port,
-        output: 'json',
-        logLevel: 'error',
-        onlyCategories: categories,
+      const result = await runLighthouseAudit({
+        mode,
+        url: target.url,
+        categories,
         formFactor,
-        screenEmulation: LIGHTHOUSE_SCREEN_EMULATION[formFactor],
-        maxWaitForLoad: Math.max(5000, Math.min(60000, remaining)),
-      };
-
-      let result: unknown;
-      try {
-        result = await withTimeout(runLighthouse(url, flags), remaining, 'Lighthouse audit');
-      } catch (error) {
-        if (error instanceof ToolError) throw error;
-        const message = error instanceof Error ? error.message : String(error);
-        throw new ToolError('RUNTIME', `Lighthouse audit failed: ${message}`, {
-          cause: error instanceof Error ? error : undefined,
-        });
-      }
-
-      const reportText = extractReportText(result);
-      if (!reportText) {
-        throw new ToolError('RUNTIME', 'Lighthouse did not return a JSON report.');
-      }
-
-      let artifactPath: string;
-      try {
-        const artifact = await resolveArtifactPath({
-          category: 'reports',
-          toolName: 'devtools_lighthouse',
-          ext: 'json',
-          ...(outputDir ? { customDir: outputDir } : {}),
-        });
-        await writeArtifactContent(artifact.absolutePath, reportText, {
-          encrypt: false,
-          category: 'reports',
-        });
-        artifactPath = artifact.displayPath;
-      } catch (error) {
-        throw new ToolError(
-          'VALIDATION',
-          `Failed to write the Lighthouse report: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          { cause: error instanceof Error ? error : undefined },
-        );
-      }
+        timeoutMs,
+        startedAt,
+        port,
+        page: target.page,
+        lighthouseModule: runner.module,
+        runLighthouse: runner.run,
+      });
+      const reportPath = await persistLighthouseReport(result, outputDir);
+      const lhr = asRecord(asRecord(result).lhr);
+      const warnings = asArray(lhr.runWarnings).filter(
+        (warning): warning is string => typeof warning === 'string',
+      );
 
       return {
-        url,
+        mode,
+        url: target.url,
         scores: extractScores(result, categories),
-        artifact: artifactPath,
+        reportPath,
+        warnings,
         timingMs: Date.now() - startedAt,
       };
     } finally {
-      const chromeRecord = asRecord(chromeInstance);
-      const kill = chromeRecord['kill'];
-      if (typeof kill === 'function') {
-        try {
-          await (kill as () => Promise<unknown>).call(chromeInstance);
-        } catch {
-          // Chrome already exited.
-        }
-      }
+      await stopChrome(chrome);
     }
   });
 }

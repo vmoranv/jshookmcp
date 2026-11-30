@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const loggerState = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -30,7 +33,14 @@ vi.mock('node:crypto', async () => {
 });
 
 import { FetchInterceptor } from '@modules/monitor/FetchInterceptor';
-import { TEST_URLS, withPath } from '@tests/shared/test-urls';
+import { TEST_URLS, buildTestUrl, withPath } from '@tests/shared/test-urls';
+
+const UPSTREAM_DATA_URL = buildTestUrl('upstream', { path: 'data' });
+const UPSTREAM_HEAD_URL = buildTestUrl('upstream', { path: 'head' });
+const UPSTREAM_DOWN_URL = buildTestUrl('upstream', { path: 'down' });
+const APP_ORIGIN = buildTestUrl('app', { suffix: 'example' });
+const OLD_ORIGIN = buildTestUrl('old', { suffix: 'example' });
+const NEW_ORIGIN = buildTestUrl('new', { suffix: 'example' });
 
 function createMockSession() {
   const listeners = new Map<string, Set<(payload: any) => void>>();
@@ -65,6 +75,10 @@ describe('FetchInterceptor', () => {
     loggerState.warn.mockReset();
     loggerState.error.mockReset();
     uuidState.counter = 0; // Reset counter for consistent tests
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   // ── enable ────────────────────────────────────────────────────────────
@@ -980,6 +994,406 @@ describe('FetchInterceptor', () => {
         requestId: 'req-failed-response',
       });
       expect(send).not.toHaveBeenCalledWith('Fetch.continueRequest', expect.anything());
+    });
+  });
+
+  // ── resource-type filtering ──────────────────────────────────────────
+  describe('resource type filtering', () => {
+    it('only fulfills paused requests whose resourceType matches', async () => {
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+
+      await interceptor.enable([
+        { urlPattern: '*api/*', resourceType: 'xhr', responseBody: '{"ok":true}' },
+      ]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-xhr',
+        request: { url: withPath(TEST_URLS.root, 'api/data'), method: 'GET', headers: {} },
+        resourceType: 'XHR',
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith(
+          'Fetch.fulfillRequest',
+          expect.objectContaining({ requestId: 'req-xhr' }),
+        ),
+      );
+
+      send.mockClear();
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-doc',
+        request: { url: withPath(TEST_URLS.root, 'api/data'), method: 'GET', headers: {} },
+        resourceType: 'Document',
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith('Fetch.continueRequest', { requestId: 'req-doc' }),
+      );
+
+      expect(send).not.toHaveBeenCalledWith('Fetch.fulfillRequest', expect.anything());
+      expect(interceptor.listRules().totalHits).toBe(1);
+    });
+
+    it('adds the capitalised CDP resourceType to Fetch.enable patterns', async () => {
+      const { session, send } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+
+      await interceptor.enable([{ urlPattern: '*api*', resourceType: 'xhr', stage: 'Request' }]);
+
+      const enableCall = send.mock.calls.find(([method]) => method === 'Fetch.enable');
+      expect(enableCall?.[1]?.patterns).toContainEqual({
+        urlPattern: '*api*',
+        requestStage: 'Request',
+        resourceType: 'XHR',
+      });
+    });
+  });
+
+  // ── upsert ───────────────────────────────────────────────────────────
+  describe('rule upsert', () => {
+    it('replaces a rule with the same urlPattern/resourceType/stage in place', async () => {
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+
+      const first = await interceptor.enable([
+        { urlPattern: '*api/*', resourceType: 'fetch', responseBody: 'one' },
+      ]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-upsert-1',
+        request: { url: withPath(TEST_URLS.root, 'api/item'), method: 'GET', headers: {} },
+        resourceType: 'Fetch',
+      });
+      await vi.waitFor(() => expect(interceptor.listRules().rules[0]?.hitCount).toBe(1));
+
+      const second = await interceptor.enable([
+        { urlPattern: '*api/*', resourceType: 'fetch', responseBody: 'two' },
+      ]);
+
+      expect(second).toHaveLength(1);
+      expect(second[0]?.id).toBe(first[0]?.id);
+      expect(second[0]?.hitCount).toBe(1);
+      expect(second[0]?.responseBody).toBe('two');
+      expect(interceptor.listRules().rules).toHaveLength(1);
+    });
+  });
+
+  // ── local body files ────────────────────────────────────────────────
+  describe('local body files', () => {
+    it('re-reads the body file on every matched request', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'jshook-fetch-body-'));
+      try {
+        const file = join(dir, 'mock.json');
+        await writeFile(file, '{"version":1}', 'utf-8');
+
+        const { session, send, emit } = createMockSession();
+        const interceptor = new FetchInterceptor(session);
+        await interceptor.enable([{ urlPattern: '**/api/mock', bodyPath: file }]);
+        send.mockClear();
+
+        await emit('Fetch.requestPaused', {
+          requestId: 'req-body-1',
+          request: { url: withPath(TEST_URLS.root, 'api/mock'), method: 'GET', headers: {} },
+        });
+        await vi.waitFor(() =>
+          expect(send).toHaveBeenCalledWith(
+            'Fetch.fulfillRequest',
+            expect.objectContaining({ requestId: 'req-body-1' }),
+          ),
+        );
+
+        const first = send.mock.calls.find(
+          ([method, params]) =>
+            method === 'Fetch.fulfillRequest' && params?.requestId === 'req-body-1',
+        )?.[1] as
+          | { body: string; responseHeaders: Array<{ name: string; value: string }> }
+          | undefined;
+        expect(Buffer.from(first?.body ?? '', 'base64').toString('utf-8')).toBe('{"version":1}');
+        expect(first?.responseHeaders).toContainEqual({
+          name: 'Content-Type',
+          value: 'application/json',
+        });
+
+        await writeFile(file, '{"version":2}', 'utf-8');
+
+        await emit('Fetch.requestPaused', {
+          requestId: 'req-body-2',
+          request: { url: withPath(TEST_URLS.root, 'api/mock'), method: 'GET', headers: {} },
+        });
+        await vi.waitFor(() =>
+          expect(send).toHaveBeenCalledWith(
+            'Fetch.fulfillRequest',
+            expect.objectContaining({ requestId: 'req-body-2' }),
+          ),
+        );
+
+        const second = send.mock.calls.find(
+          ([method, params]) =>
+            method === 'Fetch.fulfillRequest' && params?.requestId === 'req-body-2',
+        )?.[1] as { body: string } | undefined;
+        expect(Buffer.from(second?.body ?? '', 'base64').toString('utf-8')).toBe('{"version":2}');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('continues the request when the body file cannot be read', async () => {
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+
+      await interceptor.enable([
+        {
+          urlPattern: '*api/missing*',
+          bodyPath: join(tmpdir(), 'jshook-fetch-body-does-not-exist.json'),
+        },
+      ]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-body-missing',
+        request: { url: withPath(TEST_URLS.root, 'api/missing'), method: 'GET', headers: {} },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
+          requestId: 'req-body-missing',
+        }),
+      );
+
+      expect(loggerState.warn).toHaveBeenCalled();
+    });
+  });
+
+  // ── upstream proxying ───────────────────────────────────────────────
+  describe('upstream proxying', () => {
+    it('copies upstream status/headers/body and strips credentials', async () => {
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit) =>
+          new Response('{"remote":true}', {
+            status: 201,
+            headers: {
+              'content-type': 'application/json',
+              'x-upstream': 'yes',
+              'set-cookie': 'session=abc',
+              'content-length': '15',
+            },
+          }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+      await interceptor.enable([
+        {
+          urlPattern: '*api/proxy*',
+          upstream: UPSTREAM_DATA_URL,
+          allowOrigin: APP_ORIGIN,
+        },
+      ]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-upstream',
+        request: {
+          url: withPath(TEST_URLS.root, 'api/proxy'),
+          method: 'GET',
+          headers: {
+            Authorization: 'Bearer secret',
+            Cookie: 'sid=1',
+            Accept: 'application/json',
+          },
+        },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith(
+          'Fetch.fulfillRequest',
+          expect.objectContaining({ requestId: 'req-upstream' }),
+        ),
+      );
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [target, init] = fetchMock.mock.calls[0]!;
+      expect(target).toBe(UPSTREAM_DATA_URL);
+      expect(init?.method).toBe('GET');
+      expect(init?.headers).toEqual({ Accept: 'application/json' });
+
+      const payload = send.mock.calls.find(
+        ([method, params]) =>
+          method === 'Fetch.fulfillRequest' && params?.requestId === 'req-upstream',
+      )?.[1] as
+        | {
+            responseCode: number;
+            responseHeaders: Array<{ name: string; value: string }>;
+            body: string;
+          }
+        | undefined;
+
+      expect(payload?.responseCode).toBe(201);
+      expect(payload?.responseHeaders).toContainEqual({
+        name: 'content-type',
+        value: 'application/json',
+      });
+      expect(payload?.responseHeaders).toContainEqual({ name: 'x-upstream', value: 'yes' });
+      expect(payload?.responseHeaders).toContainEqual({
+        name: 'Access-Control-Allow-Origin',
+        value: APP_ORIGIN,
+      });
+      expect(payload?.responseHeaders.some((header) => header.name === 'set-cookie')).toBe(false);
+      expect(Buffer.from(payload?.body ?? '', 'base64').toString('utf-8')).toBe('{"remote":true}');
+    });
+
+    it('uses HEAD when the paused request is a HEAD request', async () => {
+      const fetchMock = vi.fn(
+        async (_url: string, _init?: RequestInit) =>
+          new Response(null, {
+            status: 204,
+            headers: { 'content-type': 'text/plain' },
+          }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+      await interceptor.enable([{ urlPattern: '*api/head*', upstream: UPSTREAM_HEAD_URL }]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-head',
+        request: { url: withPath(TEST_URLS.root, 'api/head'), method: 'HEAD', headers: {} },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith(
+          'Fetch.fulfillRequest',
+          expect.objectContaining({ requestId: 'req-head' }),
+        ),
+      );
+
+      expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('HEAD');
+      const payload = send.mock.calls.find(
+        ([method, params]) => method === 'Fetch.fulfillRequest' && params?.requestId === 'req-head',
+      )?.[1] as { responseCode: number; body: string } | undefined;
+      expect(payload?.responseCode).toBe(204);
+      expect(payload?.body).toBe('');
+    });
+
+    it('continues the request when the upstream fetch fails', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new Error('upstream down');
+        }),
+      );
+
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+      await interceptor.enable([{ urlPattern: '*api/down*', upstream: UPSTREAM_DOWN_URL }]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-upstream-fail',
+        request: { url: withPath(TEST_URLS.root, 'api/down'), method: 'GET', headers: {} },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
+          requestId: 'req-upstream-fail',
+        }),
+      );
+
+      expect(loggerState.warn).toHaveBeenCalled();
+    });
+  });
+
+  // ── fulfill resolution ──────────────────────────────────────────────
+  describe('fulfill resolution', () => {
+    it('passes through a fulfill rule that has no body source', async () => {
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+
+      await interceptor.enable([{ urlPattern: '*api/empty*' }]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-empty',
+        request: { url: withPath(TEST_URLS.root, 'api/empty'), method: 'GET', headers: {} },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith('Fetch.continueRequest', { requestId: 'req-empty' }),
+      );
+
+      expect(send).not.toHaveBeenCalledWith('Fetch.fulfillRequest', expect.anything());
+      expect(interceptor.listRules().totalHits).toBe(1);
+    });
+
+    it('applies allowOrigin to fulfilled responses', async () => {
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+
+      await interceptor.enable([
+        {
+          urlPattern: '*api/cors*',
+          responseBody: '{"ok":true}',
+          allowOrigin: APP_ORIGIN,
+        },
+      ]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-cors',
+        request: { url: withPath(TEST_URLS.root, 'api/cors'), method: 'GET', headers: {} },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith(
+          'Fetch.fulfillRequest',
+          expect.objectContaining({ requestId: 'req-cors' }),
+        ),
+      );
+
+      const payload = send.mock.calls.find(
+        ([method, params]) => method === 'Fetch.fulfillRequest' && params?.requestId === 'req-cors',
+      )?.[1] as { responseHeaders: Array<{ name: string; value: string }> } | undefined;
+      expect(payload?.responseHeaders).toContainEqual({
+        name: 'Access-Control-Allow-Origin',
+        value: APP_ORIGIN,
+      });
+    });
+
+    it('lets allowOrigin override a configured CORS header', async () => {
+      const { session, send, emit } = createMockSession();
+      const interceptor = new FetchInterceptor(session);
+
+      await interceptor.enable([
+        {
+          urlPattern: '*api/cors-override*',
+          responseBody: 'ok',
+          responseHeaders: { 'Access-Control-Allow-Origin': OLD_ORIGIN },
+          allowOrigin: NEW_ORIGIN,
+        },
+      ]);
+      send.mockClear();
+
+      await emit('Fetch.requestPaused', {
+        requestId: 'req-cors-override',
+        request: {
+          url: withPath(TEST_URLS.root, 'api/cors-override'),
+          method: 'GET',
+          headers: {},
+        },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith(
+          'Fetch.fulfillRequest',
+          expect.objectContaining({ requestId: 'req-cors-override' }),
+        ),
+      );
+
+      const payload = send.mock.calls.find(
+        ([method, params]) =>
+          method === 'Fetch.fulfillRequest' && params?.requestId === 'req-cors-override',
+      )?.[1] as { responseHeaders: Array<{ name: string; value: string }> } | undefined;
+      const corsHeaders = payload?.responseHeaders.filter(
+        (header) => header.name.toLowerCase() === 'access-control-allow-origin',
+      );
+      expect(corsHeaders).toEqual([{ name: 'Access-Control-Allow-Origin', value: NEW_ORIGIN }]);
     });
   });
 });

@@ -37,10 +37,10 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `browser_list_workers` | Enumerate Service Worker / Shared Worker / dedicated Web Worker targets via Target.getTargets. Use browser_worker_scripts(targetId=...) afterwards to dump a worker's loaded scripts — essential for inspecting PWA / SW-backed auth code. |
 | `browser_worker_scripts` | Attach a CDP session to a worker target and dump its parsed scripts (equivalent to get_all_scripts, but scoped to a worker). Debugger.scriptParsed is replayed on Debugger.enable, so already-loaded worker scripts are returned. |
 | `browser_font_fingerprint` | Enumerate locally-installed fonts for fingerprint analysis. Primary path is the Local Font Access API (queryLocalFonts, Chromium 103+); when unavailable or denied, falls back to a small document.fonts.check probe set. Returns the detected font set, a stable hash for comparison, and optionally spoofs the font fingerprint. |
-| `browser_launch` | Launch Chromium/Camoufox or connect to a running browser. |
+| `browser_launch` | Launch Chromium/Camoufox for browser automation, or connect to a running browser. |
 | `browser_close` | Close the browser and release all resources. |
 | `browser_status` | Report browser status: running, tab count, version. |
-| `page_navigate` | Navigate the page to a URL with wait and network options. |
+| `page_navigate` | Navigate the page: type="url" (default) loads url, while type="back"\|"forward"\|"reload" move through history or reload and do not need url. ignoreCache bypasses the HTTP cache for url/reload navigations, initScript runs once on the new document and is removed afterwards, and handleBeforeUnload answers beforeunload dialogs (accept = leave the page). |
 | `page_reload` | Reload the current page. |
 | `page_back` | Navigate back in browser history. |
 | `page_forward` | Navigate forward in browser history. |
@@ -57,7 +57,7 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `get_all_scripts` | List all scripts loaded by the page with optional source. |
 | `get_script_source` | Retrieve source code of a script by ID or URL pattern — works for any script loaded on the page; the original source text is returned even when the script was executed from cached V8 bytecode (use v8_bytecode_decompile to decompile bytecode when no source exists). |
 | `console_monitor` | Toggle console log capture (log, warn, error, info, debug). |
-| `console_get_logs` | Retrieve captured console logs with type, time, and pagination filters. |
+| `console_get_logs` | Retrieve captured console logs with type, time, and pagination filters. Optionally include logs preserved across the last 3 main-frame navigations. |
 | `console_execute` | Evaluate a JS expression in the browser console context. |
 | `page_inject_script` | Inject JavaScript to run on every page load. |
 | `page_coverage_start` | Start JS+CSS code coverage collection on the active page. Coverage tracks which bytes of each loaded script/stylesheet are actually executed. Use page_coverage_stop to stop collection and retrieve results. |
@@ -87,7 +87,7 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `framework_state_extract` | Extract React/Vue/Svelte/Solid component state and meta-framework info. |
 | `indexeddb_dump` | Export IndexedDB databases and records. Supports keyRange queries (IDBKeyRange.bound/lower/upper), indexName (query a specific index), count (count-only mode), and cursor pagination (stream large stores in batches). |
 | `js_heap_search` | Search JS heap for strings matching a pattern. |
-| `tab_workflow` | Cross-tab coordination. |
+| `tab_workflow` | Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context). |
 | `browser_codegen_start` | Start recording browser actions as replayable steps. |
 | `browser_codegen_stop` | Stop recording browser actions and return cleaned replay steps. |
 | `browser_performance_observer` | Atomic primitive: subscribe to PerformanceObserver entry types in the active page and return both buffered and live entries observed during a collection window. Entry types are passed through to PerformanceObserver.observe({ type }) verbatim (e.g. largest-contentful-paint, layout-shift, longtask, event, long-animation-frame); unsupported entry types are skipped silently. One observer per type — the API does not accept multiple types in a single observe() call. |
@@ -95,8 +95,8 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `browser_cdp_performance_metrics` | Atomic primitive: fetch browser runtime metrics via CDP Performance.getMetrics() on the active page. Returns raw CDP-level counters (LayoutCount, RecalcStyleCount, ScriptDuration, TaskDuration, JSHeapUsedSize, Nodes, Documents, Frames, ...) — not Web Vitals (use browser_get_metrics for those). |
 | `v8_type_profile` | Atomic primitive: start or stop V8 type profiling via CDP Profiler.startTypeProfile() / takeTypeProfile() / stopTypeProfile(). Type profiles record the runtime types flowing through each function entry (type:Array, type:Object, type:number, ...) — the raw material for deobfuscating VM dispatchers or polymorphic call sites. action="stop" returns per-script entries and optionally persists the raw profile to a JSON artifact (artifacts/profiles/). |
 | `browser_get_metrics` | Atomic primitive: collect page performance metrics via PerformanceMonitor — Web Vitals (FCP, LCP, CLS, TTFB), DOM timing (domContentLoaded, loadComplete), engine-level counters (scriptDuration, layoutDuration, recalcStyleDuration) and JS heap sizes (usedJSHeapSize / totalJSHeapSize / jsHeapSizeLimit). Optionally include the raw performance timeline entries. Replaces the legacy network-domain performance_get_metrics (still working as a backward-compat alias). |
-| `browser_trace_start` | Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. ["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers most profiling needs. |
-| `browser_trace_stop` | Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped. |
+| `browser_trace_start` | Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. ["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers most profiling needs. reload=true reloads the page after tracing starts (so the trace covers the full document lifecycle); ignoreCache bypasses the HTTP cache for that reload; autoStop=true stops and saves the trace immediately to filePath. |
+| `browser_trace_stop` | Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Pass filePath as an alias for artifactPath; a path ending in .gz gzip-compresses the trace. Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped. |
 | `browser_cpu_profile_start` | Atomic primitive: begin CDP CPU profiling on the active page (Profiler.start). Pair with browser_cpu_profile_stop to save the .cpuprofile. Set samplingInterval to 30-100 µs for high-resolution profiles (default 1000 µs / 1 ms). |
 | `browser_cpu_profile_stop` | Atomic primitive: stop CDP CPU profiling, rank hot functions by sample count, and persist the raw profile to artifacts/profiles/ (or a custom path). The hot function list is derived from the samples array — modern Chrome profiles do not populate hitCount. Fails clearly if profiling was never started. |
 | `human_mouse` | Move mouse along a Bezier curve with jitter. |

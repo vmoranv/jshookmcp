@@ -36,6 +36,7 @@ import {
 import { handleDevtoolsCdpSend } from './handlers/gateway';
 import { handleDevtoolsGetConsoleMessage } from './handlers/console';
 import { handleDevtoolsScreenshot, handleDevtoolsSetLogpoints } from './handlers/logpoints';
+import { handleDevtoolsEvaluateScript } from './handlers/script';
 import {
   handleDevtoolsLighthouseAudit,
   handleDevtoolsPerformanceInsight,
@@ -136,4 +137,7 @@ export class DevtoolsToolHandlers {
     handleDevtoolsPerformanceInsight(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsLighthouseAudit = (args: ToolArgs) => handleDevtoolsLighthouseAudit(this.ctx, args);
+
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsEvaluateScript = (args: ToolArgs) => handleDevtoolsEvaluateScript(this.ctx, args);
 }

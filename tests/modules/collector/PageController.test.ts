@@ -273,6 +273,38 @@ describe('PageController', () => {
     expect(replaced).toEqual({ identifier: 'script-2' });
   });
 
+  it('removes a page preload registration and drops its registry entry', async () => {
+    page.evaluateOnNewDocument = vi.fn().mockResolvedValue({ identifier: 'script-1' });
+
+    await controller.addScriptToPageEvaluateOnNewDocument('window.__probe = 1;', {
+      id: 'page_navigate_init_test',
+    });
+    const removed = await controller.removeScriptFromPageEvaluateOnNewDocument(
+      'page_navigate_init_test',
+      'script-1',
+    );
+
+    expect(removed).toBe(true);
+    expect(page.removeScriptToEvaluateOnNewDocument).toHaveBeenCalledWith('script-1');
+
+    // The registry entry is gone, so the same id+source registers a new script
+    // instead of being reused (no leak across later navigations).
+    await controller.addScriptToPageEvaluateOnNewDocument('window.__probe = 1;', {
+      id: 'page_navigate_init_test',
+    });
+    expect(page.evaluateOnNewDocument).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports false when the browser-side preload removal fails', async () => {
+    page.removeScriptToEvaluateOnNewDocument = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('target closed'));
+
+    await expect(
+      controller.removeScriptFromPageEvaluateOnNewDocument('missing', 'script-x'),
+    ).resolves.toBe(false);
+  });
+
   it('uploadFile throws when file input element is missing', async () => {
     page.$.mockResolvedValue(null);
 

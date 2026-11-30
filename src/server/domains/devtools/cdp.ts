@@ -19,12 +19,24 @@ export interface DevtoolsCdpSession {
   detach(): Promise<void>;
 }
 
+/** Browser surface needed to derive the debugging endpoint. */
+export interface DevtoolsBrowser {
+  wsEndpoint?(): string;
+}
+
 /** Page surface needed by devtools handlers. */
 export interface DevtoolsPage {
   url(): string;
   createCDPSession(): Promise<DevtoolsCdpSession>;
   evaluate(expression: string, ...args: unknown[]): Promise<unknown>;
   close?(): Promise<void>;
+  /** Puppeteer browser handle, when the collector exposes one. */
+  browser?(): DevtoolsBrowser | undefined;
+  /**
+   * Underlying collector page object. Devtools-owned consumers (Lighthouse
+   * snapshot mode) need the real page, not this structural adapter.
+   */
+  raw?: unknown;
 }
 
 /** One captured console message, shaped for `devtools_get_console_message`. */
@@ -141,13 +153,17 @@ export function adaptPage(page: unknown): DevtoolsPage {
     createCDPSession(): Promise<DevtoolsCdpSession>;
     evaluate(expression: string, ...args: unknown[]): Promise<unknown>;
     close?(): Promise<void>;
+    browser?(): DevtoolsBrowser | undefined;
   };
   const closeFn = concrete.close?.bind(concrete);
+  const browserFn = concrete.browser?.bind(concrete);
   const adapter: DevtoolsPage = {
     url: () => concrete.url(),
     createCDPSession: () => concrete.createCDPSession(),
     evaluate: (expression, ...args) => concrete.evaluate(expression, ...args),
     ...(closeFn ? { close: closeFn } : {}),
+    ...(browserFn ? { browser: () => browserFn() } : {}),
+    raw: page,
   };
   if (key !== null) adapterCache.set(key, adapter);
   return adapter;

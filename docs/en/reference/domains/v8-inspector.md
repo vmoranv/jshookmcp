@@ -20,7 +20,7 @@ V8 inspector domain providing heap snapshot analysis, CPU profiling, and memory 
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## Full tool list (30)
+## Full tool list (31)
 
 | Tool | Description |
 | --- | --- |
@@ -54,3 +54,4 @@ V8 inspector domain providing heap snapshot analysis, CPU profiling, and memory 
 | `v8_heap_dominators` | Walk the immediate-dominator chain for one heap node: each step names the node that immediately dominates the one below it, with shallow/retained size and chainDepth (0 for the queried node). The chain ends at the dominator-tree root and reveals which single owner retains the queried object. Reads the in-memory snapshot cache only. |
 | `v8_heap_retaining_paths` | Find the shortest reference paths from one heap node back to GC roots using reverse-edge BFS. Paths start at the queried node (empty edgeName) and end at a root; each later entry carries the edge label on the retainer that points at the previous entry. Bounded by maxDepth hops and maxPaths results. Reads the in-memory snapshot cache only. |
 | `v8_heap_query_objects` | Search heap-snapshot nodes with combined predicates: className (case-insensitive regular expression), nameIncludes (case-insensitive substring), type, minRetainedSize, propertyName (substring matched against outgoing edge labels), and isDetached. Results are paginated and sorted by retainedSize (default), selfSize, or name. Reads the in-memory snapshot cache only. |
+| `v8_heap_analyze_contexts` | Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB) or a cached imported/captured snapshot. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot. |

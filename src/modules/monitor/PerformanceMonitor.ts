@@ -17,7 +17,7 @@ import {
   startHeapSampling,
   stopHeapSampling,
 } from './PerformanceMonitor.profiling';
-import { startTracing, stopTracing } from './PerformanceMonitor.tracing';
+import { startTracing, stopTracing, type TraceStopResult } from './PerformanceMonitor.tracing';
 import { takeHeapSnapshot } from './PerformanceMonitor.snapshot';
 
 // Per-step cap for close() cleanup so a hung CDP call (e.g. on a zombie
@@ -138,13 +138,10 @@ export class PerformanceMonitor {
     this.tracingPage = result.tracingPage;
   }
 
-  async stopTracing(options?: { artifactPath?: string; maxSizeMB?: number }): Promise<{
+  async stopTracing(options?: {
     artifactPath?: string;
-    eventCount: number;
-    sizeBytes: number;
-    truncated?: boolean;
-    originalSizeBytes?: number;
-  }> {
+    maxSizeMB?: number;
+  }): Promise<TraceStopResult> {
     try {
       return await stopTracing(this.collector, this.tracingPage, this.tracingEnabled, options);
     } finally {

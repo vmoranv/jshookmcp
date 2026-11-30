@@ -3987,7 +3987,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'browser_launch',
-      description: 'Launch Chromium/Camoufox or connect to a running browser.',
+      description:
+        'Launch Chromium/Camoufox for browser automation, or connect to a running browser.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -4514,7 +4515,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'browser_trace_start',
       description:
-        'Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. ["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers most profiling needs.',
+        'Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. ["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers most profiling needs. reload=true reloads the page after tracing starts (so the trace covers the full document lifecycle); ignoreCache bypasses the HTTP cache for that reload; autoStop=true stops and saves the trace immediately to filePath.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -4529,6 +4530,25 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'boolean',
             description: 'Capture screenshots during tracing',
             default: false,
+          },
+          reload: {
+            type: 'boolean',
+            description: 'Reload the active page after tracing starts',
+            default: false,
+          },
+          ignoreCache: {
+            type: 'boolean',
+            description: 'Bypass the HTTP cache for the reload (reload=true)',
+            default: false,
+          },
+          autoStop: {
+            type: 'boolean',
+            description: 'Stop tracing and save immediately after the reload',
+            default: false,
+          },
+          filePath: {
+            type: 'string',
+            description: 'Output path for autoStop (use .gz to gzip)',
           },
         },
       },
@@ -4550,13 +4570,23 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'browser_trace_stop',
       description:
-        'Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped.',
+        'Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Pass filePath as an alias for artifactPath; a path ending in .gz gzip-compresses the trace. Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped.',
       inputSchema: {
         type: 'object',
         properties: {
           artifactPath: {
             type: 'string',
             description: 'Custom output path (omit = auto path under artifacts/traces/)',
+          },
+          filePath: {
+            type: 'string',
+            description: 'Alias for artifactPath (use a .gz suffix to gzip the trace)',
+          },
+          maxSizeMB: {
+            type: 'number',
+            description: 'Cap the saved trace size in MB; larger traces are truncated',
+            minimum: 1,
+            maximum: 100000,
           },
         },
       },
@@ -5822,7 +5852,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'console_get_logs',
-      description: 'Retrieve captured console logs with type, time, and pagination filters.',
+      description:
+        'Retrieve captured console logs with type, time, and pagination filters. Optionally include logs preserved across the last 3 main-frame navigations.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -5861,6 +5892,12 @@ export const GENERATED_TOOL_CATALOG = [
           includeStackTraces: {
             type: 'boolean',
             description: 'Include stack traces on messages (default false)',
+            default: false,
+          },
+          includePreservedMessages: {
+            type: 'boolean',
+            description:
+              'Include messages preserved from the last 3 main-frame navigations, oldest first (default false)',
             default: false,
           },
         },
@@ -8199,6 +8236,65 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_evaluate_script',
+      description:
+        'Evaluate JavaScript in the active page. Provide exactly one source: the inline "function" body or "sourcePath" (a local file, max 2 MiB). With format "function" (default) the source is called as a function and "args" may pass accessible element uids as arguments; with format "script" the source is evaluated as a classic script and "args" is rejected. The returned value must be JSON-serializable; it is returned inline unless "filePath" is given, in which case the JSON result is written there. Dialogs opened by the page are handled according to "dialogAction" ("accept", "dismiss", or the text to type into window.prompt). After the action the tool waits for DOM mutations to settle when "waitForStableDom" is true.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          function: {
+            type: 'string',
+            description:
+              'Inline JavaScript source. Provide either this or sourcePath, but not both. The source is interpreted according to format, e.g. "() => document.title" or "(el) => el.innerText".',
+          },
+          sourcePath: {
+            type: 'string',
+            description:
+              'Absolute or relative path to a JavaScript file on the MCP server. Relative paths resolve from the current working directory. Provide either this or function, not both.',
+          },
+          format: {
+            type: 'string',
+            enum: ['function', 'script'],
+            description: 'How to interpret the source',
+            default: 'function',
+          },
+          args: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description:
+              'Accessibility snapshot uids passed to the function as element arguments. Only valid with format "function".',
+          },
+          filePath: {
+            type: 'string',
+            description:
+              'Path to write the JSON result to. When omitted the result is returned inline.',
+          },
+          dialogAction: {
+            type: 'string',
+            description:
+              'Dialog handling while the script runs: "accept", "dismiss", or the text to type into window.prompt.',
+            default: 'accept',
+          },
+          waitForStableDom: {
+            type: 'boolean',
+            description: 'Wait for DOM mutations to stop after the action',
+            default: true,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_execute_3p_tool',
       description:
         "Execute a third-party developer tool discovered through 'devtoolstooldiscovery' and return its serialized result. Non-serializable results fall back to a string representation. Fails with NOT_FOUND when the page does not expose the tool.",
@@ -8444,7 +8540,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_get_css_styles',
       description:
-        'Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The computed style is truncated to 200 entries.',
+        'Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The rich "styles" view lists paginated cascade entries (inline, matched and inherited rules) with wrappers, source locations, declaration status and resolved custom properties. The computed style is truncated to 200 entries unless computedProperties filters it; display, width and height are always kept when present.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -8455,6 +8551,32 @@ export const GENERATED_TOOL_CATALOG = [
           selector: {
             type: 'string',
             description: 'CSS selector for the target element',
+          },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page of style entries',
+            default: 0,
+            minimum: 0,
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Style entries per page',
+            default: 10,
+            minimum: 1,
+            maximum: 100,
+          },
+          computedProperties: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description:
+              'Computed style properties to return. Omit for the full style (truncated to 200 entries).',
+          },
+          includeInherited: {
+            type: 'boolean',
+            description: 'Include rules inherited from ancestor elements',
+            default: true,
           },
         },
       },
@@ -8495,13 +8617,19 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_lighthouse_audit',
       description:
-        'Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under artifacts/reports. Requires the optional lighthouse and chrome-launcher packages; the audit does not touch the active browser page.',
+        'Run a Lighthouse audit and save the JSON report under artifacts/reports. Navigation mode (default) audits an http(s) URL in a separate headless Chrome instance and requires url. Snapshot mode audits the active page in its current state, connecting Lighthouse to the running browser via port or the page browser ws endpoint; url defaults to the current page URL. Requires the optional lighthouse package (navigation also needs chrome-launcher).',
       inputSchema: {
         type: 'object',
         properties: {
+          mode: {
+            type: 'string',
+            enum: ['navigation', 'snapshot'],
+            description: 'Audit mode',
+            default: 'navigation',
+          },
           url: {
             type: 'string',
-            description: 'http or https URL to audit',
+            description: 'http or https URL to audit. Required for navigation mode.',
           },
           categories: {
             type: 'array',
@@ -8517,6 +8645,13 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Emulated device form factor',
             default: 'mobile',
           },
+          port: {
+            type: 'number',
+            description:
+              'Debugging port of the running browser (snapshot mode). Derived from the page when omitted.',
+            minimum: 1,
+            maximum: 65535,
+          },
           outputDir: {
             type: 'string',
             description: 'Report directory under the project root (default artifacts/reports)',
@@ -8529,7 +8664,6 @@ export const GENERATED_TOOL_CATALOG = [
             maximum: 600000,
           },
         },
-        required: ['url'],
       },
       annotations: {
         readOnlyHint: false,
@@ -8722,15 +8856,32 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_screencast_start',
       description:
-        'Start capturing page frames over a persistent CDP session and buffer them in memory. Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to persist the frames as a JSON artifact. Requires an active page.',
+        'Start a screencast over a persistent CDP session. With captureFormat "frames" (default) page frames are buffered in memory and persisted as a JSON artifact by devtools_screencast_stop; frames mode stops automatically after maxFrames or durationMs. With captureFormat "mp4" Chrome records a video (Chrome 137+) and stop writes the MP4 to filePath, defaulting to artifacts/videos/screencast-<recordingId>.mp4. Requires an active page.',
       inputSchema: {
         type: 'object',
         properties: {
+          captureFormat: {
+            type: 'string',
+            enum: ['frames', 'mp4'],
+            description: 'Screencast output format',
+            default: 'frames',
+          },
           format: {
             type: 'string',
             enum: ['jpeg', 'png'],
-            description: 'Frame image format',
+            description: 'Frame image format (frames mode)',
             default: 'jpeg',
+          },
+          frameRate: {
+            type: 'number',
+            description: 'MP4 capture frame rate (mp4 mode)',
+            default: 24,
+            minimum: 1,
+            maximum: 120,
+          },
+          filePath: {
+            type: 'string',
+            description: 'MP4 destination path (mp4 mode); defaults under artifacts/videos',
           },
           quality: {
             type: 'number',
@@ -8783,7 +8934,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_screencast_stop',
       description:
-        'Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures. Without recordingId every active recording is stopped. Unknown recording ids are rejected.',
+        'Stop one or all active screencasts and persist their output. Frame recordings are written as JSON under artifacts/captures; MP4 recordings are written to their destination and report filePath, sizeBytes, durationMs and mimeType. Without recordingId every active recording is stopped. Unknown recording ids are rejected.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -22424,7 +22575,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'network_intercept',
       description:
-        'Intercept, block, or mock network requests and responses: add URL-pattern rules (glob or regex) that abort, fulfill with a custom status/body, or continue at the request or response stage. List and disable active rules with the same tool.',
+        'Intercept, block, or mock network requests and responses: add URL-pattern rules (glob or regex) that abort, fulfill with a custom status/body, or continue at the request or response stage. Rules can be scoped to a CDP resourceType; a fulfill body comes from a local file re-read on every hit (body, max 5 MiB), a server-side proxy of an http(s) URL (upstream, status/headers/body copied; page Authorization/Cookie are never forwarded), an inline responseBody, or an explicit responseCode/responseHeaders. A fulfill rule with no body source passes the request through to the network. allowOrigin sets Access-Control-Allow-Origin on fulfilled responses. Adding a rule with the same urlPattern+resourceType+stage updates it in place (same id/hit count). List and disable rules with the same tool; disable accepts ruleId, all:true, or a urlPattern/resourceType filter.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -22435,7 +22586,7 @@ export const GENERATED_TOOL_CATALOG = [
           },
           urlPattern: {
             type: 'string',
-            description: 'URL pattern to match',
+            description: 'URL pattern to match (also a disable filter)',
           },
           urlPatternType: {
             type: 'string',
@@ -22454,6 +22605,22 @@ export const GENERATED_TOOL_CATALOG = [
             enum: ['Request', 'Response'],
             description: 'Intercept stage. Response (default) intercepts after server responds.',
             default: 'Response',
+          },
+          resourceType: {
+            type: 'string',
+            enum: [
+              'fetch',
+              'xhr',
+              'script',
+              'stylesheet',
+              'image',
+              'font',
+              'media',
+              'websocket',
+              'other',
+            ],
+            description:
+              'Only match paused requests with this CDP resource type (default: any). Also usable as a disable filter.',
           },
           responseCode: {
             type: 'number',
@@ -22475,6 +22642,21 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Custom response body string.',
           },
+          body: {
+            type: 'string',
+            description:
+              'Local file path whose bytes are read fresh on every match (max 5 MiB). Mutually exclusive with upstream and responseBody.',
+          },
+          upstream: {
+            type: 'string',
+            description:
+              'http(s) URL fetched server-side on every match; its status, content-type and safe headers plus body become the response. Authorization/Cookie are never forwarded. Mutually exclusive with body.',
+          },
+          allowOrigin: {
+            type: 'string',
+            description:
+              'Access-Control-Allow-Origin value for fulfilled responses; requires body, upstream, or responseBody.',
+          },
           rules: {
             type: 'array',
             items: {
@@ -22495,6 +22677,20 @@ export const GENERATED_TOOL_CATALOG = [
                   type: 'string',
                   enum: ['Request', 'Response'],
                 },
+                resourceType: {
+                  type: 'string',
+                  enum: [
+                    'fetch',
+                    'xhr',
+                    'script',
+                    'stylesheet',
+                    'image',
+                    'font',
+                    'media',
+                    'websocket',
+                    'other',
+                  ],
+                },
                 responseCode: {
                   type: 'number',
                 },
@@ -22505,6 +22701,15 @@ export const GENERATED_TOOL_CATALOG = [
                   },
                 },
                 responseBody: {
+                  type: 'string',
+                },
+                body: {
+                  type: 'string',
+                },
+                upstream: {
+                  type: 'string',
+                },
+                allowOrigin: {
                   type: 'string',
                 },
               },
@@ -23621,13 +23826,20 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'page_navigate',
-      description: 'Navigate the page to a URL with wait and network options.',
+      description:
+        'Navigate the page: type="url" (default) loads url, while type="back"|"forward"|"reload" move through history or reload and do not need url. ignoreCache bypasses the HTTP cache for url/reload navigations, initScript runs once on the new document and is removed afterwards, and handleBeforeUnload answers beforeunload dialogs (accept = leave the page).',
       inputSchema: {
         type: 'object',
         properties: {
+          type: {
+            type: 'string',
+            enum: ['url', 'back', 'forward', 'reload'],
+            description: 'Navigation type',
+            default: 'url',
+          },
           url: {
             type: 'string',
-            description: 'Target URL',
+            description: 'Target URL (required when type="url")',
           },
           waitUntil: {
             type: 'string',
@@ -23647,8 +23859,23 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Enable network monitoring before navigation',
             default: false,
           },
+          ignoreCache: {
+            type: 'boolean',
+            description: 'Bypass the HTTP cache for url/reload navigations',
+            default: false,
+          },
+          initScript: {
+            type: 'string',
+            description:
+              'JavaScript to evaluate on the new document once; removed after this navigation',
+          },
+          handleBeforeUnload: {
+            type: 'string',
+            enum: ['accept', 'decline'],
+            description: 'Answer beforeunload dialogs',
+            default: 'accept',
+          },
         },
-        required: ['url'],
       },
       annotations: {
         readOnlyHint: false,
@@ -28395,7 +28622,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'tab_workflow',
-      description: 'Cross-tab coordination.',
+      description:
+        'Cross-tab coordination: bind/open/navigate/wait/transfer across tabs, or action="open" to create a fresh tab without an alias (background=true leaves it unfocused, isolatedContext=true opens it in a separate browser context).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -28405,6 +28633,7 @@ export const GENERATED_TOOL_CATALOG = [
               'list',
               'alias_bind',
               'alias_open',
+              'open',
               'navigate',
               'wait_for',
               'context_set',
@@ -28454,6 +28683,23 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'number',
             description: 'Timeout ms',
             default: 10000,
+          },
+          timeout: {
+            type: 'number',
+            description: 'Navigation timeout ms for action=open',
+            default: 30000,
+            minimum: 1000,
+            maximum: 120000,
+          },
+          background: {
+            type: 'boolean',
+            description: 'Open the tab without focusing it (action=open)',
+            default: false,
+          },
+          isolatedContext: {
+            type: 'boolean',
+            description: 'Open the tab in a separate browser context (action=open)',
+            default: false,
           },
         },
         required: ['action'],
@@ -29917,6 +30163,62 @@ export const GENERATED_TOOL_CATALOG = [
       'retained size of fn',
       'retained size of the function',
     ],
+  },
+  {
+    tool: {
+      name: 'v8_heap_analyze_contexts',
+      description:
+        "Find closure contexts whose captured fields are dead — variables no live closure can read anymore — and rank them by the retained size of those values. Reads a `.heapsnapshot` file (max 512 MiB) or a cached imported/captured snapshot. Works on V8's embedded scope metadata: scopes are keyed by ScopeInfo node id, contexts are filtered by dead-field score and paginated, and scripts whose contexts lack scope metadata are listed separately. Retained-size scores are a ranking heuristic, not reclaimable bytes; response.limitations reports any phase that could not run exactly on this snapshot.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filePath: {
+            type: 'string',
+            description: 'Absolute or cwd-relative .heapsnapshot path to read fresh (max 512 MiB)',
+          },
+          snapshotId: {
+            type: 'string',
+            description:
+              'Cached imported/captured snapshot ID (alternative to filePath; provide exactly one)',
+          },
+          retainedSize: {
+            type: 'string',
+            description:
+              'Inclusive range for a context dead-field score: "10KB" (minimum), "1MB-2MB", "-1MB", or "1MB-"',
+          },
+          scopeInfoNodeId: {
+            type: 'number',
+            description: 'Only return contexts declared by this ScopeInfo node id',
+          },
+          maxNameLength: {
+            type: 'number',
+            description: 'Truncate names longer than this (default: 50)',
+            default: 50,
+            minimum: 1,
+          },
+          pageIdx: {
+            type: 'number',
+            description: 'Zero-based page index (default: 0)',
+            default: 0,
+            minimum: 0,
+          },
+          pageSize: {
+            type: 'number',
+            description: 'Contexts per page (default: 10, max: 100)',
+            default: 10,
+            minimum: 1,
+            maximum: 100,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
   },
   {
     tool: {

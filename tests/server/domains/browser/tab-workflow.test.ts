@@ -272,3 +272,211 @@ describe('TabWorkflowHandlers', () => {
     });
   });
 });
+
+describe('TabWorkflowHandlers — action=open without alias', () => {
+  let activeDriver: 'chrome' | 'camoufox';
+  let camoufoxPage: any;
+  let pageController: any;
+  let registry: Record<string, any>;
+  let handlers: TabWorkflowHandlers;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    activeDriver = 'chrome';
+    camoufoxPage = null;
+    pageController = {
+      getBrowser: vi.fn(async () => null),
+      selectPage: vi.fn(async () => {}),
+    };
+    registry = {
+      getCurrentTabInfo: vi.fn(),
+      getSharedContextMap: vi.fn(() => ({})),
+      clear: vi.fn(),
+      bindAliasByIndex: vi.fn(),
+      reconcilePages: vi.fn(),
+      registerPage: vi.fn(),
+      bindAlias: vi.fn(),
+      setCurrentByIndex: vi.fn(),
+      resolveAlias: vi.fn(),
+      getPageById: vi.fn(),
+      setSharedContext: vi.fn(),
+      getSharedContext: vi.fn(),
+    };
+    handlers = new TabWorkflowHandlers({
+      getActiveDriver: () => activeDriver,
+      getCamoufoxPage: async () => camoufoxPage,
+      getPageController: () => pageController,
+      getTabRegistry: () => registry as any,
+    });
+  });
+
+  it('opens a chrome tab in the foreground without an alias', async () => {
+    const existingPage = createPage();
+    const newPage = createPage({
+      bringToFront: vi.fn(async () => {}),
+    });
+    const browser = {
+      newPage: vi.fn(async () => newPage),
+      pages: vi.fn(async () => [existingPage, newPage]),
+      createBrowserContext: vi.fn(),
+    };
+    pageController.getBrowser.mockResolvedValueOnce(browser);
+    registry.registerPage.mockReturnValueOnce('tab-open');
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        url: buildTestUrl('opened', { suffix: 'test', path: '/' }),
+      }),
+    );
+
+    expect(newPage.goto).toHaveBeenCalledWith(
+      buildTestUrl('opened', { suffix: 'test', path: '/' }),
+      {
+        waitUntil: 'domcontentloaded',
+        timeout: 30000,
+      },
+    );
+    expect(newPage.bringToFront).toHaveBeenCalledOnce();
+    expect(pageController.selectPage).toHaveBeenCalledWith(1);
+    expect(registry.setCurrentByIndex).toHaveBeenCalledWith(1);
+    expect(registry.registerPage).toHaveBeenCalledWith(newPage, {
+      index: 1,
+      url: buildTestUrl('example', { suffix: 'test', path: '/' }),
+      title: 'Example',
+    });
+    expect(registry.bindAlias).not.toHaveBeenCalled();
+    expect(body).toMatchObject({
+      success: true,
+      action: 'open',
+      index: 1,
+      pageId: 'tab-open',
+      isolatedContext: false,
+      selected: true,
+    });
+  });
+
+  it('opens a background tab without focusing or selecting it', async () => {
+    const newPage = createPage();
+    const browser = {
+      newPage: vi.fn(async () => newPage),
+      pages: vi.fn(async () => [newPage]),
+    };
+    pageController.getBrowser.mockResolvedValueOnce(browser);
+    registry.registerPage.mockReturnValueOnce('tab-bg');
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        url: buildTestUrl('background', { suffix: 'test', path: '/' }),
+        background: true,
+      }),
+    );
+
+    expect(newPage.bringToFront).toBeUndefined();
+    expect(pageController.selectPage).not.toHaveBeenCalled();
+    expect(registry.setCurrentByIndex).not.toHaveBeenCalled();
+    expect(body.selected).toBe(false);
+    expect(body.isolatedContext).toBe(false);
+  });
+
+  it('opens about:blank without navigating by default', async () => {
+    const newPage = createPage({
+      url: vi.fn(() => 'about:blank'),
+      title: vi.fn(async () => ''),
+    });
+    const browser = {
+      newPage: vi.fn(async () => newPage),
+      pages: vi.fn(async () => [newPage]),
+    };
+    pageController.getBrowser.mockResolvedValueOnce(browser);
+    registry.registerPage.mockReturnValueOnce('tab-blank');
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({ action: 'open', background: true }),
+    );
+
+    expect(newPage.goto).not.toHaveBeenCalled();
+    expect(body.url).toBe('about:blank');
+    expect(body.title).toBe('');
+  });
+
+  it('opens an isolated browser context tab', async () => {
+    const newPage = createPage();
+    const context = { newPage: vi.fn(async () => newPage) };
+    const browser = {
+      newPage: vi.fn(),
+      pages: vi.fn(async () => [newPage]),
+      createBrowserContext: vi.fn(async () => context),
+    };
+    pageController.getBrowser.mockResolvedValueOnce(browser);
+    registry.registerPage.mockReturnValueOnce('tab-iso');
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        url: buildTestUrl('isolated', { suffix: 'test', path: '/' }),
+        isolatedContext: true,
+        background: true,
+      }),
+    );
+
+    expect(browser.createBrowserContext).toHaveBeenCalledOnce();
+    expect(context.newPage).toHaveBeenCalledOnce();
+    expect(browser.newPage).not.toHaveBeenCalled();
+    expect(body.isolatedContext).toBe(true);
+    expect(body.pageId).toBe('tab-iso');
+  });
+
+  it('opens a camoufox tab without aliasing it', async () => {
+    activeDriver = 'camoufox';
+    const newPage = createPage({
+      bringToFront: vi.fn(async () => {}),
+    });
+    const context = {
+      newPage: vi.fn(async () => newPage),
+      pages: vi.fn(() => [currentPage, newPage]),
+    };
+    const currentPage: any = createPage({
+      context: vi.fn(() => context),
+    });
+    camoufoxPage = currentPage;
+    registry.registerPage.mockReturnValueOnce('tab-camoufox');
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({
+        action: 'open',
+        url: buildTestUrl('camoufox-open', { suffix: 'test', path: '/' }),
+      }),
+    );
+
+    expect(context.newPage).toHaveBeenCalledOnce();
+    expect(newPage.goto).toHaveBeenCalledWith(
+      buildTestUrl('camoufox-open', { suffix: 'test', path: '/' }),
+      { waitUntil: 'domcontentloaded', timeout: 30000 },
+    );
+    expect(newPage.bringToFront).toHaveBeenCalledOnce();
+    expect(registry.bindAlias).not.toHaveBeenCalled();
+    expect(body).toMatchObject({
+      action: 'open',
+      index: 1,
+      pageId: 'tab-camoufox',
+      isolatedContext: false,
+      selected: true,
+    });
+  });
+
+  it('rejects isolated contexts on camoufox', async () => {
+    activeDriver = 'camoufox';
+    const context = { newPage: vi.fn(), pages: vi.fn(() => []) };
+    camoufoxPage = createPage({ context: vi.fn(() => context) });
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({ action: 'open', isolatedContext: true }),
+    );
+
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('isolatedContext');
+    expect(context.newPage).not.toHaveBeenCalled();
+  });
+});

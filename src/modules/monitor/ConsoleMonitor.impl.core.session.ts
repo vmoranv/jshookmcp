@@ -7,8 +7,10 @@ import type {
   ConsoleMessage,
   ConsoleMessageAddedEvent,
   ExceptionInfo,
+  PageFrameNavigatedEvent,
   PlaywrightConsoleMessageLike,
   PlaywrightConsolePageLike,
+  PlaywrightFrameLike,
   RuntimeConsoleApiCalledEvent,
   RuntimeExceptionThrownEvent,
   StackFrame,
@@ -24,8 +26,12 @@ interface SessionCoreContext {
   playwrightPage: unknown;
   playwrightConsoleHandler: ((msg: PlaywrightConsoleMessageLike) => void) | null;
   playwrightErrorHandler: ((error: Error) => void) | null;
+  playwrightFrameNavigatedHandler?: ((frame: PlaywrightFrameLike) => void) | null;
   usingManagedTargetSession: boolean;
   messages: ConsoleMessage[];
+  // Message snapshots for the most recent main-frame navigations, oldest first.
+  preservedNavigations: ConsoleMessage[][];
+  MAX_PRESERVED_NAVIGATIONS: number;
   exceptions: ExceptionInfo[];
   MAX_MESSAGES: number;
   MAX_EXCEPTIONS: number;
@@ -38,6 +44,7 @@ interface SessionCoreContext {
   cdpConsoleApiCalledHandler?: ((params: RuntimeConsoleApiCalledEvent) => void) | null;
   cdpConsoleMessageHandler?: ((params: ConsoleMessageAddedEvent) => void) | null;
   cdpExceptionHandler?: ((params: RuntimeExceptionThrownEvent) => void) | null;
+  cdpFrameNavigatedHandler?: ((params: PageFrameNavigatedEvent) => void) | null;
 }
 
 function asSessionCtx(ctx: unknown): SessionCoreContext {
@@ -74,6 +81,84 @@ export function appendExternalConsoleMessage(
   pushMessage(asSessionCtx(ctx), message);
 }
 
+/**
+ * Move the live buffer into the preserved-navigation ring on a main-frame
+ * navigation, keeping only the newest `MAX_PRESERVED_NAVIGATIONS` snapshots.
+ * Message objects (and therefore ids) are moved by reference, so ids from a
+ * previous navigation stay retrievable and the id counter keeps advancing.
+ */
+function archiveNavigationMessages(state: SessionCoreContext): void {
+  if (state.messages.length === 0) {
+    return;
+  }
+  state.preservedNavigations.push(state.messages);
+  const overflow = state.preservedNavigations.length - state.MAX_PRESERVED_NAVIGATIONS;
+  if (overflow > 0) {
+    state.preservedNavigations.splice(0, overflow);
+  }
+  state.messages = [];
+}
+
+function isPlaywrightMainFrame(
+  page: PlaywrightConsolePageLike,
+  frame: PlaywrightFrameLike | null | undefined,
+): boolean {
+  if (!frame) {
+    return false;
+  }
+  if (typeof frame.parentFrame === 'function') {
+    return frame.parentFrame() === null;
+  }
+  if (typeof page.mainFrame === 'function') {
+    return page.mainFrame() === frame;
+  }
+  return false;
+}
+
+function attachPlaywrightNavigationListener(
+  state: SessionCoreContext,
+  page: PlaywrightConsolePageLike,
+): void {
+  if (state.playwrightFrameNavigatedHandler) {
+    return;
+  }
+  const handler = (frame: PlaywrightFrameLike): void => {
+    if (!isPlaywrightMainFrame(page, frame)) {
+      return;
+    }
+    archiveNavigationMessages(state);
+  };
+  state.playwrightFrameNavigatedHandler = handler;
+  try {
+    page.on('framenavigated', handler);
+  } catch (error) {
+    state.playwrightFrameNavigatedHandler = null;
+    logger.warn('Failed to attach Playwright navigation listener:', error);
+  }
+}
+
+/**
+ * Detach the Playwright `framenavigated` listener. Pass the page explicitly
+ * when the monitor is switching pages, before `playwrightPage` is replaced.
+ */
+export function detachPlaywrightNavigationListener(ctx: unknown, page?: unknown): void {
+  const state = asSessionCtx(ctx);
+  const handler = state.playwrightFrameNavigatedHandler;
+  state.playwrightFrameNavigatedHandler = null;
+  if (!handler) {
+    return;
+  }
+  const target = (page ?? state.playwrightPage) as PlaywrightConsolePageLike | null;
+  if (!target) {
+    return;
+  }
+  try {
+    target.off('framenavigated', handler);
+  } catch {
+    /* best-effort detach during a page switch */
+  }
+}
+
 function detachCdpHandlers(state: SessionCoreContext, session: CDPSessionLike | null): void {
   if (!session) {
     return;
@@ -95,10 +180,12 @@ function detachCdpHandlers(state: SessionCoreContext, session: CDPSessionLike | 
   detach('Runtime.consoleAPICalled', state.cdpConsoleApiCalledHandler);
   detach('Console.messageAdded', state.cdpConsoleMessageHandler);
   detach('Runtime.exceptionThrown', state.cdpExceptionHandler);
+  detach('Page.frameNavigated', state.cdpFrameNavigatedHandler);
   state.cdpDisconnectedHandler = null;
   state.cdpConsoleApiCalledHandler = null;
   state.cdpConsoleMessageHandler = null;
   state.cdpExceptionHandler = null;
+  state.cdpFrameNavigatedHandler = null;
 }
 
 export async function doEnableCdpCore(
@@ -131,6 +218,12 @@ export async function doEnableCdpCore(
 
   await cdpSendWithTimeout(session, 'Runtime.enable', {}, 5000);
   await cdpSendWithTimeout(session, 'Console.enable', {}, 5000);
+  try {
+    // Page.frameNavigated is only delivered while the Page domain is enabled.
+    await cdpSendWithTimeout(session, 'Page.enable', {}, 5000);
+  } catch (error) {
+    logger.warn('Failed to enable Page domain for navigation log preservation:', error);
+  }
 
   if (state.cdpSession !== session) {
     // The session disconnected (or was replaced) while the domains were being
@@ -139,6 +232,18 @@ export async function doEnableCdpCore(
     detachCdpHandlers(state, session);
     return;
   }
+
+  const frameNavigatedHandler = (params: PageFrameNavigatedEvent): void => {
+    // Subframe navigations must not archive the live buffer; only a new
+    // top-level document signals that the previous page's logs are now history.
+    const frame = params?.frame;
+    if (!frame || frame.parentId) {
+      return;
+    }
+    archiveNavigationMessages(state);
+  };
+  state.cdpFrameNavigatedHandler = frameNavigatedHandler;
+  session.on('Page.frameNavigated', frameNavigatedHandler);
 
   const consoleApiCalledHandler = (params: RuntimeConsoleApiCalledEvent): void => {
     const stackTrace: StackFrame[] =
@@ -232,8 +337,10 @@ export async function enablePlaywrightCore(
   options?: { enableNetwork?: boolean; enableExceptions?: boolean },
 ): Promise<void> {
   const state = asSessionCtx(ctx);
+  const page = state.playwrightPage as PlaywrightConsolePageLike;
 
   if (state.playwrightConsoleHandler) {
+    attachPlaywrightNavigationListener(state, page);
     if (options?.enableNetwork && !state.playwrightNetworkMonitor) {
       state.playwrightNetworkMonitor = new PlaywrightNetworkMonitor(
         state.playwrightPage as PlaywrightNetworkMonitorPage,
@@ -244,7 +351,7 @@ export async function enablePlaywrightCore(
     return;
   }
 
-  const page = state.playwrightPage as PlaywrightConsolePageLike;
+  attachPlaywrightNavigationListener(state, page);
   state.playwrightConsoleHandler = (msg: PlaywrightConsoleMessageLike) => {
     const message: ConsoleMessage = {
       type: msg.type() || 'log',
@@ -287,6 +394,7 @@ export async function disableCore(ctx: unknown): Promise<void> {
 
   if (state.playwrightPage) {
     const page = state.playwrightPage as PlaywrightConsolePageLike;
+    detachPlaywrightNavigationListener(state, page);
     if (state.playwrightConsoleHandler) {
       try {
         page.off('console', state.playwrightConsoleHandler);

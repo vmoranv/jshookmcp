@@ -1,10 +1,71 @@
 import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
 import { logger } from '@utils/logger';
 import { randomUUID } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { extname } from 'node:path';
 
 // ── Types ──
 
 export type FetchInterceptAction = 'continue' | 'abort' | 'fulfill';
+
+/** Resource types a mocked rule can be scoped to (CDP `Fetch.requestPaused.resourceType`). */
+export type FetchResourceType =
+  | 'fetch'
+  | 'xhr'
+  | 'script'
+  | 'stylesheet'
+  | 'image'
+  | 'font'
+  | 'media'
+  | 'websocket'
+  | 'other';
+
+export const FETCH_RESOURCE_TYPES: readonly FetchResourceType[] = [
+  'fetch',
+  'xhr',
+  'script',
+  'stylesheet',
+  'image',
+  'font',
+  'media',
+  'websocket',
+  'other',
+];
+
+/** CDP expects the capitalised Network.ResourceType enum in Fetch.enable patterns. */
+const CDP_RESOURCE_TYPE: Record<FetchResourceType, string> = {
+  fetch: 'Fetch',
+  xhr: 'XHR',
+  script: 'Script',
+  stylesheet: 'Stylesheet',
+  image: 'Image',
+  font: 'Font',
+  media: 'Media',
+  websocket: 'WebSocket',
+  other: 'Other',
+};
+
+/** Maximum size of a local body file served by a mock (5 MiB). */
+export const MAX_FETCH_BODY_BYTES = 5 * 1024 * 1024;
+
+const UPSTREAM_TIMEOUT_MS = 15_000;
+
+/**
+ * Normalise a CDP resource type (`XHR`, `Document`, …) to the mock enum.
+ * Unknown CDP types (including `Document`) collapse to `other`.
+ */
+function normalizeResourceType(value: unknown): FetchResourceType | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const key = value.trim().toLowerCase();
+  if (key.length === 0) {
+    return undefined;
+  }
+  return (FETCH_RESOURCE_TYPES as readonly string[]).includes(key)
+    ? (key as FetchResourceType)
+    : 'other';
+}
 
 export interface FetchInterceptRule {
   /** Auto-generated rule ID */
@@ -23,6 +84,16 @@ export interface FetchInterceptRule {
   responseHeaders: Array<{ name: string; value: string }>;
   /** Custom response body string */
   responseBody: string;
+  /** Only match paused requests with this resource type */
+  resourceType?: FetchResourceType;
+  /** Local file path re-read on every matched request; bytes become the body */
+  bodyPath?: string;
+  /** http(s) URL proxied on every match; its status/headers/body become the response */
+  upstream?: string;
+  /** `Access-Control-Allow-Origin` for fulfilled responses */
+  allowOrigin?: string;
+  /** True when `responseCode`/`responseHeaders` were supplied by the caller */
+  hasExplicitResponse: boolean;
   /** Number of times this rule has been matched */
   hitCount: number;
   /** Timestamp when rule was created */
@@ -37,6 +108,13 @@ export interface FetchInterceptRuleInput {
   responseCode?: number;
   responseHeaders?: Record<string, string>;
   responseBody?: string;
+  resourceType?: FetchResourceType;
+  /** Local file path; bytes are read fresh on every matched request. */
+  bodyPath?: string;
+  /** http(s) URL fetched server-side on every match. */
+  upstream?: string;
+  /** `Access-Control-Allow-Origin` for fulfilled responses. */
+  allowOrigin?: string;
 }
 
 interface FetchRequestPausedEvent {
@@ -46,11 +124,81 @@ interface FetchRequestPausedEvent {
     method: string;
     headers: Record<string, string>;
   };
+  resourceType?: string;
   responseStatusCode?: number;
   responseHeaders?: Array<{ name: string; value: string }>;
   responseErrorReason?: string;
   networkId?: string;
 }
+
+interface ResolvedFulfill {
+  statusCode: number;
+  headers: Array<{ name: string; value: string }>;
+  body: Buffer;
+}
+
+interface UpstreamResponse {
+  statusCode: number;
+  headers: Array<{ name: string; value: string }>;
+  body: Buffer;
+}
+
+/** Response headers a mock must not replay verbatim (framing/encoding are recomputed by CDP). */
+const UNSAFE_UPSTREAM_RESPONSE_HEADERS: Record<string, true> = {
+  connection: true,
+  'content-encoding': true,
+  'content-length': true,
+  'keep-alive': true,
+  'proxy-authenticate': true,
+  'proxy-authorization': true,
+  'set-cookie': true,
+  'set-cookie2': true,
+  trailer: true,
+  'transfer-encoding': true,
+  upgrade: true,
+};
+
+/** Request headers never forwarded to an upstream mock (page credentials stay local). */
+const BLOCKED_UPSTREAM_REQUEST_HEADERS: Record<string, true> = {
+  authorization: true,
+  connection: true,
+  'content-length': true,
+  'content-type': true,
+  cookie: true,
+  cookie2: true,
+  host: true,
+  'proxy-authorization': true,
+  te: true,
+  'transfer-encoding': true,
+  upgrade: true,
+};
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  '.css': 'text/css',
+  '.gif': 'image/gif',
+  '.htm': 'text/html',
+  '.html': 'text/html',
+  '.ico': 'image/x-icon',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.js': 'text/javascript',
+  '.json': 'application/json',
+  '.mjs': 'text/javascript',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.otf': 'font/otf',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain',
+  '.wasm': 'application/wasm',
+  '.wav': 'audio/wav',
+  '.webm': 'video/webm',
+  '.webp': 'image/webp',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.xml': 'application/xml',
+};
 
 // ── FetchInterceptor ──
 
@@ -67,7 +215,9 @@ export class FetchInterceptor {
 
   /**
    * Enable Fetch domain interception with the given rules.
-   * If already enabled, merges new rules with existing ones.
+   * If already enabled, merges new rules with existing ones. A rule with the
+   * same `urlPattern` + `resourceType` + `stage` replaces the existing rule in
+   * place (its id and hit count are preserved).
    */
   async enable(ruleInputs: FetchInterceptRuleInput[]): Promise<FetchInterceptRule[]> {
     const newRules: FetchInterceptRule[] = [];
@@ -176,6 +326,15 @@ export class FetchInterceptor {
 
   // ── Private ──
 
+  /** Upsert key: same URL pattern, resource type and stage replace each other. */
+  private ruleKey(rule: {
+    urlPattern: string;
+    resourceType?: FetchResourceType;
+    stage?: 'Request' | 'Response';
+  }): string {
+    return `${rule.urlPattern}\u0000${rule.resourceType ?? ''}\u0000${rule.stage ?? 'Response'}`;
+  }
+
   private createRule(input: FetchInterceptRuleInput): FetchInterceptRule {
     const headers: Array<{ name: string; value: string }> = [];
     if (input.responseHeaders) {
@@ -184,17 +343,34 @@ export class FetchInterceptor {
       }
     }
 
+    const resourceType = normalizeResourceType(input.resourceType);
+    const stage = input.stage ?? 'Response';
+
+    let existing: FetchInterceptRule | undefined;
+    const key = this.ruleKey({ urlPattern: input.urlPattern, resourceType, stage });
+    for (const candidate of this.rules.values()) {
+      if (this.ruleKey(candidate) === key) {
+        existing = candidate;
+        break;
+      }
+    }
+
     return {
-      id: randomUUID().slice(0, 8),
+      id: existing?.id ?? randomUUID().slice(0, 8),
       urlPattern: input.urlPattern,
       urlPatternType: input.urlPatternType ?? 'glob',
-      stage: input.stage ?? 'Response',
+      stage,
       interceptAction: input.interceptAction ?? 'fulfill',
       responseCode: input.responseCode ?? 200,
       responseHeaders: headers,
       responseBody: input.responseBody ?? '',
-      hitCount: 0,
-      createdAt: Date.now(),
+      resourceType,
+      bodyPath: input.bodyPath,
+      upstream: input.upstream,
+      allowOrigin: input.allowOrigin,
+      hasExplicitResponse: input.responseCode !== undefined || input.responseHeaders !== undefined,
+      hitCount: existing?.hitCount ?? 0,
+      createdAt: existing?.createdAt ?? Date.now(),
     };
   }
 
@@ -219,13 +395,21 @@ export class FetchInterceptor {
 
   private async applyRules(): Promise<void> {
     // Build CDP RequestPattern array from rules
-    const patterns: Array<{ urlPattern: string; requestStage: 'Request' | 'Response' }> = [];
+    const patterns: Array<{
+      urlPattern: string;
+      requestStage: 'Request' | 'Response';
+      resourceType?: string;
+    }> = [];
 
     for (const rule of this.rules.values()) {
-      patterns.push({
+      const pattern: (typeof patterns)[number] = {
         urlPattern: rule.urlPatternType === 'glob' ? rule.urlPattern : '*',
         requestStage: rule.stage,
-      });
+      };
+      if (rule.resourceType) {
+        pattern.resourceType = CDP_RESOURCE_TYPE[rule.resourceType];
+      }
+      patterns.push(pattern);
     }
 
     // If no patterns, use a wildcard to catch everything (we filter in handler)
@@ -270,6 +454,13 @@ export class FetchInterceptor {
     return 'Response';
   }
 
+  private matchesResourceType(rule: FetchInterceptRule, actual: unknown): boolean {
+    if (!rule.resourceType) {
+      return true;
+    }
+    return normalizeResourceType(actual) === rule.resourceType;
+  }
+
   private async handleRequestPaused(params: FetchRequestPausedEvent): Promise<void> {
     const requestUrl = params.request.url;
     const pauseStage = this.resolvePauseStage(params);
@@ -277,6 +468,9 @@ export class FetchInterceptor {
     // Find matching rule for the stage that actually paused the request.
     for (const [ruleId, rule] of this.rules) {
       if (rule.stage !== pauseStage) {
+        continue;
+      }
+      if (!this.matchesResourceType(rule, params.resourceType)) {
         continue;
       }
       const pattern = this.compiledPatterns.get(ruleId);
@@ -313,14 +507,21 @@ export class FetchInterceptor {
             errorReason: 'Failed',
           });
           return true;
-        case 'fulfill':
+        case 'fulfill': {
+          const resolved = await this.resolveFulfill(rule, params);
+          if (!resolved) {
+            // No mock source and no explicit status/headers: let the network win.
+            await this.continuePausedRequest(params);
+            return true;
+          }
           await this.cdpSession.send('Fetch.fulfillRequest', {
             requestId: params.requestId,
-            responseCode: rule.responseCode,
-            responseHeaders: this.buildFulfillHeaders(rule),
-            body: Buffer.from(rule.responseBody, 'utf-8').toString('base64'),
+            responseCode: resolved.statusCode,
+            responseHeaders: resolved.headers,
+            body: resolved.body.toString('base64'),
           });
           return true;
+        }
       }
     } catch (error) {
       logger.error(`[FetchInterceptor] ${rule.interceptAction} failed for ${requestUrl}:`, error);
@@ -328,18 +529,191 @@ export class FetchInterceptor {
     }
   }
 
-  private buildFulfillHeaders(rule: FetchInterceptRule): Array<{ name: string; value: string }> {
+  /**
+   * Resolution order: local body file → upstream proxy → inline responseBody →
+   * explicit empty response → nothing (caller continues the request).
+   */
+  private async resolveFulfill(
+    rule: FetchInterceptRule,
+    params: FetchRequestPausedEvent,
+  ): Promise<ResolvedFulfill | null> {
+    if (rule.bodyPath) {
+      const body = await this.readBodyFile(rule.bodyPath, params.request.url);
+      if (!body) {
+        return null;
+      }
+      const extension = extname(rule.bodyPath).toLowerCase();
+      return {
+        statusCode: rule.responseCode,
+        headers: this.buildFulfillHeaders(
+          rule,
+          MIME_BY_EXTENSION[extension] ?? 'application/octet-stream',
+        ),
+        body,
+      };
+    }
+
+    if (rule.upstream) {
+      const upstream = await this.fetchUpstream(rule, params);
+      if (!upstream) {
+        return null;
+      }
+      return {
+        statusCode: upstream.statusCode,
+        headers: this.buildUpstreamHeaders(rule, upstream.headers),
+        body: upstream.body,
+      };
+    }
+
+    if (rule.responseBody.length > 0) {
+      const body = Buffer.from(rule.responseBody, 'utf-8');
+      const jsonHint =
+        rule.responseBody.startsWith('{') || rule.responseBody.startsWith('[')
+          ? 'application/json'
+          : undefined;
+      return {
+        statusCode: rule.responseCode,
+        headers: this.buildFulfillHeaders(rule, jsonHint),
+        body,
+      };
+    }
+
+    if (rule.hasExplicitResponse) {
+      return {
+        statusCode: rule.responseCode,
+        headers: this.buildFulfillHeaders(rule, undefined),
+        body: Buffer.alloc(0),
+      };
+    }
+
+    return null;
+  }
+
+  /** Read the configured body file from disk (never cached across requests). */
+  private async readBodyFile(path: string, requestUrl: string): Promise<Buffer | null> {
+    try {
+      const stats = await stat(path);
+      if (!stats.isFile()) {
+        logger.warn(`[FetchInterceptor] body path is not a file: ${path} (${requestUrl})`);
+        return null;
+      }
+      if (stats.size > MAX_FETCH_BODY_BYTES) {
+        logger.warn(
+          `[FetchInterceptor] body file exceeds ${MAX_FETCH_BODY_BYTES} bytes: ${path} (${requestUrl})`,
+        );
+        return null;
+      }
+      const buffer = await readFile(path);
+      if (buffer.length > MAX_FETCH_BODY_BYTES) {
+        logger.warn(
+          `[FetchInterceptor] body file exceeds ${MAX_FETCH_BODY_BYTES} bytes after read: ${path}`,
+        );
+        return null;
+      }
+      return buffer;
+    } catch (error) {
+      logger.warn(`[FetchInterceptor] failed to read body file ${path} (${requestUrl}):`, error);
+      return null;
+    }
+  }
+
+  /** Fetch the configured upstream URL, forwarding only non-credential request headers. */
+  private async fetchUpstream(
+    rule: FetchInterceptRule,
+    params: FetchRequestPausedEvent,
+  ): Promise<UpstreamResponse | null> {
+    const target = rule.upstream;
+    if (!target) {
+      return null;
+    }
+    const method = params.request.method?.toUpperCase() === 'HEAD' ? 'HEAD' : 'GET';
+
+    try {
+      const response = await fetch(target, {
+        method,
+        headers: this.buildUpstreamRequestHeaders(params.request.headers),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+      const headers: Array<{ name: string; value: string }> = [];
+      response.headers.forEach((value, name) => {
+        headers.push({ name, value });
+      });
+      const body = method === 'HEAD' ? Buffer.alloc(0) : Buffer.from(await response.arrayBuffer());
+      return { statusCode: response.status, headers, body };
+    } catch (error) {
+      logger.warn(`[FetchInterceptor] upstream fetch failed for ${target}:`, error);
+      return null;
+    }
+  }
+
+  private buildUpstreamRequestHeaders(
+    pageHeaders: Record<string, string> | undefined,
+  ): Record<string, string> {
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(pageHeaders ?? {})) {
+      if (BLOCKED_UPSTREAM_REQUEST_HEADERS[name.toLowerCase()]) {
+        continue;
+      }
+      headers[name] = value;
+    }
+    return headers;
+  }
+
+  private buildFulfillHeaders(
+    rule: FetchInterceptRule,
+    fallbackContentType: string | undefined,
+  ): Array<{ name: string; value: string }> {
     const headers = [...rule.responseHeaders];
 
     if (!headers.some((h) => h.name.toLowerCase() === 'content-type')) {
-      if (rule.responseBody.startsWith('{') || rule.responseBody.startsWith('[')) {
-        headers.push({ name: 'Content-Type', value: 'application/json' });
+      headers.push({ name: 'Content-Type', value: fallbackContentType ?? 'text/plain' });
+    }
+
+    return this.applyAllowOrigin(headers, rule);
+  }
+
+  private buildUpstreamHeaders(
+    rule: FetchInterceptRule,
+    upstreamHeaders: Array<{ name: string; value: string }>,
+  ): Array<{ name: string; value: string }> {
+    const headers = upstreamHeaders.filter(
+      (h) => !UNSAFE_UPSTREAM_RESPONSE_HEADERS[h.name.toLowerCase()],
+    );
+
+    for (const override of rule.responseHeaders) {
+      const index = headers.findIndex((h) => h.name.toLowerCase() === override.name.toLowerCase());
+      if (index >= 0) {
+        headers[index] = override;
       } else {
-        headers.push({ name: 'Content-Type', value: 'text/plain' });
+        headers.push(override);
       }
     }
 
-    if (!headers.some((h) => h.name.toLowerCase() === 'access-control-allow-origin')) {
+    if (!headers.some((h) => h.name.toLowerCase() === 'content-type')) {
+      headers.push({ name: 'Content-Type', value: 'application/octet-stream' });
+    }
+
+    return this.applyAllowOrigin(headers, rule);
+  }
+
+  /**
+   * `allowOrigin` is an explicit override (even over an upstream CORS header);
+   * without it fulfilled responses keep CDP-mock behaviour and default to `*`.
+   */
+  private applyAllowOrigin(
+    headers: Array<{ name: string; value: string }>,
+    rule: FetchInterceptRule,
+  ): Array<{ name: string; value: string }> {
+    if (rule.allowOrigin) {
+      const filtered = headers.filter(
+        (header) => header.name.toLowerCase() !== 'access-control-allow-origin',
+      );
+      filtered.push({ name: 'Access-Control-Allow-Origin', value: rule.allowOrigin });
+      return filtered;
+    }
+
+    if (!headers.some((header) => header.name.toLowerCase() === 'access-control-allow-origin')) {
       headers.push({ name: 'Access-Control-Allow-Origin', value: '*' });
     }
 

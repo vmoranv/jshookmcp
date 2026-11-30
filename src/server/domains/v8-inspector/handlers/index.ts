@@ -20,3 +20,4 @@ export {
   handleHeapQueryObjects,
   handleHeapRetainingPaths,
 } from './heap-query';
+export { handleHeapAnalyzeContexts } from './heap-contexts';

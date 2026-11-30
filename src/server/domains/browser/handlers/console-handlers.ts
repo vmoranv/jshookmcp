@@ -75,10 +75,15 @@ export class ConsoleHandlers {
         Number.MAX_SAFE_INTEGER,
       );
       const includeStackTraces = argBool(args, 'includeStackTraces', false);
+      const includePreservedMessages = argBool(args, 'includePreservedMessages', false);
 
       // Read the full buffer so filtering and pagination are consistent; the
       // monitor's own limit semantics (tail slice) are applied below.
-      let matched = this.deps.consoleMonitor.getLogs();
+      // Preserved messages from earlier navigations are only merged in when
+      // explicitly requested, keeping the default response identical.
+      let matched = includePreservedMessages
+        ? this.deps.consoleMonitor.getLogs({ includePreservedMessages: true })
+        : this.deps.consoleMonitor.getLogs();
 
       const typeFilter = new Set<string>();
       if (type) typeFilter.add(type);
@@ -112,13 +117,19 @@ export class ConsoleHandlers {
         : pageLogs.map((message) => stripStackFields(message));
 
       // Threshold follows DETAILED_DATA_SMART_THRESHOLD_BYTES (env-configurable).
-      const result = await this.deps.detailedDataManager.smartHandle({
+      const payload: Record<string, unknown> = {
         count: logs.length,
         total,
         pageIdx,
         pageSize,
         logs,
-      });
+      };
+      if (includePreservedMessages) {
+        const navigationInfo = this.deps.consoleMonitor.getPreservedNavigationInfo();
+        payload.preservedNavigationCount = navigationInfo.preservedNavigationCount;
+        payload.navigationArchived = navigationInfo.navigationArchived;
+      }
+      const result = await this.deps.detailedDataManager.smartHandle(payload);
       return result as Record<string, unknown>;
     });
   }

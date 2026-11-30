@@ -15,6 +15,7 @@ import {
   clearLogsCore,
   getExceptionsCore,
   getLogsCore,
+  getPreservedNavigationInfoCore,
   getStatsCore,
 } from '@modules/monitor/ConsoleMonitor.impl.core.logs';
 import {
@@ -51,12 +52,15 @@ import type {
   CdpRemoteObject,
   ConsoleMessage,
   ExceptionInfo,
+  PageFrameNavigatedEvent,
   PlaywrightConsoleMessageLike,
+  PlaywrightFrameLike,
   RuntimeEvaluateResult,
 } from './ConsoleMonitor.types';
 import {
   appendExternalConsoleMessage,
   cdpSendWithTimeout,
+  detachPlaywrightNavigationListener,
   disableCore,
   doEnableCdpCore,
   enablePlaywrightCore,
@@ -83,6 +87,11 @@ export class ConsoleMonitor {
   private playwrightErrorHandler: ((error: Error) => void) | null = null;
   private messages: ConsoleMessage[] = [];
   private readonly MAX_MESSAGES = 1000;
+  /** Snapshot buffers of the last main-frame navigations, oldest first. */
+  private preservedNavigations: ConsoleMessage[][] = [];
+  private readonly MAX_PRESERVED_NAVIGATIONS = 3;
+  private cdpFrameNavigatedHandler: ((params: PageFrameNavigatedEvent) => void) | null = null;
+  private playwrightFrameNavigatedHandler: ((frame: PlaywrightFrameLike) => void) | null = null;
   private exceptions: ExceptionInfo[] = [];
   private readonly MAX_EXCEPTIONS = 500;
   private readonly MAX_INJECTED_DYNAMIC_SCRIPTS = 500;
@@ -105,6 +114,10 @@ export class ConsoleMonitor {
     void this.playwrightErrorHandler;
     void this.messages;
     void this.MAX_MESSAGES;
+    void this.preservedNavigations;
+    void this.MAX_PRESERVED_NAVIGATIONS;
+    void this.cdpFrameNavigatedHandler;
+    void this.playwrightFrameNavigatedHandler;
     void this.exceptions;
     void this.MAX_EXCEPTIONS;
     void this.formatRemoteObject;
@@ -133,6 +146,7 @@ export class ConsoleMonitor {
     this.playwrightNetworkMonitor = null;
   }
   private detachPlaywrightConsoleHandlers(page: unknown): void {
+    detachPlaywrightNavigationListener(this, page);
     const detachable = page as {
       off?: (event: string, handler: (...args: never[]) => void) => void;
     };
@@ -321,8 +335,16 @@ export class ConsoleMonitor {
     type?: 'log' | 'warn' | 'error' | 'info' | 'debug';
     limit?: number;
     since?: number;
+    /** Prepend messages archived from previous main-frame navigations (oldest first). */
+    includePreservedMessages?: boolean;
   }): ConsoleMessage[] {
     return getLogsCore(this, filter);
+  }
+  getPreservedNavigationInfo(): {
+    preservedNavigationCount: number;
+    navigationArchived: boolean;
+  } {
+    return getPreservedNavigationInfoCore(this);
   }
   /**
    * Record a message captured by another CDP session (DevTools logpoints).

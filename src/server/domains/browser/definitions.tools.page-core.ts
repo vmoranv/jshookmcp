@@ -6,8 +6,14 @@ import { PAGE_NAVIGATION_WAIT_UNTIL_VALUES } from '@modules/browser/navigation-w
 export const browserPageCoreTools: Tool[] = [
   tool('page_navigate', (t) =>
     t
-      .desc('Navigate the page to a URL with wait and network options.')
-      .string('url', 'Target URL')
+      .desc(
+        'Navigate the page: type="url" (default) loads url, while type="back"|"forward"|"reload" ' +
+          'move through history or reload and do not need url. ignoreCache bypasses the HTTP cache ' +
+          'for url/reload navigations, initScript runs once on the new document and is removed ' +
+          'afterwards, and handleBeforeUnload answers beforeunload dialogs (accept = leave the page).',
+      )
+      .enum('type', ['url', 'back', 'forward', 'reload'], 'Navigation type', { default: 'url' })
+      .string('url', 'Target URL (required when type="url")')
       .enum(
         'waitUntil',
         PAGE_NAVIGATION_WAIT_UNTIL_VALUES,
@@ -22,7 +28,16 @@ export const browserPageCoreTools: Tool[] = [
       .boolean('enableNetworkMonitoring', 'Enable network monitoring before navigation', {
         default: false,
       })
-      .required('url')
+      .boolean('ignoreCache', 'Bypass the HTTP cache for url/reload navigations', {
+        default: false,
+      })
+      .string(
+        'initScript',
+        'JavaScript to evaluate on the new document once; removed after this navigation',
+      )
+      .enum('handleBeforeUnload', ['accept', 'decline'], 'Answer beforeunload dialogs', {
+        default: 'accept',
+      })
       .idempotent()
       .openWorld(),
   ),

@@ -39,6 +39,8 @@ export interface FrameResolveOptions {
 export interface NavigationOptions {
   waitUntil?: PageNavigationWaitUntil;
   timeout?: number;
+  /** Bypass the browser HTTP cache for reload navigations. */
+  ignoreCache?: boolean;
 }
 
 export type { CookieReadOptions, PageCookie } from '@modules/collector/PageStorageController';
@@ -185,6 +187,33 @@ export class PageController {
     return registration;
   }
 
+  /**
+   * Remove a script registered through `addScriptToPageEvaluateOnNewDocument`.
+   *
+   * Used by one-shot `initScript` navigations so the script does not leak into
+   * later documents. The registry entry is dropped even when the browser-side
+   * removal fails (the page may already be gone).
+   */
+  async removeScriptFromPageEvaluateOnNewDocument(
+    id: string,
+    identifier?: string,
+  ): Promise<boolean> {
+    const page = await this.collector.getActivePage();
+    const registry = this.pagePersistentScripts.get(page);
+    const targetIdentifier = identifier ?? registry?.get(id)?.identifier;
+    registry?.delete(id);
+    if (!targetIdentifier) {
+      return false;
+    }
+    try {
+      await page.removeScriptToEvaluateOnNewDocument(targetIdentifier);
+      return true;
+    } catch {
+      // The document may have been closed; the registry entry is already gone.
+      return false;
+    }
+  }
+
   private getPagePersistentScriptRegistry(
     page: Page,
   ): Map<string, { source: string; identifier: string }> {
@@ -230,8 +259,15 @@ export class PageController {
     await page.reload({
       waitUntil: this.getChromeNavigationWaitUntil(options?.waitUntil),
       timeout: options?.timeout || PAGE_OPERATION_TIMEOUT_MS,
+      ...(options?.ignoreCache !== undefined ? { ignoreCache: options.ignoreCache } : {}),
     });
     logger.info('Page reloaded');
+  }
+
+  /** Make an already-open page the active page (used by tab selection flows). */
+  // fallow-ignore-next-line unused-class-member -- invoked through the tab_workflow PageControllerLike seam
+  async selectPage(index: number): Promise<void> {
+    await this.collector.selectPage(index);
   }
 
   async goBack(timeout = 10_000): Promise<void> {

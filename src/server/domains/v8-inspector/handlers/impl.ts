@@ -135,6 +135,7 @@ export class V8InspectorHandlers {
       v8_heap_dominators: (toolArgs) => this.v8_heap_dominators(toolArgs),
       v8_heap_retaining_paths: (toolArgs) => this.v8_heap_retaining_paths(toolArgs),
       v8_heap_query_objects: (toolArgs) => this.v8_heap_query_objects(toolArgs),
+      v8_heap_analyze_contexts: (toolArgs) => this.v8_heap_analyze_contexts(toolArgs),
     };
 
     // Own-property guard: an inherited key ('constructor', 'toString', ...)
@@ -509,6 +510,13 @@ export class V8InspectorHandlers {
     return handleSafe(async () => {
       const { handleHeapQueryObjects } = await import('./heap-query');
       return handleHeapQueryObjects(args);
+    });
+  }
+
+  async v8_heap_analyze_contexts(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapAnalyzeContexts } = await import('./heap-contexts');
+      return handleHeapAnalyzeContexts(args);
     });
   }
 
