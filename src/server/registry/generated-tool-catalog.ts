@@ -4419,6 +4419,79 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'browser_profiler_coverage',
+      description:
+        'Atomic primitive: collect JavaScript coverage through CDP Profiler precise coverage. action="start" enables call-count and block-level collection; "take" returns coverage without stopping; "stop" takes the final snapshot and releases the persistent session; "best_effort" reads coverage accumulated before collection started (no start required). Summaries report per-script and per-function used/total bytes plus call counts; includeFunctions adds the per-function breakdown and artifactPath persists the raw CDP payload.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['start', 'take', 'stop', 'best_effort'],
+            description: 'Coverage action',
+          },
+          callCount: {
+            type: 'boolean',
+            description: 'Collect per-function call counts (start)',
+            default: true,
+          },
+          detailed: {
+            type: 'boolean',
+            description: 'Collect block-level coverage (start)',
+            default: true,
+          },
+          includeFunctions: {
+            type: 'boolean',
+            description: 'Include per-function coverage rows',
+            default: false,
+          },
+          urlPattern: {
+            type: 'string',
+            description: 'Case-insensitive URL substring filter',
+          },
+          topN: {
+            type: 'number',
+            description: 'Maximum function rows per script',
+            default: 50,
+            minimum: 1,
+            maximum: 1000,
+          },
+          artifactPath: {
+            type: 'string',
+            description: 'Write the raw CDP coverage payload to this path',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'browser',
+  },
+  {
+    tool: {
+      name: 'browser_profiler_status',
+      description:
+        'Report whether CDP CPU profiling is running, when it started, elapsed time, and the sampling interval requested at start. Read-only; does not touch the profile.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'browser',
+  },
+  {
+    tool: {
       name: 'browser_resource_timing',
       description:
         'Atomic primitive: read Resource Timing API entries for the active page and decompose each resource into dns / connect / tls / ttfb / download phases plus transfer and body sizes. Optionally include Server-Timing headers and filter by URL substring. A read-only snapshot — no observers or listeners are installed.',
@@ -4513,6 +4586,53 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'browser_trace_categories',
+      description:
+        'Atomic primitive: list the Chrome trace categories available through CDP Tracing.getCategories, optionally filtered by a case-insensitive substring. Chrome reports categories only while a trace is active, so call this after browser_trace_start (or while another trace is running).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filter: {
+            type: 'string',
+            description: 'Case-insensitive category substring filter',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'browser',
+  },
+  {
+    tool: {
+      name: 'browser_trace_marker',
+      description:
+        'Atomic primitive: insert a named clock-sync marker into the active trace via CDP Tracing.recordClockSyncMarker. Use the same syncId when recording an external clock so both timelines can be aligned. Requires browser_trace_start to be running.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          syncId: {
+            type: 'string',
+            description: 'Marker id shared with the external clock source',
+          },
+        },
+        required: ['syncId'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'browser',
+  },
+  {
+    tool: {
       name: 'browser_trace_start',
       description:
         'Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. ["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers most profiling needs. reload=true reloads the page after tracing starts (so the trace covers the full document lifecycle); ignoreCache bypasses the HTTP cache for that reload; autoStop=true stops and saves the trace immediately to filePath.',
@@ -4565,6 +4685,24 @@ export const GENERATED_TOOL_CATALOG = [
       'record tracing categories',
       'start a performance trace',
     ],
+  },
+  {
+    tool: {
+      name: 'browser_trace_status',
+      description:
+        'Report whether a performance trace is running, when it started, elapsed time, and the categories requested at start. Read-only; does not touch the trace.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'browser',
   },
   {
     tool: {

@@ -802,5 +802,10 @@
   "devtools_smart_card": "回应浏览器的 SmartCardEmulation 请求。enable/disable 切换域；establish/connect/transmit/disconnect/cancel/release 按 requestId 报告对应 PC/SC 调用（SCardEstablishContext、SCardConnect、SCardTransmit、SCardDisconnect、SCardCancel、SCardReleaseContext）的结果。Transmit 数据使用 base64 编码。需要带实验性 SmartCardEmulation 域的 Chrome 版本。",
   "devtools_device_access": "处理 DeviceAccess 权限提示。enable/disable 切换域；select_prompt 用指定设备 id 回应 DeviceAccess.deviceRequestPrompted 事件；cancel_prompt 关闭提示。set_preference 会返回 PREREQUISITE，因为当前协议版本没有偏好设置接口。",
   "devtools_resize_page": "通过浏览器目标（Browser.setWindowBounds）调整真实 Chrome 窗口大小，然后读回窗口边界与布局视口。这不是视口仿真：操作系统窗口会实际改变尺寸。windowState 为 maximized/fullscreen 时 Chrome 会忽略宽高。",
-  "devtools_service_workers": "将扩展与页面 Service Worker（以及 includeWorkers 时的专用 Worker）作为独立 CDP 目标检查。action=list 返回稳定 id（sw-1、sw-2…）及 target id、类型、URL、标题；attach 打开 worker 会话并开始缓冲 console/network（各最多 500 条）；console/network 读取缓冲区；evaluate 在 worker 全局作用域执行表达式；detach 停止缓冲但保留 id 与历史。除 list 外每个 action 都需要 serviceWorkerId。"
+  "devtools_service_workers": "将扩展与页面 Service Worker（以及 includeWorkers 时的专用 Worker）作为独立 CDP 目标检查。action=list 返回稳定 id（sw-1、sw-2…）及 target id、类型、URL、标题；attach 打开 worker 会话并开始缓冲 console/network（各最多 500 条）；console/network 读取缓冲区；evaluate 在 worker 全局作用域执行表达式；detach 停止缓冲但保留 id 与历史。除 list 外每个 action 都需要 serviceWorkerId。",
+  "browser_profiler_coverage": "通过 CDP Profiler 精确覆盖率采集 JavaScript 覆盖情况。start 启用调用计数与块级采集；take 返回快照但继续采集；stop 采集最终快照并释放持久会话；best_effort 直接读取采集开始前累计的覆盖率。摘要按脚本/函数给出已用/总字节与调用次数；includeFunctions 返回函数级明细，artifactPath 保存原始 CDP 载荷。",
+  "browser_trace_categories": "列出 CDP Tracing.getCategories 返回的可用 Chrome 追踪类别，可按大小写不敏感的子串过滤。Chrome 仅在追踪进行时返回类别，因此请在 browser_trace_start 之后（或已有追踪运行时）调用。",
+  "browser_trace_marker": "通过 CDP Tracing.recordClockSyncMarker 向当前追踪插入命名时钟同步标记。录制外部时钟时使用相同 syncId 以便对齐两条时间线。需要先运行 browser_trace_start。",
+  "browser_trace_status": "报告性能追踪是否运行、开始时间、已用时长以及启动时请求的类别。只读，不会修改追踪。",
+  "browser_profiler_status": "报告 CDP CPU 性能分析是否运行、开始时间、已用时长以及启动时请求的采样间隔。只读，不会修改 profile。"
 }

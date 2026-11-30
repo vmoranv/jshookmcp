@@ -867,6 +867,12 @@ export class BrowserToolHandlers {
     return handleBrowserTraceStop({ collector: this.collector }, args);
   }
 
+  // fallow-ignore-next-line unused-class-member
+  async handleBrowserProfilerStatus(_args: Record<string, unknown>) {
+    const { handleBrowserProfilerStatus } = await import('./handlers/performance-tools');
+    return handleBrowserProfilerStatus();
+  }
+
   async handleBrowserCpuProfileStart(args: Record<string, unknown>) {
     const { handleBrowserCpuProfileStart } = await import('./handlers/performance-tools');
     return handleBrowserCpuProfileStart({ collector: this.collector }, args);
@@ -875,6 +881,30 @@ export class BrowserToolHandlers {
   async handleBrowserCpuProfileStop(args: Record<string, unknown>) {
     const { handleBrowserCpuProfileStop } = await import('./handlers/performance-tools');
     return handleBrowserCpuProfileStop({ collector: this.collector }, args);
+  }
+
+  // fallow-ignore-next-line unused-class-member
+  async handleBrowserProfilerCoverage(args: Record<string, unknown>) {
+    const { handleBrowserProfilerCoverage } = await import('./handlers/performance-tools');
+    return handleBrowserProfilerCoverage({ collector: this.collector }, args);
+  }
+
+  // fallow-ignore-next-line unused-class-member
+  async handleBrowserTraceCategories(args: Record<string, unknown>) {
+    const { handleBrowserTraceCategories } = await import('./handlers/performance-tools');
+    return handleBrowserTraceCategories({ collector: this.collector }, args);
+  }
+
+  // fallow-ignore-next-line unused-class-member
+  async handleBrowserTraceMarker(args: Record<string, unknown>) {
+    const { handleBrowserTraceMarker } = await import('./handlers/performance-tools');
+    return handleBrowserTraceMarker({ collector: this.collector }, args);
+  }
+
+  // fallow-ignore-next-line unused-class-member
+  async handleBrowserTraceStatus(_args: Record<string, unknown>) {
+    const { handleBrowserTraceStatus } = await import('./handlers/performance-tools');
+    return handleBrowserTraceStatus();
   }
 
   // ── Coverage & Script Blocking (P2) ──

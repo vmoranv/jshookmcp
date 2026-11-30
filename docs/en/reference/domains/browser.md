@@ -21,7 +21,7 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 - browser + instrumentation
 - browser + workflow
 
-## Full tool list (85)
+## Full tool list (90)
 
 | Tool | Description |
 | --- | --- |
@@ -97,8 +97,13 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `browser_get_metrics` | Atomic primitive: collect page performance metrics via PerformanceMonitor — Web Vitals (FCP, LCP, CLS, TTFB), DOM timing (domContentLoaded, loadComplete), engine-level counters (scriptDuration, layoutDuration, recalcStyleDuration) and JS heap sizes (usedJSHeapSize / totalJSHeapSize / jsHeapSizeLimit). Optionally include the raw performance timeline entries. Replaces the legacy network-domain performance_get_metrics (still working as a backward-compat alias). |
 | `browser_trace_start` | Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. ["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers most profiling needs. reload=true reloads the page after tracing starts (so the trace covers the full document lifecycle); ignoreCache bypasses the HTTP cache for that reload; autoStop=true stops and saves the trace immediately to filePath. |
 | `browser_trace_stop` | Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Pass filePath as an alias for artifactPath; a path ending in .gz gzip-compresses the trace. Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped. |
+| `browser_profiler_status` | Report whether CDP CPU profiling is running, when it started, elapsed time, and the sampling interval requested at start. Read-only; does not touch the profile. |
 | `browser_cpu_profile_start` | Atomic primitive: begin CDP CPU profiling on the active page (Profiler.start). Pair with browser_cpu_profile_stop to save the .cpuprofile. Set samplingInterval to 30-100 µs for high-resolution profiles (default 1000 µs / 1 ms). |
 | `browser_cpu_profile_stop` | Atomic primitive: stop CDP CPU profiling, rank hot functions by sample count, and persist the raw profile to artifacts/profiles/ (or a custom path). The hot function list is derived from the samples array — modern Chrome profiles do not populate hitCount. Fails clearly if profiling was never started. |
+| `browser_profiler_coverage` | Atomic primitive: collect JavaScript coverage through CDP Profiler precise coverage. action="start" enables call-count and block-level collection; "take" returns coverage without stopping; "stop" takes the final snapshot and releases the persistent session; "best_effort" reads coverage accumulated before collection started (no start required). Summaries report per-script and per-function used/total bytes plus call counts; includeFunctions adds the per-function breakdown and artifactPath persists the raw CDP payload. |
+| `browser_trace_categories` | Atomic primitive: list the Chrome trace categories available through CDP Tracing.getCategories, optionally filtered by a case-insensitive substring. Chrome reports categories only while a trace is active, so call this after browser_trace_start (or while another trace is running). |
+| `browser_trace_marker` | Atomic primitive: insert a named clock-sync marker into the active trace via CDP Tracing.recordClockSyncMarker. Use the same syncId when recording an external clock so both timelines can be aligned. Requires browser_trace_start to be running. |
+| `browser_trace_status` | Report whether a performance trace is running, when it started, elapsed time, and the categories requested at start. Read-only; does not touch the trace. |
 | `human_mouse` | Move mouse along a Bezier curve with jitter. |
 | `human_scroll` | Scroll with randomized speed and pauses to mimic human behavior. |
 | `human_typing` | Type text with human-like speed and occasional typos. |

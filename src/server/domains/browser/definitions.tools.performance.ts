@@ -12,6 +12,8 @@ import { tool } from '@server/registry/tool-builder';
  * - browser_get_metrics              → Web Vitals + memory + engine counters
  * - browser_trace_start / _stop      → Chrome performance trace (split pair)
  * - browser_cpu_profile_start / _stop → CDP CPU profiling (split pair)
+ * - browser_profiler_coverage       → Profiler precise/best-effort JS coverage
+ * - browser_trace_categories/_marker/_status → Tracing categories, clock sync, state
  */
 export const browserPerformanceToolDefinitions: Tool[] = [
   tool('browser_performance_observer', (t) =>
@@ -137,6 +139,14 @@ export const browserPerformanceToolDefinitions: Tool[] = [
       })
       .query(),
   ),
+  tool('browser_profiler_status', (t) =>
+    t
+      .desc(
+        'Report whether CDP CPU profiling is running, when it started, elapsed time, and the ' +
+          'sampling interval requested at start. Read-only; does not touch the profile.',
+      )
+      .query(),
+  ),
   tool('browser_cpu_profile_start', (t) =>
     t
       .desc(
@@ -163,6 +173,58 @@ export const browserPerformanceToolDefinitions: Tool[] = [
         default: 20,
         minimum: 1,
       })
+      .query(),
+  ),
+  tool('browser_profiler_coverage', (t) =>
+    t
+      .desc(
+        'Atomic primitive: collect JavaScript coverage through CDP Profiler precise coverage. ' +
+          'action="start" enables call-count and block-level collection; "take" returns coverage ' +
+          'without stopping; "stop" takes the final snapshot and releases the persistent session; ' +
+          '"best_effort" reads coverage accumulated before collection started (no start required). ' +
+          'Summaries report per-script and per-function used/total bytes plus call counts; ' +
+          'includeFunctions adds the per-function breakdown and artifactPath persists the raw CDP payload.',
+      )
+      .enum('action', ['start', 'take', 'stop', 'best_effort'], 'Coverage action')
+      .boolean('callCount', 'Collect per-function call counts (start)', { default: true })
+      .boolean('detailed', 'Collect block-level coverage (start)', { default: true })
+      .boolean('includeFunctions', 'Include per-function coverage rows', { default: false })
+      .string('urlPattern', 'Case-insensitive URL substring filter')
+      .number('topN', 'Maximum function rows per script', {
+        default: 50,
+        minimum: 1,
+        maximum: 1000,
+      })
+      .string('artifactPath', 'Write the raw CDP coverage payload to this path')
+      .required('action'),
+  ),
+  tool('browser_trace_categories', (t) =>
+    t
+      .desc(
+        'Atomic primitive: list the Chrome trace categories available through CDP ' +
+          'Tracing.getCategories, optionally filtered by a case-insensitive substring. ' +
+          'Chrome reports categories only while a trace is active, so call this after ' +
+          'browser_trace_start (or while another trace is running).',
+      )
+      .string('filter', 'Case-insensitive category substring filter')
+      .query(),
+  ),
+  tool('browser_trace_marker', (t) =>
+    t
+      .desc(
+        'Atomic primitive: insert a named clock-sync marker into the active trace via ' +
+          'CDP Tracing.recordClockSyncMarker. Use the same syncId when recording an external ' +
+          'clock so both timelines can be aligned. Requires browser_trace_start to be running.',
+      )
+      .string('syncId', 'Marker id shared with the external clock source')
+      .required('syncId'),
+  ),
+  tool('browser_trace_status', (t) =>
+    t
+      .desc(
+        'Report whether a performance trace is running, when it started, elapsed time, and ' +
+          'the categories requested at start. Read-only; does not touch the trace.',
+      )
       .query(),
   ),
 ];

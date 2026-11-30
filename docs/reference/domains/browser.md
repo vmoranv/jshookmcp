@@ -21,7 +21,7 @@
 - browser + instrumentation
 - browser + workflow
 
-## 工具清单（85）
+## 工具清单（90）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -97,8 +97,13 @@
 | `browser_get_metrics` | 原子原语：通过 PerformanceMonitor 采集页面性能指标——Web Vitals（FCP、LCP、CLS、TTFB）、DOM 时序（domContentLoaded、loadComplete）、引擎级计数器（scriptDuration、layoutDuration、recalcStyleDuration）以及 JS 堆大小（usedJSHeapSize / totalJSHeapSize / jsHeapSizeLimit）。可选择性包含原始性能时间线条目。替代旧 network 域的 performance_get_metrics（仍作为向后兼容别名保留）。 |
 | `browser_trace_start` | 原子原语：通过 page.tracing.start() 在活动页面上开始一次 Chrome 性能追踪。配合 browser_trace_stop 将追踪数据落盘。当有明确假设时使用恰当的类别列表（如 ["devtools.timeline","v8.execute","blink.user_timing"]）；默认集合已覆盖多数性能分析场景。 |
 | `browser_trace_stop` | 原子原语：停止由 browser_trace_start 启动的 Chrome 性能追踪，并将其持久化到 artifacts/traces/（或自定义路径）。返回事件数量、文件大小以及 Chrome DevTools 提示。若追踪从未启动或已停止，则明确报错。 |
+| `browser_profiler_status` | 报告 CDP CPU 性能分析是否运行、开始时间、已用时长以及启动时请求的采样间隔。只读，不会修改 profile。 |
 | `browser_cpu_profile_start` | 原子原语：在活动页面上开始 CDP CPU 性能分析（Profiler.start）。配合 browser_cpu_profile_stop 将 .cpuprofile 落盘。将 samplingInterval 设为 30–100 微秒可获得高分辨率性能分析（默认 1000 微秒 / 1 毫秒）。 |
 | `browser_cpu_profile_stop` | 原子原语：停止 CDP CPU 性能分析，按采样数对热点函数排序，并将原始性能分析数据持久化到 artifacts/profiles/（或自定义路径）。热点函数列表由 samples 数组推导得出——现代 Chrome 性能分析不再填充 hitCount。若从未启动性能分析则明确报错。 |
+| `browser_profiler_coverage` | 通过 CDP Profiler 精确覆盖率采集 JavaScript 覆盖情况。start 启用调用计数与块级采集；take 返回快照但继续采集；stop 采集最终快照并释放持久会话；best_effort 直接读取采集开始前累计的覆盖率。摘要按脚本/函数给出已用/总字节与调用次数；includeFunctions 返回函数级明细，artifactPath 保存原始 CDP 载荷。 |
+| `browser_trace_categories` | 列出 CDP Tracing.getCategories 返回的可用 Chrome 追踪类别，可按大小写不敏感的子串过滤。Chrome 仅在追踪进行时返回类别，因此请在 browser_trace_start 之后（或已有追踪运行时）调用。 |
+| `browser_trace_marker` | 通过 CDP Tracing.recordClockSyncMarker 向当前追踪插入命名时钟同步标记。录制外部时钟时使用相同 syncId 以便对齐两条时间线。需要先运行 browser_trace_start。 |
+| `browser_trace_status` | 报告性能追踪是否运行、开始时间、已用时长以及启动时请求的类别。只读，不会修改追踪。 |
 | `human_mouse` | 模拟真人移动鼠标，带随机轨迹和抖动。 |
 | `human_scroll` | 模拟真人滚动页面，带变速和停顿。 |
 | `human_typing` | 模拟真人打字，带变速和偶尔打错再修正。 |

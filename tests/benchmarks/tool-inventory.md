@@ -86,7 +86,7 @@
 - frida_stalker_trace: Break on an address/symbol/moduleName+offset and Stalker-follow the hitting thread, emitting annotated call/ret/exec/block events until maxEvents or handler return. Addresses are annotated with module/symbol by Frida (annotate+stringify).
 
 
-## browser (85)
+## browser (90)
 - browser_attach: Connect to a running browser.
 - browser_attach_cdp_target: Attach to a CDP target by targetId.
 - browser_cdp_performance_metrics: Atomic primitive: fetch browser runtime metrics via CDP Performance.getMetrics() on the active page. Returns raw CDP-level counters (LayoutCount, RecalcStyleCount, ScriptDuration, TaskDuration, JSHeapUsedSize, Nodes, Documents, Frames, ...) — not Web Vitals (use browser_get_metrics for those).
@@ -110,10 +110,15 @@
 - browser_list_workers: Enumerate Service Worker / Shared Worker / dedicated Web Worker targets via Target.getTargets. Use browser_worker_scripts(targetId=...) afterwards to dump a worker's loaded scripts — essential for inspecting PWA / SW-backed auth code.
 - browser_passkey_seed: Seed a WebAuthn/Passkey credential into the browser for test automation.
 - browser_performance_observer: Atomic primitive: subscribe to PerformanceObserver entry types in the active page and return both buffered and live entries observed during a collection window. Entry types are passed through to PerformanceObserver.observe({ type }) verbatim (e.g. largest-contentful-paint, layout-shift, longtask, event, long-animation-frame); unsupported entry types are skipped silently. One observer per type — the API does not accept multiple types in a single observe() call.
+- browser_profiler_coverage: Atomic primitive: collect JavaScript coverage through CDP Profiler precise coverage. action="start" enables call-count and block-level collection; "take" returns coverage without stopping; "stop" takes the final snapshot and releases the persistent session; "best_effort" reads coverage accumulated before collection started (no start required). Summaries report per-script and per-function used/total bytes plus call counts; includeFunctions adds the per-function breakdown and artifactPath persists the raw CDP payload.
+- browser_profiler_status: Report whether CDP CPU profiling is running, when it started, elapsed time, and the sampling interval requested at start. Read-only; does not touch the profile.
 - browser_resource_timing: Atomic primitive: read Resource Timing API entries for the active page and decompose each resource into dns / connect / tls / ttfb / download phases plus transfer and body sizes. Optionally include Server-Timing headers and filter by URL substring. A read-only snapshot — no observers or listeners are installed.
 - browser_select_tab: Switch active tab by index, URL pattern, or title pattern.
 - browser_status: Report browser status: running, tab count, version.
+- browser_trace_categories: Atomic primitive: list the Chrome trace categories available through CDP Tracing.getCategories, optionally filtered by a case-insensitive substring. Chrome reports categories only while a trace is active, so call this after browser_trace_start (or while another trace is running).
+- browser_trace_marker: Atomic primitive: insert a named clock-sync marker into the active trace via CDP Tracing.recordClockSyncMarker. Use the same syncId when recording an external clock so both timelines can be aligned. Requires browser_trace_start to be running.
 - browser_trace_start: Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. ["devtools.timeline","v8.execute","blink.user_timing"]); the default set covers most profiling needs.
+- browser_trace_status: Report whether a performance trace is running, when it started, elapsed time, and the categories requested at start. Read-only; does not touch the trace.
 - browser_trace_stop: Atomic primitive: stop the Chrome performance trace started by browser_trace_start and persist it to artifacts/traces/ (or to a custom path). Returns event count, file size, and a Chrome DevTools hint. Fails clearly if tracing was never started or has already been stopped.
 - browser_worker_scripts: Attach a CDP session to a worker target and dump its parsed scripts (equivalent to get_all_scripts, but scoped to a worker). Debugger.scriptParsed is replayed on Debugger.enable, so already-loaded worker scripts are returned.
 - camoufox_geolocation: Get geolocation for a locale.
@@ -908,4 +913,4 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 804 tools in 37 domains
+TOTAL: 809 tools in 37 domains

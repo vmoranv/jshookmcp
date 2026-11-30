@@ -100,7 +100,27 @@ const performanceMonitors = new WeakMap<PerformanceMonitorDeps['collector'], Per
 // state machine. The wrapper owns the pairing invariants locally so the
 // browser facade behaves identically under mocks and the real class.
 let _tracingActive = false;
+let traceStartedAt: number | null = null;
+let traceCategories: string[] | null = null;
+let traceScreenshots = false;
 let _cpuProfilingActive = false;
+let cpuProfileStartedAt: number | null = null;
+let cpuProfileSamplingInterval: number | null = null;
+
+interface CoveragePayload {
+  result?: CoverageScript[];
+}
+
+interface CoverageSession {
+  session: CDPSessionLike;
+  /** Cumulative snapshot: later take() calls may return only fresh data. */
+  payload: CoveragePayload | null;
+}
+
+// Precise coverage lives on a persistent CDP session: startPreciseCoverage /
+// takePreciseCoverage / stopPreciseCoverage are session-scoped, so taking a
+// snapshot on a fresh session would return nothing.
+let coverageSessions = new WeakMap<object, CoverageSession>();
 
 function getPerformanceMonitor(collector: PerformanceMonitorDeps['collector']): PerformanceMonitor {
   let monitor = performanceMonitors.get(collector);
@@ -125,14 +145,28 @@ function getPerformanceMonitor(collector: PerformanceMonitorDeps['collector']): 
     // was "in progress" on the old one is gone, and the pairing flags must
     // not block new starts.
     _tracingActive = false;
+    traceStartedAt = null;
+    traceCategories = null;
+    traceScreenshots = false;
     _cpuProfilingActive = false;
+    cpuProfileStartedAt = null;
+    cpuProfileSamplingInterval = null;
   }
   return monitor;
 }
 
 export function resetPerformanceMonitorForTest(): void {
   _tracingActive = false;
+  traceStartedAt = null;
+  traceCategories = null;
+  traceScreenshots = false;
   _cpuProfilingActive = false;
+  cpuProfileStartedAt = null;
+  cpuProfileSamplingInterval = null;
+}
+
+export function resetCoverageSessionsForTest(): void {
+  coverageSessions = new WeakMap<object, CoverageSession>();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -576,6 +610,9 @@ export async function handleBrowserTraceStart(
       screenshots,
     });
     _tracingActive = true;
+    traceStartedAt = Date.now();
+    traceCategories = categories.length > 0 ? [...categories] : null;
+    traceScreenshots = screenshots === true;
 
     if (reload) {
       // A failed reload leaves the trace running so the caller can still stop
@@ -591,6 +628,9 @@ export async function handleBrowserTraceStart(
       // must be reset even when the stop itself fails.
       const result = await monitor.stopTracing({ artifactPath: filePath }).finally(() => {
         _tracingActive = false;
+        traceStartedAt = null;
+        traceCategories = null;
+        traceScreenshots = false;
       });
       return buildTraceStopPayload(result);
     }
@@ -635,6 +675,9 @@ export async function handleBrowserTraceStop(
 
     const result = await monitor.stopTracing(stopOptions).finally(() => {
       _tracingActive = false;
+      traceStartedAt = null;
+      traceCategories = null;
+      traceScreenshots = false;
     });
     return buildTraceStopPayload(result);
   });
@@ -656,6 +699,8 @@ export async function handleBrowserCpuProfileStart(
         : undefined;
     await monitor.startCPUProfiling({ samplingInterval });
     _cpuProfilingActive = true;
+    cpuProfileStartedAt = Date.now();
+    cpuProfileSamplingInterval = samplingInterval ?? null;
     return {
       success: true,
       message: 'CPU profiling started. Call browser_cpu_profile_stop to save the profile.',
@@ -678,6 +723,8 @@ export async function handleBrowserCpuProfileStop(
 
     const profileRaw = await monitor.stopCPUProfiling();
     _cpuProfilingActive = false;
+    cpuProfileStartedAt = null;
+    cpuProfileSamplingInterval = null;
 
     const profile: CpuProfilePayload =
       toCpuProfilePayload(profileRaw) || (profileRaw as CpuProfilePayload);
@@ -721,5 +768,410 @@ export async function handleBrowserCpuProfileStop(
       hotCount: hotFunctions.length,
     });
     return out;
+  });
+}
+
+// ── Profiler precise coverage ──
+
+interface CoverageRange {
+  startOffset: number;
+  endOffset: number;
+  count: number;
+}
+
+interface CoverageFunction {
+  functionName: string;
+  isBlockCoverage?: boolean;
+  ranges?: CoverageRange[];
+}
+
+interface CoverageScript {
+  scriptId: string;
+  url: string;
+  functions?: CoverageFunction[];
+}
+
+function coverageBytes(ranges: CoverageRange[]): { usedBytes: number; totalBytes: number } {
+  let totalBytes = 0;
+  for (const range of ranges) {
+    totalBytes = Math.max(totalBytes, range.endOffset);
+  }
+  const used = ranges
+    .filter((range) => range.count > 0 && range.endOffset > range.startOffset)
+    .toSorted((a, b) => a.startOffset - b.startOffset || a.endOffset - b.endOffset);
+  let usedBytes = 0;
+  let cursor = 0;
+  for (const range of used) {
+    const start = Math.max(range.startOffset, cursor);
+    if (range.endOffset > start) {
+      usedBytes += range.endOffset - start;
+      cursor = range.endOffset;
+    }
+  }
+  return { usedBytes, totalBytes };
+}
+
+interface FunctionCoverageRow {
+  functionName: string;
+  isBlockCoverage: boolean;
+  rangeCount: number;
+  callCount: number;
+  usedBytes: number;
+  totalBytes: number;
+  coveragePct: number;
+}
+
+interface ScriptCoverageRow {
+  scriptId: string;
+  url: string;
+  functionCount: number;
+  rangeCount: number;
+  callCount: number;
+  usedBytes: number;
+  totalBytes: number;
+  coveragePct: number;
+  functions?: FunctionCoverageRow[];
+}
+
+function mergeCoveragePayload(previous: CoveragePayload | null, next: unknown): CoveragePayload {
+  const incoming = isRecord(next) ? (next as CoveragePayload) : null;
+  const incomingScripts = Array.isArray(incoming?.result) ? incoming.result : [];
+  if (!previous || !Array.isArray(previous.result) || previous.result.length === 0) {
+    return { result: incomingScripts };
+  }
+  if (incomingScripts.length === 0) return previous;
+
+  const scripts = new Map<string, CoverageScript>();
+  for (const script of previous.result) {
+    scripts.set(String(script.scriptId ?? ''), {
+      ...script,
+      functions: (script.functions ?? []).map((fn) => ({
+        ...fn,
+        ranges: (fn.ranges ?? []).map((range) => ({ ...range })),
+      })),
+    });
+  }
+
+  for (const script of incomingScripts) {
+    const scriptId = String(script.scriptId ?? '');
+    const existing = scripts.get(scriptId);
+    if (!existing) {
+      scripts.set(scriptId, script);
+      continue;
+    }
+    const functions = new Map<string, CoverageFunction>();
+    for (const fn of existing.functions ?? []) {
+      functions.set(`${fn.functionName}:${fn.isBlockCoverage === true}`, fn);
+    }
+    for (const fn of script.functions ?? []) {
+      const key = `${fn.functionName}:${fn.isBlockCoverage === true}`;
+      const current = functions.get(key);
+      if (!current) {
+        functions.set(key, fn);
+        continue;
+      }
+      const ranges = new Map<string, CoverageRange>();
+      for (const range of current.ranges ?? []) {
+        ranges.set(`${range.startOffset}:${range.endOffset}`, range);
+      }
+      for (const range of fn.ranges ?? []) {
+        const rangeKey = `${range.startOffset}:${range.endOffset}`;
+        const prior = ranges.get(rangeKey);
+        ranges.set(rangeKey, {
+          startOffset: range.startOffset,
+          endOffset: range.endOffset,
+          count: Math.max(prior?.count ?? 0, range.count),
+        });
+      }
+      functions.set(key, { ...current, ranges: [...ranges.values()] });
+    }
+    scripts.set(scriptId, { ...existing, functions: [...functions.values()] });
+  }
+
+  return { result: [...scripts.values()] };
+}
+
+function summarizeCoverage(
+  raw: unknown,
+  includeFunctions: boolean,
+  urlPattern: string,
+  topN: number,
+): Record<string, unknown> {
+  const payload = isRecord(raw) ? (raw as CoveragePayload) : {};
+  const scripts = Array.isArray(payload.result) ? payload.result : [];
+  const needle = urlPattern.toLowerCase();
+  let totalBytes = 0;
+  let usedBytes = 0;
+
+  const rows = scripts
+    .filter(
+      (script) =>
+        needle === '' ||
+        String(script.url ?? '')
+          .toLowerCase()
+          .includes(needle),
+    )
+    .map((script) => {
+      const functions = Array.isArray(script.functions) ? script.functions : [];
+      const allRanges = functions.flatMap((fn) => (Array.isArray(fn.ranges) ? fn.ranges : []));
+      const scriptBytes = coverageBytes(allRanges);
+      totalBytes += scriptBytes.totalBytes;
+      usedBytes += scriptBytes.usedBytes;
+      let callCount = 0;
+      for (const range of allRanges) {
+        callCount += Number.isFinite(range.count) ? range.count : 0;
+      }
+
+      const row: ScriptCoverageRow = {
+        scriptId: String(script.scriptId ?? ''),
+        url: String(script.url ?? ''),
+        functionCount: functions.length,
+        rangeCount: allRanges.length,
+        callCount,
+        usedBytes: scriptBytes.usedBytes,
+        totalBytes: scriptBytes.totalBytes,
+        coveragePct:
+          scriptBytes.totalBytes > 0
+            ? Number(((scriptBytes.usedBytes / scriptBytes.totalBytes) * 100).toFixed(2))
+            : 0,
+      };
+
+      if (includeFunctions) {
+        row.functions = functions
+          .map((fn): FunctionCoverageRow => {
+            const ranges = Array.isArray(fn.ranges) ? fn.ranges : [];
+            const bytes = coverageBytes(ranges);
+            const fnCalls = ranges.reduce(
+              (sum, range) => sum + (Number.isFinite(range.count) ? range.count : 0),
+              0,
+            );
+            return {
+              functionName: String(fn.functionName ?? '(anonymous)'),
+              isBlockCoverage: fn.isBlockCoverage === true,
+              rangeCount: ranges.length,
+              callCount: fnCalls,
+              usedBytes: bytes.usedBytes,
+              totalBytes: bytes.totalBytes,
+              coveragePct:
+                bytes.totalBytes > 0
+                  ? Number(((bytes.usedBytes / bytes.totalBytes) * 100).toFixed(2))
+                  : 0,
+            };
+          })
+          .filter((fn) => fn.rangeCount > 0)
+          .toSorted((a, b) => b.usedBytes - a.usedBytes || b.callCount - a.callCount)
+          .slice(0, topN);
+      }
+      return row;
+    })
+    .toSorted((a, b) => b.usedBytes - a.usedBytes);
+
+  return {
+    scriptCount: rows.length,
+    usedBytes,
+    totalBytes,
+    overallCoveragePct: totalBytes > 0 ? Number(((usedBytes / totalBytes) * 100).toFixed(2)) : 0,
+    scripts: rows,
+  };
+}
+
+async function persistCoveragePayload(raw: unknown, artifactPath: string): Promise<string> {
+  return writeOutputFile(artifactPath, JSON.stringify(raw, null, 2), {
+    allowedRoots: getSafeOutputRoots(),
+    allowedRootsDescription: 'project root or system temp directory',
+  });
+}
+
+/** browser_profiler_coverage — CDP Profiler precise / best-effort JS coverage. */
+export async function handleBrowserProfilerCoverage(
+  deps: PerformanceToolsDeps,
+  args: Record<string, unknown>,
+): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    const action = argEnum(args, 'action', new Set(['start', 'take', 'stop', 'best_effort']));
+    const includeFunctions = argBool(args, 'includeFunctions', false);
+    const urlPattern = argString(args, 'urlPattern', '');
+    const topN = argNumber(args, 'topN', 50);
+    const artifactPath = argString(args, 'artifactPath', '');
+
+    if (action === 'start') {
+      if (coverageSessions.has(deps.collector)) {
+        return {
+          success: true,
+          running: true,
+          message: 'Precise coverage is already running. Use action="take" or "stop".',
+        };
+      }
+      const page = await deps.collector.getActivePage();
+      if (!isCDPPageLike(page)) {
+        throw new Error('Active page does not support CDP session creation');
+      }
+      const cdp = await page.createCDPSession();
+      try {
+        await cdp.send('Profiler.enable');
+        await cdp.send('Profiler.startPreciseCoverage', {
+          callCount: argBool(args, 'callCount', true),
+          detailed: argBool(args, 'detailed', true),
+        });
+      } catch (error) {
+        await cdp.detach().catch(() => undefined);
+        throw error;
+      }
+      coverageSessions.set(deps.collector, { session: cdp, payload: null });
+      return {
+        success: true,
+        running: true,
+        message: 'Precise coverage started. Use action="take" or "stop" to collect results.',
+      };
+    }
+
+    if (action === 'best_effort') {
+      const page = await deps.collector.getActivePage();
+      if (!isCDPPageLike(page)) {
+        throw new Error('Active page does not support CDP session creation');
+      }
+      const cdp = await page.createCDPSession();
+      try {
+        await cdp.send('Profiler.enable');
+        const raw = await cdp.send<CoveragePayload>('Profiler.getBestEffortCoverage');
+        const summary = summarizeCoverage(raw, includeFunctions, urlPattern, topN);
+        const result: Record<string, unknown> = { success: true, action, ...summary };
+        if (artifactPath) {
+          result['artifactPath'] = await persistCoveragePayload(raw, artifactPath);
+        }
+        return result;
+      } finally {
+        await cdp.send('Profiler.disable').catch(() => undefined);
+        await cdp.detach().catch(() => undefined);
+      }
+    }
+
+    const state = coverageSessions.get(deps.collector);
+    if (!state) {
+      throw new ToolError(
+        'PREREQUISITE',
+        'Precise coverage is not running. Call browser_profiler_coverage action="start" first.',
+        { toolName: 'browser_profiler_coverage' },
+      );
+    }
+
+    let raw: unknown = null;
+    try {
+      raw = await state.session.send<CoveragePayload>('Profiler.takePreciseCoverage');
+      state.payload = mergeCoveragePayload(state.payload, raw);
+    } finally {
+      if (action === 'stop') {
+        await state.session.send('Profiler.stopPreciseCoverage').catch(() => undefined);
+        await state.session.send('Profiler.disable').catch(() => undefined);
+        await state.session.detach().catch(() => undefined);
+        coverageSessions.delete(deps.collector);
+      }
+    }
+
+    const summary = summarizeCoverage(state.payload, includeFunctions, urlPattern, topN);
+    const result: Record<string, unknown> = { success: true, action, ...summary };
+    if (artifactPath) {
+      result['artifactPath'] = await persistCoveragePayload(state.payload, artifactPath);
+    }
+    if (action === 'take') {
+      result['running'] = true;
+    }
+    return result;
+  });
+}
+
+/** browser_trace_categories — list CDP Tracing categories. */
+export async function handleBrowserTraceCategories(
+  deps: PerformanceToolsDeps,
+  args: Record<string, unknown>,
+): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    const filter = argString(args, 'filter', '').toLowerCase();
+    const page = await deps.collector.getActivePage();
+    if (!isCDPPageLike(page)) {
+      throw new Error('Active page does not support CDP session creation');
+    }
+    const cdp = await page.createCDPSession();
+    try {
+      const response = await cdp.send<{ categories?: string[] }>('Tracing.getCategories');
+      const all = Array.isArray(response.categories) ? response.categories : [];
+      const categories = all
+        .filter((category) => filter === '' || category.toLowerCase().includes(filter))
+        .toSorted((a, b) => a.localeCompare(b));
+      return {
+        success: true,
+        totalAvailable: all.length,
+        categoryCount: categories.length,
+        categories,
+      };
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  });
+}
+
+/** browser_trace_marker — insert a clock-sync marker into the active trace. */
+export async function handleBrowserTraceMarker(
+  deps: PerformanceToolsDeps,
+  args: Record<string, unknown>,
+): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    const syncId = argString(args, 'syncId', '').trim();
+    if (!syncId) {
+      throw new ToolError('VALIDATION', 'syncId is required for a clock-sync marker', {
+        toolName: 'browser_trace_marker',
+      });
+    }
+    if (!_tracingActive) {
+      throw new ToolError(
+        'PREREQUISITE',
+        'No trace is running. Call browser_trace_start before inserting a marker.',
+        { toolName: 'browser_trace_marker' },
+      );
+    }
+    const page = await deps.collector.getActivePage();
+    if (!isCDPPageLike(page)) {
+      throw new Error('Active page does not support CDP session creation');
+    }
+    const cdp = await page.createCDPSession();
+    try {
+      await cdp.send('Tracing.recordClockSyncMarker', { syncId });
+      return { success: true, syncId, message: 'Clock-sync marker recorded in the active trace.' };
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  });
+}
+
+/** browser_trace_status — report trace state without touching the trace. */
+export async function handleBrowserTraceStatus(): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    return {
+      success: true,
+      active: _tracingActive,
+      startedAt: traceStartedAt ? new Date(traceStartedAt).toISOString() : null,
+      elapsedMs: traceStartedAt ? Date.now() - traceStartedAt : 0,
+      categories: traceCategories,
+      screenshots: traceScreenshots,
+      hint: _tracingActive
+        ? 'Call browser_trace_stop to finalize and save the trace.'
+        : 'Call browser_trace_start to begin a trace.',
+    };
+  });
+}
+
+/** browser_profiler_status — report CPU profiling state without touching the profile. */
+export async function handleBrowserProfilerStatus(): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    return {
+      success: true,
+      active: _cpuProfilingActive,
+      startedAt: cpuProfileStartedAt ? new Date(cpuProfileStartedAt).toISOString() : null,
+      elapsedMs: cpuProfileStartedAt ? Date.now() - cpuProfileStartedAt : 0,
+      samplingInterval: cpuProfileSamplingInterval,
+      hint: _cpuProfilingActive
+        ? 'Call browser_cpu_profile_stop to finalize and save the profile.'
+        : 'Call browser_cpu_profile_start to begin CPU profiling.',
+    };
   });
 }

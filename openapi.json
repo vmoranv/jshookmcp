@@ -2529,6 +2529,51 @@
         "required": ["entryTypes"],
         "type": "object"
       },
+      "browser_browser_profiler_coverage": {
+        "properties": {
+          "action": {
+            "description": "Coverage action",
+            "enum": ["start", "take", "stop", "best_effort"],
+            "type": "string"
+          },
+          "artifactPath": {
+            "description": "Write the raw CDP coverage payload to this path",
+            "type": "string"
+          },
+          "callCount": {
+            "default": true,
+            "description": "Collect per-function call counts (start)",
+            "type": "boolean"
+          },
+          "detailed": {
+            "default": true,
+            "description": "Collect block-level coverage (start)",
+            "type": "boolean"
+          },
+          "includeFunctions": {
+            "default": false,
+            "description": "Include per-function coverage rows",
+            "type": "boolean"
+          },
+          "topN": {
+            "default": 50,
+            "description": "Maximum function rows per script",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "urlPattern": {
+            "description": "Case-insensitive URL substring filter",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
+      "browser_browser_profiler_status": {
+        "properties": {},
+        "type": "object"
+      },
       "browser_browser_resource_timing": {
         "properties": {
           "includeServerTiming": {
@@ -2575,6 +2620,25 @@
         "properties": {},
         "type": "object"
       },
+      "browser_browser_trace_categories": {
+        "properties": {
+          "filter": {
+            "description": "Case-insensitive category substring filter",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "browser_browser_trace_marker": {
+        "properties": {
+          "syncId": {
+            "description": "Marker id shared with the external clock source",
+            "type": "string"
+          }
+        },
+        "required": ["syncId"],
+        "type": "object"
+      },
       "browser_browser_trace_start": {
         "properties": {
           "autoStop": {
@@ -2609,6 +2673,10 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "browser_browser_trace_status": {
+        "properties": {},
         "type": "object"
       },
       "browser_browser_trace_stop": {
@@ -25048,6 +25116,68 @@
         "x-domain": "browser"
       }
     },
+    "/browser/browser_profiler_coverage": {
+      "post": {
+        "description": "Atomic primitive: collect JavaScript coverage through CDP Profiler precise coverage. action=\"start\" enables call-count and block-level collection; \"take\" returns coverage without stopping; \"stop\" takes the final snapshot and releases the persistent session; \"best_effort\" reads coverage accumulated before collection started (no start required). Summaries report per-script and per-function used/total bytes plus call counts; includeFunctions adds the per-function breakdown and artifactPath persists the raw CDP payload.",
+        "operationId": "browser_profiler_coverage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/browser_browser_profiler_coverage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Atomic primitive: collect JavaScript coverage through CDP Profiler precise coverage.",
+        "tags": ["browser"],
+        "x-domain": "browser"
+      }
+    },
+    "/browser/browser_profiler_status": {
+      "post": {
+        "description": "Report whether CDP CPU profiling is running, when it started, elapsed time, and the sampling interval requested at start. Read-only; does not touch the profile.",
+        "operationId": "browser_profiler_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/browser_browser_profiler_status"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Report whether CDP CPU profiling is running, when it started, elapsed time, and the sampling interval requested at st...",
+        "tags": ["browser"],
+        "x-domain": "browser"
+      }
+    },
     "/browser/browser_resource_timing": {
       "post": {
         "description": "Atomic primitive: read Resource Timing API entries for the active page and decompose each resource into dns / connect / tls / ttfb / download phases plus transfer and body sizes. Optionally include Server-Timing headers and filter by URL substring. A read-only snapshot — no observers or listeners are installed.",
@@ -25141,6 +25271,68 @@
         "x-domain": "browser"
       }
     },
+    "/browser/browser_trace_categories": {
+      "post": {
+        "description": "Atomic primitive: list the Chrome trace categories available through CDP Tracing.getCategories, optionally filtered by a case-insensitive substring. Chrome reports categories only while a trace is active, so call this after browser_trace_start (or while another trace is running).",
+        "operationId": "browser_trace_categories",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/browser_browser_trace_categories"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Atomic primitive: list the Chrome trace categories available through CDP Tracing.getCategories, optionally filtered b...",
+        "tags": ["browser"],
+        "x-domain": "browser"
+      }
+    },
+    "/browser/browser_trace_marker": {
+      "post": {
+        "description": "Atomic primitive: insert a named clock-sync marker into the active trace via CDP Tracing.recordClockSyncMarker. Use the same syncId when recording an external clock so both timelines can be aligned. Requires browser_trace_start to be running.",
+        "operationId": "browser_trace_marker",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/browser_browser_trace_marker"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Atomic primitive: insert a named clock-sync marker into the active trace via CDP Tracing.recordClockSyncMarker.",
+        "tags": ["browser"],
+        "x-domain": "browser"
+      }
+    },
     "/browser/browser_trace_start": {
       "post": {
         "description": "Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start(). Pair with browser_trace_stop to save the trace to disk. Use a sensible categories list when you have a specific hypothesis (e.g. [\"devtools.timeline\",\"v8.execute\",\"blink.user_timing\"]); the default set covers most profiling needs. reload=true reloads the page after tracing starts (so the trace covers the full document lifecycle); ignoreCache bypasses the HTTP cache for that reload; autoStop=true stops and saves the trace immediately to filePath.",
@@ -25168,6 +25360,37 @@
           }
         },
         "summary": "Atomic primitive: begin a Chrome performance trace on the active page via page.tracing.start().",
+        "tags": ["browser"],
+        "x-domain": "browser"
+      }
+    },
+    "/browser/browser_trace_status": {
+      "post": {
+        "description": "Report whether a performance trace is running, when it started, elapsed time, and the categories requested at start. Read-only; does not touch the trace.",
+        "operationId": "browser_trace_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/browser_browser_trace_status"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Report whether a performance trace is running, when it started, elapsed time, and the categories requested at start.",
         "tags": ["browser"],
         "x-domain": "browser"
       }
@@ -36232,7 +36455,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 804 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 809 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -36256,7 +36479,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 804 tools across 37 capability domains.",
+        "summary": "Search 809 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
