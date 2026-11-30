@@ -75,37 +75,6 @@ export interface CacheHint {
 /** A lookup of per-operation hints (keyed by `CacheableResultMethod`). */
 export type CacheHintsTable = Partial<Record<CacheableResultMethod, CacheHint>>;
 
-/**
- * Merge handler-supplied fields with the resolution chain.
- *
- * Precedence (per field):
- *   1. handler-supplied value (when valid / defined)
- *   2. per-resource hint (registered on `registerResource(...)`)
- *   3. per-operation hint (`ServerOptions.cacheHints[method]`)
- *   4. SDK defaults (`ttlMs: 0`, `cacheScope: 'private'`)
- *
- * This is a pure function; no SDK internals are touched. Callers attach
- * the returned value to the result via the SDK's symbol-keyed property
- * (`RESULT_CACHE_HINT_FALLBACK`) when wiring the modern HTTP entry.
- */
-export function resolveCacheHint(
-  method: CacheableResultMethod,
-  handlerFields: CacheHint | undefined,
-  perResourceHint: CacheHint | undefined,
-  perOperationHints: CacheHintsTable | undefined,
-): Required<CacheHint> {
-  const opHint = perOperationHints?.[method];
-  return {
-    ttlMs:
-      handlerFields?.ttlMs ?? perResourceHint?.ttlMs ?? opHint?.ttlMs ?? CACHE_HINT_DEFAULTS.ttlMs,
-    cacheScope:
-      handlerFields?.cacheScope ??
-      perResourceHint?.cacheScope ??
-      opHint?.cacheScope ??
-      CACHE_HINT_DEFAULTS.cacheScope,
-  };
-}
-
 /** Predicate: is this method a cacheable result endpoint on 2026-07-28? */
 export function isCacheableResultMethod(method: string): method is CacheableResultMethod {
   return (CACHEABLE_RESULT_METHODS as readonly string[]).includes(method);

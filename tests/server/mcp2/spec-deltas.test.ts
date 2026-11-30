@@ -4,7 +4,6 @@ import {
   CACHE_HINT_DEFAULTS,
   CACHEABLE_RESULT_METHODS,
   isCacheableResultMethod,
-  resolveCacheHint,
   // server info meta
   SERVER_INFO_META_KEY,
   readServerInfoFromDiscover,
@@ -105,29 +104,6 @@ describe('spec-delta — clarification C1 (SDK cache defaults)', () => {
         'tools/list',
       ].toSorted(),
     );
-  });
-
-  it('per-field resolution: handler value wins over hint, hint wins over defaults', () => {
-    const resolved = resolveCacheHint(
-      'tools/list',
-      { ttlMs: 5000, cacheScope: 'public' },
-      undefined,
-      undefined,
-    );
-    expect(resolved).toEqual({ ttlMs: 5000, cacheScope: 'public' });
-  });
-
-  it('per-field fallback: missing handler field falls back to defaults', () => {
-    const resolved = resolveCacheHint('tools/list', undefined, undefined, undefined);
-    expect(resolved).toEqual({ ttlMs: 0, cacheScope: 'private' });
-  });
-
-  it('per-field fallback: missing per-operation hint field falls back to defaults', () => {
-    const resolved = resolveCacheHint('tools/list', undefined, undefined, {
-      'tools/list': { ttlMs: 1000 },
-    });
-    expect(resolved.ttlMs).toBe(1000);
-    expect(resolved.cacheScope).toBe('private');
   });
 
   it('isCacheableResultMethod is a tight type guard', () => {

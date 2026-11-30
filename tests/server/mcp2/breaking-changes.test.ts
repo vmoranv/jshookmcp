@@ -11,7 +11,6 @@ import {
   isLegalResultType,
   readServerInfoFromDiscover,
   CACHE_HINT_DEFAULTS,
-  CACHEABLE_RESULT_METHODS,
   isCacheableResultMethod,
   INPUT_REQUEST_METHODS,
   INPUT_RESPONSE_KINDS,
@@ -34,7 +33,6 @@ import {
   TASKS_PUSH_SUBSCRIPTION_FILTER,
   requiresMcpNameHeader,
   mirrorParamToMcpName,
-  resolveCacheHint,
 } from '@server/mcp2';
 
 /**
@@ -198,13 +196,6 @@ describe('regression — serverInfo placement is the only correct path on 2026-0
 describe('regression — cache defaults are conservative on every endpoint', () => {
   it('default ttlMs is 0 (no caching) and cacheScope is "private" (no shared cache)', () => {
     expect(CACHE_HINT_DEFAULTS).toEqual({ ttlMs: 0, cacheScope: 'private' });
-  });
-
-  it('every cacheable method defaults to conservative when no hint is set', () => {
-    for (const method of CACHEABLE_RESULT_METHODS) {
-      const resolved = resolveCacheHint(method, undefined, undefined, undefined);
-      expect(resolved).toEqual({ ttlMs: 0, cacheScope: 'private' });
-    }
   });
 
   it('"server/discover" is a cacheable method (per spec §server/discover + changelog Minor #5)', () => {
