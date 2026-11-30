@@ -1,0 +1,190 @@
+/**
+ * Shared CDP plumbing for the devtools domain.
+ *
+ * The domain wraps Chrome-DevTools-semantic capabilities that the existing
+ * browser domain does not expose (accessibility tree addressing, the Emulation
+ * matrix, CSS matching, screencast, PWA/Extensions/WebMCP, generic CDP access).
+ *
+ * Handlers depend on the narrow structural interfaces below rather than the
+ * concrete collector, so slice units are testable with a fake session.
+ */
+
+import { ToolError } from '@errors/ToolError';
+
+/** Minimal CDP session surface shared by puppeteer and test fakes. */
+export interface DevtoolsCdpSession {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  on(event: string, listener: (payload: unknown) => void): void;
+  off?(event: string, listener: (payload: unknown) => void): void;
+  detach(): Promise<void>;
+}
+
+/** Page surface needed by devtools handlers. */
+export interface DevtoolsPage {
+  url(): string;
+  createCDPSession(): Promise<DevtoolsCdpSession>;
+  evaluate(expression: string, ...args: unknown[]): Promise<unknown>;
+  close?(): Promise<void>;
+}
+
+/** One captured console message, shaped for `devtools_get_console_message`. */
+export interface DevtoolsConsoleMessage {
+  id: string;
+  type: string;
+  text: string;
+  timestamp: number;
+  url?: string;
+  lineNumber?: number;
+  columnNumber?: number;
+  args?: unknown[];
+  stackTrace?: unknown[];
+}
+
+/** Lazy page accessor; handlers resolve the active page per call. */
+export interface DevtoolsDeps {
+  getPage(): Promise<DevtoolsPage>;
+  /** Look up one captured console message by its stable id. */
+  getConsoleMessage?(id: string): Promise<DevtoolsConsoleMessage | null>;
+}
+
+export interface WebmcpToolInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly inputSchema?: unknown;
+}
+
+export interface ScreencastSession {
+  readonly id: string;
+  readonly pageUrl: string;
+  readonly startedAt: number;
+  frames: string[];
+  readonly listener: (payload: unknown) => void;
+}
+
+/** Cross-call state owned by one domain instance. */
+export interface DevtoolsState {
+  /** Accessibility uid → backendNodeId, scoped per page object. */
+  readonly uidMaps: WeakMap<DevtoolsPage, Map<string, number>>;
+  /** Active screencast recordings keyed by recording id. */
+  readonly screencasts: Map<string, ScreencastSession>;
+  /**
+   * Persistent CDP session per page carrying Emulation overrides. Emulation
+   * state is session-scoped: detaching the session would revert every override.
+   */
+  readonly emulationSessions: WeakMap<DevtoolsPage, DevtoolsCdpSession>;
+  /** WebMCP tools observed while the domain was enabled, keyed by tool id. */
+  readonly webmcpTools: Map<string, WebmcpToolInfo>;
+}
+
+/** Everything a devtools handler needs: lazy page access plus cross-call state. */
+export interface DevtoolsContext {
+  readonly deps: DevtoolsDeps;
+  readonly state: DevtoolsState;
+}
+
+export function createDevtoolsState(): DevtoolsState {
+  return {
+    uidMaps: new WeakMap<DevtoolsPage, Map<string, number>>(),
+    screencasts: new Map<string, ScreencastSession>(),
+    emulationSessions: new WeakMap<DevtoolsPage, DevtoolsCdpSession>(),
+    webmcpTools: new Map<string, WebmcpToolInfo>(),
+  };
+}
+
+/**
+ * Adapt the collector's page to the narrow interface.
+ *
+ * Puppeteer's overloaded `evaluate` signature is not structurally assignable to
+ * the simplified interface, so the cast is deliberate and contained here.
+ */
+const adapterCache = new WeakMap<object, DevtoolsPage>();
+
+export function adaptPage(page: unknown): DevtoolsPage {
+  // uid maps are keyed by adapter identity, so callers that resolve the same
+  // page repeatedly (manifest getPage) must receive the same adapter object.
+  const key =
+    page !== null && (typeof page === 'object' || typeof page === 'function')
+      ? (page as object)
+      : null;
+  if (key !== null) {
+    const cached = adapterCache.get(key);
+    if (cached !== undefined) return cached;
+  }
+  const concrete = page as {
+    url(): string;
+    createCDPSession(): Promise<DevtoolsCdpSession>;
+    evaluate(expression: string, ...args: unknown[]): Promise<unknown>;
+    close?(): Promise<void>;
+  };
+  const closeFn = concrete.close?.bind(concrete);
+  const adapter: DevtoolsPage = {
+    url: () => concrete.url(),
+    createCDPSession: () => concrete.createCDPSession(),
+    evaluate: (expression, ...args) => concrete.evaluate(expression, ...args),
+    ...(closeFn ? { close: closeFn } : {}),
+  };
+  if (key !== null) adapterCache.set(key, adapter);
+  return adapter;
+}
+
+/** Run `fn` against a fresh CDP session and always detach it. */
+export async function withSession<T>(
+  deps: DevtoolsDeps,
+  fn: (session: DevtoolsCdpSession, page: DevtoolsPage) => Promise<T>,
+): Promise<T> {
+  const page = await deps.getPage().catch((error: unknown) => {
+    throw new ToolError('PREREQUISITE', 'No active browser page is available.', {
+      cause: error instanceof Error ? error : undefined,
+    });
+  });
+  let session: DevtoolsCdpSession;
+  try {
+    session = await page.createCDPSession();
+  } catch (error) {
+    throw new ToolError('CONNECTION', 'Failed to create a CDP session for the active page.', {
+      cause: error instanceof Error ? error : undefined,
+    });
+  }
+  try {
+    return await fn(session, page);
+  } finally {
+    await session.detach().catch(() => undefined);
+  }
+}
+
+/** Narrow an unknown CDP payload to an object (never throws). */
+export function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+/** Narrow an unknown CDP payload to an array (never throws). */
+export function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** Read a string property from an unknown object payload. */
+export function readString(value: unknown, key: string): string | undefined {
+  const record = asRecord(value);
+  const candidate = record[key];
+  return typeof candidate === 'string' ? candidate : undefined;
+}
+
+/** Read a number property from an unknown object payload. */
+export function readNumber(value: unknown, key: string): number | undefined {
+  const record = asRecord(value);
+  const candidate = record[key];
+  return typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : undefined;
+}
+
+/** Map a CDP rejection to a classified ToolError. */
+export function cdpError(method: string, error: unknown): ToolError {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = /not (found|supported|implemented)|wasn't found|does not exist/i.test(message)
+    ? 'PREREQUISITE'
+    : 'RUNTIME';
+  return new ToolError(code, `CDP ${method} failed: ${message}`, {
+    cause: error instanceof Error ? error : undefined,
+    details: { method },
+  });
+}

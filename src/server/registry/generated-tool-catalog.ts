@@ -7896,6 +7896,1041 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_cdp_send',
+      description:
+        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          method: {
+            type: 'string',
+            description: 'Fully-qualified CDP method, e.g. "Accessibility.getFullAXTree"',
+          },
+          params: {
+            type: 'object',
+            properties: {},
+            description: 'CDP method parameters as a JSON object',
+          },
+          allowDestructive: {
+            type: 'boolean',
+            description:
+              'Permit state-changing methods from the destructive allowlist (storage clearing, emulation overrides, extension install/uninstall, ...)',
+            default: false,
+          },
+          timeoutMs: {
+            type: 'number',
+            description: 'Command timeout in milliseconds',
+            default: 15000,
+            minimum: 100,
+            maximum: 120000,
+          },
+        },
+        required: ['method'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_click',
+      description:
+        'Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: {
+            type: 'string',
+            description: 'Accessibility uid from the latest devtools_snapshot.',
+          },
+          x: {
+            type: 'number',
+            description: 'Viewport x coordinate; use together with y when no uid is given.',
+          },
+          y: {
+            type: 'number',
+            description: 'Viewport y coordinate; use together with x when no uid is given.',
+          },
+          dblClick: {
+            type: 'boolean',
+            description: 'Send a double click instead of a single click.',
+            default: false,
+          },
+          button: {
+            type: 'string',
+            enum: ['left', 'right', 'middle'],
+            description: 'Mouse button to click.',
+            default: 'left',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_close_page',
+      description:
+        'Close the active page, or one page target by its 0-based index in Target.getTargets order. Closing the active page ends the current tab and invalidates its snapshot uids.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pageId: {
+            type: 'number',
+            description: '0-based index among open page targets; omit to close the active page.',
+            minimum: 0,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_drag',
+      description:
+        'Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          fromUid: {
+            type: 'string',
+            description: 'Accessibility uid of the drag start element.',
+          },
+          toUid: {
+            type: 'string',
+            description: 'Accessibility uid of the drag end element.',
+          },
+          steps: {
+            type: 'number',
+            description: 'Number of interpolated mouse-move events.',
+            default: 10,
+            minimum: 1,
+            maximum: 100,
+          },
+        },
+        required: ['fromUid', 'toUid'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_emulate',
+      description:
+        'Replace the active page emulation overrides: color scheme, forced colors, CPU throttling, geolocation, extra HTTP headers, timezone, locale, vision deficiency, touch and script execution. Every call resets all unspecified settings to browser defaults, so one call fully defines the emulated environment. Requires an active page.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          colorScheme: {
+            type: 'string',
+            enum: ['dark', 'light', 'auto'],
+            description: 'Emulated prefers-color-scheme',
+            default: 'auto',
+          },
+          forcedColors: {
+            type: 'string',
+            enum: ['active', 'none', 'auto'],
+            description: 'Emulated forced-colors mode',
+            default: 'auto',
+          },
+          cpuThrottlingRate: {
+            type: 'number',
+            description: 'CPU slowdown multiplier (1 = no throttling)',
+            minimum: 1,
+            maximum: 20,
+          },
+          geolocation: {
+            description:
+              'Geolocation override as "latitude,longitude" or an object with latitude, longitude and optional accuracy. Omit to clear.',
+            anyOf: [
+              {
+                type: 'string',
+              },
+              {
+                type: 'object',
+                properties: {
+                  latitude: {
+                    type: 'number',
+                    description: 'Latitude in degrees (-90..90)',
+                  },
+                  longitude: {
+                    type: 'number',
+                    description: 'Longitude in degrees (-180..180)',
+                  },
+                  accuracy: {
+                    type: 'number',
+                    description: 'Accuracy in meters',
+                  },
+                },
+                required: ['latitude', 'longitude'],
+              },
+            ],
+          },
+          extraHttpHeaders: {
+            type: 'object',
+            additionalProperties: {
+              type: 'string',
+            },
+            description:
+              'Extra HTTP headers applied to every request. Omit to clear all overrides.',
+          },
+          timezone: {
+            type: 'string',
+            description: 'IANA timezone identifier, e.g. "Europe/Paris". Omit to clear.',
+          },
+          locale: {
+            type: 'string',
+            description: 'Locale identifier, e.g. "fr-FR". Omit to clear.',
+          },
+          visionDeficiency: {
+            type: 'string',
+            enum: [
+              'none',
+              'blurredVision',
+              'reducedContrast',
+              'deuteranopia',
+              'protanopia',
+              'tritanopia',
+              'achromatopsia',
+            ],
+            description: 'Emulated vision deficiency',
+            default: 'none',
+          },
+          touch: {
+            type: 'boolean',
+            description: 'Enable touch emulation with 5 touch points',
+            default: false,
+          },
+          scriptExecutionDisabled: {
+            type: 'boolean',
+            description: 'Disable JavaScript execution on the page',
+            default: false,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_execute_3p_tool',
+      description:
+        "Execute a third-party developer tool discovered through 'devtoolstooldiscovery' and return its serialized result. Non-serializable results fall back to a string representation. Fails with NOT_FOUND when the page does not expose the tool.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          toolName: {
+            type: 'string',
+            description: 'Name of the third-party developer tool to execute.',
+          },
+          params: {
+            type: 'object',
+            properties: {},
+            description: 'Parameters passed to the tool.',
+          },
+        },
+        required: ['toolName'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_extensions_install',
+      description:
+        'Install an unpacked Chrome extension from an absolute local directory and return its id. The extension stays loaded until it is uninstalled or the browser closes.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: 'Absolute path to the unpacked extension directory.',
+          },
+        },
+        required: ['path'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_extensions_list',
+      description:
+        'List unpacked extensions loaded in the browser with id, name, version, path and enabled state. Uses the experimental Extensions CDP domain; extensions installed from the Web Store are not included.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_extensions_reload',
+      description:
+        'Reload an unpacked extension by id: look up its load path, uninstall it, then install it again. Fails with NOT_FOUND when the id is not currently loaded.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Id of the extension to reload.',
+          },
+        },
+        required: ['id'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_extensions_trigger_action',
+      description:
+        'Trigger the default toolbar action of an extension by id, as if the user clicked its action button.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Id of the extension whose action should run.',
+          },
+        },
+        required: ['id'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_extensions_uninstall',
+      description:
+        "Uninstall a loaded unpacked extension by id. Unloading changes browser state; the extension's files on disk are left untouched.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Id of the extension to uninstall.',
+          },
+        },
+        required: ['id'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_fill',
+      description:
+        'Set the value of an input, textarea, or select (option matched by value or text) or replace contenteditable text, addressed by uid. Dispatches input and change events; unsupported elements return ok=false instead of failing.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: {
+            type: 'string',
+            description: 'Accessibility uid from the latest devtools_snapshot.',
+          },
+          value: {
+            type: 'string',
+            description: 'Value to assign; select options are matched by value first, then text.',
+          },
+        },
+        required: ['uid', 'value'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_fill_form',
+      description:
+        'Fill several elements in one call, each addressed by an accessibility uid. Returns per-element results; a failing field does not abort the remaining fields.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          elements: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                uid: {
+                  type: 'string',
+                  description: 'Accessibility uid from devtools_snapshot.',
+                },
+                value: {
+                  type: 'string',
+                  description: 'Value to assign to the element.',
+                },
+              },
+              required: ['uid', 'value'],
+            },
+            description: 'Non-empty list of {uid, value} pairs to fill.',
+          },
+        },
+        required: ['elements'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_get_console_message',
+      description:
+        'Fetch one captured console message by id. Ids come from console_get_logs and are assigned when a message is captured; console monitoring must have been enabled with console_monitor first.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Stable console message id from console_get_logs, for example "msg-3".',
+          },
+          includeArgs: {
+            type: 'boolean',
+            description: 'Include the evaluated argument values captured with the message.',
+            default: false,
+          },
+          includeStackTrace: {
+            type: 'boolean',
+            description: 'Include the captured stack trace frames.',
+            default: false,
+          },
+        },
+        required: ['id'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_get_css_styles',
+      description:
+        'Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The computed style is truncated to 200 entries.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: {
+            type: 'string',
+            description: 'Accessibility node uid resolved earlier in this session',
+          },
+          selector: {
+            type: 'string',
+            description: 'CSS selector for the target element',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_hover',
+      description:
+        'Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI. Requires a uid from the latest snapshot.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: {
+            type: 'string',
+            description: 'Accessibility uid from the latest devtools_snapshot.',
+          },
+        },
+        required: ['uid'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_lighthouse_audit',
+      description:
+        'Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under artifacts/reports. Requires the optional lighthouse and chrome-launcher packages; the audit does not touch the active browser page.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: {
+            type: 'string',
+            description: 'http or https URL to audit',
+          },
+          categories: {
+            type: 'array',
+            items: {
+              type: 'string',
+              enum: ['performance', 'accessibility', 'best-practices', 'seo', 'pwa'],
+            },
+            description: "Lighthouse categories to run (default ['performance'])",
+          },
+          formFactor: {
+            type: 'string',
+            enum: ['mobile', 'desktop'],
+            description: 'Emulated device form factor',
+            default: 'mobile',
+          },
+          outputDir: {
+            type: 'string',
+            description: 'Report directory under the project root (default artifacts/reports)',
+          },
+          timeoutMs: {
+            type: 'number',
+            description: 'Overall audit budget in milliseconds',
+            default: 120000,
+            minimum: 1000,
+            maximum: 600000,
+          },
+        },
+        required: ['url'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_list_3p_tools',
+      description:
+        "List third-party developer tools registered on the page through the 'devtoolstooldiscovery' DOM event. Runs an in-page script and returns tool groups with JSON input schemas (functions stripped).",
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_performance_insight',
+      description:
+        'Summarize a saved Chrome trace into deterministic insights: long tasks, layout shifts, render-blocking and third-party resources, cache hit ratio, LCP phases, and DOM size. Pass traceEvents inline, or tracePath for a JSON trace under the project root or system temp directory; tracePath takes precedence when both are present.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tracePath: {
+            type: 'string',
+            description:
+              'Trace JSON path, relative to the project root or absolute within allowed output roots',
+          },
+          traceEvents: {
+            type: 'array',
+            items: {
+              type: 'object',
+            },
+            description: 'Inline trace events as an alternative to tracePath',
+          },
+          insights: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description: 'Restrict the response to these insight ids',
+          },
+          topN: {
+            type: 'number',
+            description: 'Maximum entries per ranked list',
+            default: 10,
+            minimum: 1,
+            maximum: 100,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_pwa_install',
+      description:
+        'Install a Progressive Web App by manifest id through the experimental PWA CDP domain, without an install prompt. An optional display mode is applied after install; CDP installs otherwise default to browser mode.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          manifestId: {
+            type: 'string',
+            description:
+              'Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).',
+          },
+          installUrlOrBundleUrl: {
+            type: 'string',
+            description:
+              'Location of the app or bundle: the page URL for a normal site, or a file/http(s) signed web bundle for an Isolated Web App. Omit to install from the manifest id.',
+          },
+          displayMode: {
+            type: 'string',
+            enum: ['browser', 'standalone'],
+            description:
+              'Display preference applied after install: "standalone" opens an app window, "browser" opens a tab.',
+          },
+        },
+        required: ['manifestId'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_pwa_launch',
+      description:
+        'Launch an installed PWA by manifest id using its saved display mode and return the created target id. Optionally opens a specific URL inside the app.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          manifestId: {
+            type: 'string',
+            description:
+              'Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).',
+          },
+          url: {
+            type: 'string',
+            description: 'URL inside the app to open instead of the default start URL.',
+          },
+        },
+        required: ['manifestId'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_pwa_os_app_state',
+      description:
+        'Read the OS integration state of an installed PWA: badge count and registered file handlers, identified by manifest id.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          manifestId: {
+            type: 'string',
+            description:
+              'Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).',
+          },
+        },
+        required: ['manifestId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_pwa_uninstall',
+      description:
+        'Uninstall a PWA by manifest id and close any open app windows. Fails when the app is not installed.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          manifestId: {
+            type: 'string',
+            description:
+              'Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).',
+          },
+        },
+        required: ['manifestId'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_screencast_start',
+      description:
+        'Start capturing page frames over a persistent CDP session and buffer them in memory. Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to persist the frames as a JSON artifact. Requires an active page.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          format: {
+            type: 'string',
+            enum: ['jpeg', 'png'],
+            description: 'Frame image format',
+            default: 'jpeg',
+          },
+          quality: {
+            type: 'number',
+            description: 'JPEG quality (0-100)',
+            default: 70,
+            minimum: 0,
+            maximum: 100,
+          },
+          maxWidth: {
+            type: 'number',
+            description: 'Maximum frame width in pixels',
+            minimum: 1,
+          },
+          maxHeight: {
+            type: 'number',
+            description: 'Maximum frame height in pixels',
+            minimum: 1,
+          },
+          everyNthFrame: {
+            type: 'number',
+            description: 'Capture every Nth frame',
+            default: 1,
+            minimum: 1,
+            maximum: 1000,
+          },
+          maxFrames: {
+            type: 'number',
+            description: 'Stop automatically after this many frames',
+            default: 300,
+            minimum: 1,
+            maximum: 10000,
+          },
+          durationMs: {
+            type: 'number',
+            description: 'Stop automatically after this many milliseconds',
+            minimum: 1,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_screencast_stop',
+      description:
+        'Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures. Without recordingId every active recording is stopped. Unknown recording ids are rejected.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          recordingId: {
+            type: 'string',
+            description: 'Recording to stop. Omit to stop every active recording.',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_snapshot',
+      description:
+        'Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          selector: {
+            type: 'string',
+            description: 'CSS selector for a subtree snapshot; omit to snapshot the whole tree.',
+          },
+          interactiveOnly: {
+            type: 'boolean',
+            description: 'Only return nodes with interactive roles.',
+            default: false,
+          },
+          maxNodes: {
+            type: 'number',
+            description: 'Maximum number of nodes to return.',
+            default: 300,
+            minimum: 1,
+            maximum: 5000,
+          },
+          includeBox: {
+            type: 'boolean',
+            description:
+              'Attach layout boxes from DOM.getBoxModel (one CDP call per node, capped at 100).',
+            default: false,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_wait_for',
+      description:
+        'Poll the page until one of the given texts matches an element accessible name exactly or appears in the body text. Set visible to also require layout; the call fails with TIMEOUT when the deadline passes.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description: 'Non-empty list of texts; case-sensitive.',
+          },
+          visible: {
+            type: 'boolean',
+            description: 'Only count the text when the matching content is rendered.',
+            default: false,
+          },
+          timeoutMs: {
+            type: 'number',
+            description: 'Overall timeout in milliseconds.',
+            default: 10000,
+            minimum: 1,
+            maximum: 120000,
+          },
+          pollMs: {
+            type: 'number',
+            description: 'Delay between polls in milliseconds.',
+            default: 200,
+            minimum: 1,
+            maximum: 5000,
+          },
+        },
+        required: ['text'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_webauthn_configure',
+      description:
+        'Enable or disable virtual WebAuthn authenticators for the page. Enabling installs one authenticator with automatic presence simulation; disabling removes all authenticators. The experimental WebAuthn CDP domain is required.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          enabled: {
+            type: 'boolean',
+            description: 'Set false to remove all virtual authenticators from the page.',
+          },
+          protocol: {
+            type: 'string',
+            enum: ['ctap2', 'u2f'],
+            description: 'Authenticator protocol. Default: ctap2.',
+          },
+          transport: {
+            type: 'string',
+            enum: ['internal', 'usb', 'nfc', 'ble', 'hybrid'],
+            description:
+              '"internal" is a platform authenticator (Touch ID, Windows Hello); the others are roaming security keys. Default: internal.',
+          },
+          hasResidentKey: {
+            type: 'boolean',
+            description:
+              'Whether the authenticator can store discoverable credentials (passkeys). Default: true; always false for u2f.',
+          },
+          hasUserVerification: {
+            type: 'boolean',
+            description:
+              'Whether the authenticator supports user verification (PIN or biometrics). Default: true; always false for u2f.',
+          },
+          isUserVerified: {
+            type: 'boolean',
+            description: 'Whether user verification succeeds. Default: true.',
+          },
+        },
+        required: ['enabled'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_webmcp_execute_tool',
+      description:
+        'Invoke a WebMCP tool by name and wait for its completion, returning status, output and error. Call devtools_webmcp_list_tools first so the cached tool id is used; invocations time out after 30 seconds.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          toolName: {
+            type: 'string',
+            description: 'Name of the WebMCP tool to invoke.',
+          },
+          input: {
+            type: 'object',
+            properties: {},
+            description: 'Input parameters matching the tool input schema.',
+          },
+        },
+        required: ['toolName'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_webmcp_list_tools',
+      description:
+        'List the WebMCP tools the page currently exposes with id, name, description and input schema. Enables the experimental WebMCP domain for about 500ms and caches the result for devtools_webmcp_execute_tool.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'dex_scan_file',
       description:
         'Scan a binary/memory-dump file for DEX or CompactDex magic and optionally extract hits.',
@@ -28646,6 +29681,49 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'v8_heap_duplicate_strings',
+      description:
+        'Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Reads the in-memory snapshot cache only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          minCount: {
+            type: 'number',
+            description: 'Minimum occurrences per value (default 2, min 1)',
+            default: 2,
+            minimum: 1,
+          },
+          minSize: {
+            type: 'number',
+            description: 'Minimum per-occurrence string size in bytes (default 64)',
+            default: 64,
+            minimum: 0,
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum groups to return (default 50, max 500)',
+            default: 50,
+            minimum: 1,
+            maximum: 500,
+          },
+        },
+        required: ['snapshotId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+  },
+  {
+    tool: {
       name: 'v8_heap_find_leaks',
       description:
         'Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects.',
@@ -28858,6 +29936,48 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'v8_heap_snapshot_edges',
+      description:
+        "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Reads the in-memory snapshot cache only — capture a snapshot in this session first.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          nodeId: {
+            type: 'number',
+            description: 'Node ID from a class histogram, leak candidate, or retainer chain',
+          },
+          direction: {
+            type: 'string',
+            enum: ['out', 'in'],
+            description:
+              'Edge direction: out (references held by the node, default) or in (references to the node)',
+            default: 'out',
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum edges to return (default 100, max 1000)',
+            default: 100,
+            minimum: 1,
+            maximum: 1000,
+          },
+        },
+        required: ['snapshotId', 'nodeId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
+  },
+  {
+    tool: {
       name: 'v8_heap_snapshot_export',
       description:
         'Export a heap snapshot as a complete .heapsnapshot JSON file under artifacts/heap-snapshots/, loadable by the Chrome DevTools Memory panel. The file path is returned; the snapshot content is written to disk, not injected into the response (it can be very large).',
@@ -28909,6 +30029,34 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'v8-inspector',
     sceneKeywords: ['snapshots taken so far', 'list heap dumps', 'list the heap snapshots'],
+  },
+  {
+    tool: {
+      name: 'v8_heap_snapshot_node',
+      description:
+        'Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the "(Detached …)" name marker. Reads the in-memory snapshot cache only — capture a snapshot in this session first.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          snapshotId: {
+            type: 'string',
+            description: 'Snapshot ID from v8_heap_snapshot_capture',
+          },
+          nodeId: {
+            type: 'number',
+            description: 'Node ID to inspect',
+          },
+        },
+        required: ['snapshotId', 'nodeId'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'v8-inspector',
   },
   {
     tool: {

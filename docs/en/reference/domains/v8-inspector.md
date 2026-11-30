@@ -20,7 +20,7 @@ V8 inspector domain providing heap snapshot analysis, CPU profiling, and memory 
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## Full tool list (21)
+## Full tool list (24)
 
 | Tool | Description |
 | --- | --- |
@@ -45,3 +45,6 @@ V8 inspector domain providing heap snapshot analysis, CPU profiling, and memory 
 | `v8_heap_snapshot_list` | List V8 heap snapshots — both in-memory (current session) and persisted to artifacts/heap-snapshots/ (survive a server restart). Reports id, capture time, size, source (in-memory/persisted), simulated flag, and expiry status, plus aggregate stats. Snapshot payloads are NOT returned (only metadata). |
 | `v8_heap_snapshot_delete` | Delete persisted V8 heap snapshot artifact files (.heapsnapshot data + .meta.json sidecar) and drop the matching in-memory cache entry. Use deleteAll=true to remove every persisted snapshot. Does not affect the live V8 heap. |
 | `v8_heap_snapshot_export` | Export a heap snapshot as a complete .heapsnapshot JSON file under artifacts/heap-snapshots/, loadable by the Chrome DevTools Memory panel. The file path is returned; the snapshot content is written to disk, not injected into the response (it can be very large). |
+| `v8_heap_snapshot_edges` | List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Reads the in-memory snapshot cache only — capture a snapshot in this session first. |
+| `v8_heap_snapshot_node` | Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the "(Detached …)" name marker. Reads the in-memory snapshot cache only — capture a snapshot in this session first. |
+| `v8_heap_duplicate_strings` | Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Reads the in-memory snapshot cache only. |

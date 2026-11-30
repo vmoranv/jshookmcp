@@ -20,7 +20,7 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 - v8-inspector + browser
 - v8-inspector + debugger
 
-## 工具清单（21）
+## 工具清单（24）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -45,3 +45,6 @@ V8 检查器域，提供堆快照分析、CPU 分析和内存检查。
 | `v8_heap_snapshot_list` | 列出 V8 堆快照——包括内存中的（当前会话）和已持久化到 artifacts/heap-snapshots/ 的（可在服务器重启后保留）。报告 id、捕获时间、大小、来源（内存/持久化）、模拟标志和过期状态，以及汇总统计。不返回快照负载本身（仅元数据）。 |
 | `v8_heap_snapshot_delete` | 删除已持久化的 V8 堆快照产物文件（.heapsnapshot 数据 + .meta.json 附属文件）并丢弃对应的内存缓存条目。使用 deleteAll=true 可删除所有持久化快照。不影响实时 V8 堆。 |
 | `v8_heap_snapshot_export` | 将堆快照导出为完整的 .heapsnapshot JSON 文件，存放在 artifacts/heap-snapshots/ 下，可被 Chrome DevTools Memory 面板加载。返回文件路径；快照内容写入磁盘而非注入响应体（因为可能非常大）。 |
+| `v8_heap_snapshot_edges` | 列出已捕获堆快照中某个节点的边：出向引用（direction=out，默认）或使其存活的入向引用（direction=in）。出向行以边标签作为 toName、目标节点类名作为 toClassName；入向行包含 fromNodeId/fromName/fromClassName。仅读取内存中的快照缓存——请先在本会话捕获快照。 |
+| `v8_heap_snapshot_node` | 检查单个堆快照节点：名称、className、类型、浅层与保留大小、入/出向边计数、前 20 条出向边，以及根据 "(Detached …)" 名称标记推导的 detachedDOMTree 标志。仅读取内存中的快照缓存——请先在本会话捕获快照。 |
+| `v8_heap_duplicate_strings` | 查找已捕获堆快照中重复的字符串值。按值分组字符串节点（string、concatenated string、sliced string），保留出现次数至少 minCount 且单个大小至少 minSize 字节的组，并按总浅层大小排序。超过 200 字符的值返回 200 字符前缀及其真实长度。仅读取内存中的快照缓存。 |

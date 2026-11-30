@@ -14,6 +14,7 @@ export const referenceSidebarItems: DefaultTheme.SidebarItem[] = [
   { text: '跨域关联', link: '/reference/domains/cross-domain' },
   { text: 'Dart 检查', link: '/reference/domains/dart-inspector' },
   { text: '调试器', link: '/reference/domains/debugger' },
+  { text: 'DevTools', link: '/reference/domains/devtools' },
   { text: '编码', link: '/reference/domains/encoding' },
   { text: '漏洞开发', link: '/reference/domains/exploit-dev' },
   { text: '扩展注册', link: '/reference/domains/extension-registry' },

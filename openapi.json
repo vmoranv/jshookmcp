@@ -6552,6 +6552,607 @@
         "required": ["action"],
         "type": "object"
       },
+      "devtools_devtools_cdp_send": {
+        "properties": {
+          "allowDestructive": {
+            "default": false,
+            "description": "Permit state-changing methods from the destructive allowlist (storage clearing, emulation overrides, extension install/uninstall, ...)",
+            "type": "boolean"
+          },
+          "method": {
+            "description": "Fully-qualified CDP method, e.g. \"Accessibility.getFullAXTree\"",
+            "type": "string"
+          },
+          "params": {
+            "description": "CDP method parameters as a JSON object",
+            "properties": {},
+            "type": "object"
+          },
+          "timeoutMs": {
+            "default": 15000,
+            "description": "Command timeout in milliseconds",
+            "maximum": 120000,
+            "minimum": 100,
+            "type": "number"
+          }
+        },
+        "required": ["method"],
+        "type": "object"
+      },
+      "devtools_devtools_click": {
+        "properties": {
+          "button": {
+            "default": "left",
+            "description": "Mouse button to click.",
+            "enum": ["left", "right", "middle"],
+            "type": "string"
+          },
+          "dblClick": {
+            "default": false,
+            "description": "Send a double click instead of a single click.",
+            "type": "boolean"
+          },
+          "uid": {
+            "description": "Accessibility uid from the latest devtools_snapshot.",
+            "type": "string"
+          },
+          "x": {
+            "description": "Viewport x coordinate; use together with y when no uid is given.",
+            "type": "number"
+          },
+          "y": {
+            "description": "Viewport y coordinate; use together with x when no uid is given.",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_close_page": {
+        "properties": {
+          "pageId": {
+            "description": "0-based index among open page targets; omit to close the active page.",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_drag": {
+        "properties": {
+          "fromUid": {
+            "description": "Accessibility uid of the drag start element.",
+            "type": "string"
+          },
+          "steps": {
+            "default": 10,
+            "description": "Number of interpolated mouse-move events.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+          },
+          "toUid": {
+            "description": "Accessibility uid of the drag end element.",
+            "type": "string"
+          }
+        },
+        "required": ["fromUid", "toUid"],
+        "type": "object"
+      },
+      "devtools_devtools_emulate": {
+        "properties": {
+          "colorScheme": {
+            "default": "auto",
+            "description": "Emulated prefers-color-scheme",
+            "enum": ["dark", "light", "auto"],
+            "type": "string"
+          },
+          "cpuThrottlingRate": {
+            "description": "CPU slowdown multiplier (1 = no throttling)",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "number"
+          },
+          "extraHttpHeaders": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Extra HTTP headers applied to every request. Omit to clear all overrides.",
+            "type": "object"
+          },
+          "forcedColors": {
+            "default": "auto",
+            "description": "Emulated forced-colors mode",
+            "enum": ["active", "none", "auto"],
+            "type": "string"
+          },
+          "geolocation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "properties": {
+                  "accuracy": {
+                    "description": "Accuracy in meters",
+                    "type": "number"
+                  },
+                  "latitude": {
+                    "description": "Latitude in degrees (-90..90)",
+                    "type": "number"
+                  },
+                  "longitude": {
+                    "description": "Longitude in degrees (-180..180)",
+                    "type": "number"
+                  }
+                },
+                "required": ["latitude", "longitude"],
+                "type": "object"
+              }
+            ],
+            "description": "Geolocation override as \"latitude,longitude\" or an object with latitude, longitude and optional accuracy. Omit to clear."
+          },
+          "locale": {
+            "description": "Locale identifier, e.g. \"fr-FR\". Omit to clear.",
+            "type": "string"
+          },
+          "scriptExecutionDisabled": {
+            "default": false,
+            "description": "Disable JavaScript execution on the page",
+            "type": "boolean"
+          },
+          "timezone": {
+            "description": "IANA timezone identifier, e.g. \"Europe/Paris\". Omit to clear.",
+            "type": "string"
+          },
+          "touch": {
+            "default": false,
+            "description": "Enable touch emulation with 5 touch points",
+            "type": "boolean"
+          },
+          "visionDeficiency": {
+            "default": "none",
+            "description": "Emulated vision deficiency",
+            "enum": [
+              "none",
+              "blurredVision",
+              "reducedContrast",
+              "deuteranopia",
+              "protanopia",
+              "tritanopia",
+              "achromatopsia"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_execute_3p_tool": {
+        "properties": {
+          "params": {
+            "description": "Parameters passed to the tool.",
+            "properties": {},
+            "type": "object"
+          },
+          "toolName": {
+            "description": "Name of the third-party developer tool to execute.",
+            "type": "string"
+          }
+        },
+        "required": ["toolName"],
+        "type": "object"
+      },
+      "devtools_devtools_extensions_install": {
+        "properties": {
+          "path": {
+            "description": "Absolute path to the unpacked extension directory.",
+            "type": "string"
+          }
+        },
+        "required": ["path"],
+        "type": "object"
+      },
+      "devtools_devtools_extensions_list": {
+        "properties": {},
+        "type": "object"
+      },
+      "devtools_devtools_extensions_reload": {
+        "properties": {
+          "id": {
+            "description": "Id of the extension to reload.",
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "type": "object"
+      },
+      "devtools_devtools_extensions_trigger_action": {
+        "properties": {
+          "id": {
+            "description": "Id of the extension whose action should run.",
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "type": "object"
+      },
+      "devtools_devtools_extensions_uninstall": {
+        "properties": {
+          "id": {
+            "description": "Id of the extension to uninstall.",
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "type": "object"
+      },
+      "devtools_devtools_fill": {
+        "properties": {
+          "uid": {
+            "description": "Accessibility uid from the latest devtools_snapshot.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Value to assign; select options are matched by value first, then text.",
+            "type": "string"
+          }
+        },
+        "required": ["uid", "value"],
+        "type": "object"
+      },
+      "devtools_devtools_fill_form": {
+        "properties": {
+          "elements": {
+            "description": "Non-empty list of {uid, value} pairs to fill.",
+            "items": {
+              "properties": {
+                "uid": {
+                  "description": "Accessibility uid from devtools_snapshot.",
+                  "type": "string"
+                },
+                "value": {
+                  "description": "Value to assign to the element.",
+                  "type": "string"
+                }
+              },
+              "required": ["uid", "value"],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["elements"],
+        "type": "object"
+      },
+      "devtools_devtools_get_console_message": {
+        "properties": {
+          "id": {
+            "description": "Stable console message id from console_get_logs, for example \"msg-3\".",
+            "type": "string"
+          },
+          "includeArgs": {
+            "default": false,
+            "description": "Include the evaluated argument values captured with the message.",
+            "type": "boolean"
+          },
+          "includeStackTrace": {
+            "default": false,
+            "description": "Include the captured stack trace frames.",
+            "type": "boolean"
+          }
+        },
+        "required": ["id"],
+        "type": "object"
+      },
+      "devtools_devtools_get_css_styles": {
+        "properties": {
+          "selector": {
+            "description": "CSS selector for the target element",
+            "type": "string"
+          },
+          "uid": {
+            "description": "Accessibility node uid resolved earlier in this session",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_hover": {
+        "properties": {
+          "uid": {
+            "description": "Accessibility uid from the latest devtools_snapshot.",
+            "type": "string"
+          }
+        },
+        "required": ["uid"],
+        "type": "object"
+      },
+      "devtools_devtools_lighthouse_audit": {
+        "properties": {
+          "categories": {
+            "description": "Lighthouse categories to run (default ['performance'])",
+            "items": {
+              "enum": ["performance", "accessibility", "best-practices", "seo", "pwa"],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "formFactor": {
+            "default": "mobile",
+            "description": "Emulated device form factor",
+            "enum": ["mobile", "desktop"],
+            "type": "string"
+          },
+          "outputDir": {
+            "description": "Report directory under the project root (default artifacts/reports)",
+            "type": "string"
+          },
+          "timeoutMs": {
+            "default": 120000,
+            "description": "Overall audit budget in milliseconds",
+            "maximum": 600000,
+            "minimum": 1000,
+            "type": "number"
+          },
+          "url": {
+            "description": "http or https URL to audit",
+            "type": "string"
+          }
+        },
+        "required": ["url"],
+        "type": "object"
+      },
+      "devtools_devtools_list_3p_tools": {
+        "properties": {},
+        "type": "object"
+      },
+      "devtools_devtools_performance_insight": {
+        "properties": {
+          "insights": {
+            "description": "Restrict the response to these insight ids",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "topN": {
+            "default": 10,
+            "description": "Maximum entries per ranked list",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+          },
+          "traceEvents": {
+            "description": "Inline trace events as an alternative to tracePath",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tracePath": {
+            "description": "Trace JSON path, relative to the project root or absolute within allowed output roots",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_pwa_install": {
+        "properties": {
+          "displayMode": {
+            "description": "Display preference applied after install: \"standalone\" opens an app window, \"browser\" opens a tab.",
+            "enum": ["browser", "standalone"],
+            "type": "string"
+          },
+          "installUrlOrBundleUrl": {
+            "description": "Location of the app or bundle: the page URL for a normal site, or a file/http(s) signed web bundle for an Isolated Web App. Omit to install from the manifest id.",
+            "type": "string"
+          },
+          "manifestId": {
+            "description": "Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).",
+            "type": "string"
+          }
+        },
+        "required": ["manifestId"],
+        "type": "object"
+      },
+      "devtools_devtools_pwa_launch": {
+        "properties": {
+          "manifestId": {
+            "description": "Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).",
+            "type": "string"
+          },
+          "url": {
+            "description": "URL inside the app to open instead of the default start URL.",
+            "type": "string"
+          }
+        },
+        "required": ["manifestId"],
+        "type": "object"
+      },
+      "devtools_devtools_pwa_os_app_state": {
+        "properties": {
+          "manifestId": {
+            "description": "Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).",
+            "type": "string"
+          }
+        },
+        "required": ["manifestId"],
+        "type": "object"
+      },
+      "devtools_devtools_pwa_uninstall": {
+        "properties": {
+          "manifestId": {
+            "description": "Manifest id of the web app: the resolved `id` member of its manifest (defaults to the resolved `start_url` when omitted).",
+            "type": "string"
+          }
+        },
+        "required": ["manifestId"],
+        "type": "object"
+      },
+      "devtools_devtools_screencast_start": {
+        "properties": {
+          "durationMs": {
+            "description": "Stop automatically after this many milliseconds",
+            "minimum": 1,
+            "type": "number"
+          },
+          "everyNthFrame": {
+            "default": 1,
+            "description": "Capture every Nth frame",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "format": {
+            "default": "jpeg",
+            "description": "Frame image format",
+            "enum": ["jpeg", "png"],
+            "type": "string"
+          },
+          "maxFrames": {
+            "default": 300,
+            "description": "Stop automatically after this many frames",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxHeight": {
+            "description": "Maximum frame height in pixels",
+            "minimum": 1,
+            "type": "number"
+          },
+          "maxWidth": {
+            "description": "Maximum frame width in pixels",
+            "minimum": 1,
+            "type": "number"
+          },
+          "quality": {
+            "default": 70,
+            "description": "JPEG quality (0-100)",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_screencast_stop": {
+        "properties": {
+          "recordingId": {
+            "description": "Recording to stop. Omit to stop every active recording.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_snapshot": {
+        "properties": {
+          "includeBox": {
+            "default": false,
+            "description": "Attach layout boxes from DOM.getBoxModel (one CDP call per node, capped at 100).",
+            "type": "boolean"
+          },
+          "interactiveOnly": {
+            "default": false,
+            "description": "Only return nodes with interactive roles.",
+            "type": "boolean"
+          },
+          "maxNodes": {
+            "default": 300,
+            "description": "Maximum number of nodes to return.",
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "selector": {
+            "description": "CSS selector for a subtree snapshot; omit to snapshot the whole tree.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_wait_for": {
+        "properties": {
+          "pollMs": {
+            "default": 200,
+            "description": "Delay between polls in milliseconds.",
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "text": {
+            "description": "Non-empty list of texts; case-sensitive.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timeoutMs": {
+            "default": 10000,
+            "description": "Overall timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "visible": {
+            "default": false,
+            "description": "Only count the text when the matching content is rendered.",
+            "type": "boolean"
+          }
+        },
+        "required": ["text"],
+        "type": "object"
+      },
+      "devtools_devtools_webauthn_configure": {
+        "properties": {
+          "enabled": {
+            "description": "Set false to remove all virtual authenticators from the page.",
+            "type": "boolean"
+          },
+          "hasResidentKey": {
+            "description": "Whether the authenticator can store discoverable credentials (passkeys). Default: true; always false for u2f.",
+            "type": "boolean"
+          },
+          "hasUserVerification": {
+            "description": "Whether the authenticator supports user verification (PIN or biometrics). Default: true; always false for u2f.",
+            "type": "boolean"
+          },
+          "isUserVerified": {
+            "description": "Whether user verification succeeds. Default: true.",
+            "type": "boolean"
+          },
+          "protocol": {
+            "description": "Authenticator protocol. Default: ctap2.",
+            "enum": ["ctap2", "u2f"],
+            "type": "string"
+          },
+          "transport": {
+            "description": "\"internal\" is a platform authenticator (Touch ID, Windows Hello); the others are roaming security keys. Default: internal.",
+            "enum": ["internal", "usb", "nfc", "ble", "hybrid"],
+            "type": "string"
+          }
+        },
+        "required": ["enabled"],
+        "type": "object"
+      },
+      "devtools_devtools_webmcp_execute_tool": {
+        "properties": {
+          "input": {
+            "description": "Input parameters matching the tool input schema.",
+            "properties": {},
+            "type": "object"
+          },
+          "toolName": {
+            "description": "Name of the WebMCP tool to invoke.",
+            "type": "string"
+          }
+        },
+        "required": ["toolName"],
+        "type": "object"
+      },
+      "devtools_devtools_webmcp_list_tools": {
+        "properties": {},
+        "type": "object"
+      },
       "encoding_binary_decode": {
         "properties": {
           "data": {
@@ -18364,6 +18965,35 @@
         "required": ["beforeSnapshotId", "afterSnapshotId"],
         "type": "object"
       },
+      "v8_inspector_v8_heap_duplicate_strings": {
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "Maximum groups to return (default 50, max 500)",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "number"
+          },
+          "minCount": {
+            "default": 2,
+            "description": "Minimum occurrences per value (default 2, min 1)",
+            "minimum": 1,
+            "type": "number"
+          },
+          "minSize": {
+            "default": 64,
+            "description": "Minimum per-occurrence string size in bytes (default 64)",
+            "minimum": 0,
+            "type": "number"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId"],
+        "type": "object"
+      },
       "v8_inspector_v8_heap_find_leaks": {
         "properties": {
           "maxResults": {
@@ -18478,6 +19108,33 @@
         },
         "type": "object"
       },
+      "v8_inspector_v8_heap_snapshot_edges": {
+        "properties": {
+          "direction": {
+            "default": "out",
+            "description": "Edge direction: out (references held by the node, default) or in (references to the node)",
+            "enum": ["out", "in"],
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Maximum edges to return (default 100, max 1000)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "nodeId": {
+            "description": "Node ID from a class histogram, leak candidate, or retainer chain",
+            "type": "number"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId", "nodeId"],
+        "type": "object"
+      },
       "v8_inspector_v8_heap_snapshot_export": {
         "properties": {
           "snapshotId": {
@@ -18499,6 +19156,20 @@
             "type": "number"
           }
         },
+        "type": "object"
+      },
+      "v8_inspector_v8_heap_snapshot_node": {
+        "properties": {
+          "nodeId": {
+            "description": "Node ID to inspect",
+            "type": "number"
+          },
+          "snapshotId": {
+            "description": "Snapshot ID from v8_heap_snapshot_capture",
+            "type": "string"
+          }
+        },
+        "required": ["snapshotId", "nodeId"],
         "type": "object"
       },
       "v8_inspector_v8_heap_stats": {
@@ -27563,6 +28234,936 @@
         "x-domain": "debugger"
       }
     },
+    "/devtools/devtools_cdp_send": {
+      "post": {
+        "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
+        "operationId": "devtools_cdp_send",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_cdp_send"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Send a raw Chrome DevTools Protocol command to the active page and return the result.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_click": {
+      "post": {
+        "description": "Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events.",
+        "operationId": "devtools_click",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_click"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Click an element addressed by an accessibility uid, or by viewport coordinates.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_close_page": {
+      "post": {
+        "description": "Close the active page, or one page target by its 0-based index in Target.getTargets order. Closing the active page ends the current tab and invalidates its snapshot uids.",
+        "operationId": "devtools_close_page",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_close_page"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Close the active page, or one page target by its 0-based index in Target.getTargets order.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_drag": {
+      "post": {
+        "description": "Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.",
+        "operationId": "devtools_drag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_drag"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Drag from one element to another, interpolating mouse moves between their centers while holding the left button.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_emulate": {
+      "post": {
+        "description": "Replace the active page emulation overrides: color scheme, forced colors, CPU throttling, geolocation, extra HTTP headers, timezone, locale, vision deficiency, touch and script execution. Every call resets all unspecified settings to browser defaults, so one call fully defines the emulated environment. Requires an active page.",
+        "operationId": "devtools_emulate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_emulate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Replace the active page emulation overrides: color scheme, forced colors, CPU throttling, geolocation, extra HTTP hea...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_execute_3p_tool": {
+      "post": {
+        "description": "Execute a third-party developer tool discovered through 'devtoolstooldiscovery' and return its serialized result. Non-serializable results fall back to a string representation. Fails with NOT_FOUND when the page does not expose the tool.",
+        "operationId": "devtools_execute_3p_tool",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_execute_3p_tool"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Execute a third-party developer tool discovered through 'devtoolstooldiscovery' and return its serialized result.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_extensions_install": {
+      "post": {
+        "description": "Install an unpacked Chrome extension from an absolute local directory and return its id. The extension stays loaded until it is uninstalled or the browser closes.",
+        "operationId": "devtools_extensions_install",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_extensions_install"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Install an unpacked Chrome extension from an absolute local directory and return its id.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_extensions_list": {
+      "post": {
+        "description": "List unpacked extensions loaded in the browser with id, name, version, path and enabled state. Uses the experimental Extensions CDP domain; extensions installed from the Web Store are not included.",
+        "operationId": "devtools_extensions_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_extensions_list"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "List unpacked extensions loaded in the browser with id, name, version, path and enabled state.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_extensions_reload": {
+      "post": {
+        "description": "Reload an unpacked extension by id: look up its load path, uninstall it, then install it again. Fails with NOT_FOUND when the id is not currently loaded.",
+        "operationId": "devtools_extensions_reload",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_extensions_reload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Reload an unpacked extension by id: look up its load path, uninstall it, then install it again.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_extensions_trigger_action": {
+      "post": {
+        "description": "Trigger the default toolbar action of an extension by id, as if the user clicked its action button.",
+        "operationId": "devtools_extensions_trigger_action",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_extensions_trigger_action"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Trigger the default toolbar action of an extension by id, as if the user clicked its action button.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_extensions_uninstall": {
+      "post": {
+        "description": "Uninstall a loaded unpacked extension by id. Unloading changes browser state; the extension's files on disk are left untouched.",
+        "operationId": "devtools_extensions_uninstall",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_extensions_uninstall"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Uninstall a loaded unpacked extension by id.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_fill": {
+      "post": {
+        "description": "Set the value of an input, textarea, or select (option matched by value or text) or replace contenteditable text, addressed by uid. Dispatches input and change events; unsupported elements return ok=false instead of failing.",
+        "operationId": "devtools_fill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_fill"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Set the value of an input, textarea, or select (option matched by value or text) or replace contenteditable text, add...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_fill_form": {
+      "post": {
+        "description": "Fill several elements in one call, each addressed by an accessibility uid. Returns per-element results; a failing field does not abort the remaining fields.",
+        "operationId": "devtools_fill_form",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_fill_form"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Fill several elements in one call, each addressed by an accessibility uid.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_get_console_message": {
+      "post": {
+        "description": "Fetch one captured console message by id. Ids come from console_get_logs and are assigned when a message is captured; console monitoring must have been enabled with console_monitor first.",
+        "operationId": "devtools_get_console_message",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_get_console_message"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Fetch one captured console message by id.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_get_css_styles": {
+      "post": {
+        "description": "Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The computed style is truncated to 200 entries.",
+        "operationId": "devtools_get_css_styles",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_get_css_styles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_hover": {
+      "post": {
+        "description": "Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI. Requires a uid from the latest snapshot.",
+        "operationId": "devtools_hover",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_hover"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_lighthouse_audit": {
+      "post": {
+        "description": "Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under artifacts/reports. Requires the optional lighthouse and chrome-launcher packages; the audit does not touch the active browser page.",
+        "operationId": "devtools_lighthouse_audit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_lighthouse_audit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under a...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_list_3p_tools": {
+      "post": {
+        "description": "List third-party developer tools registered on the page through the 'devtoolstooldiscovery' DOM event. Runs an in-page script and returns tool groups with JSON input schemas (functions stripped).",
+        "operationId": "devtools_list_3p_tools",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_list_3p_tools"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "List third-party developer tools registered on the page through the 'devtoolstooldiscovery' DOM event.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_performance_insight": {
+      "post": {
+        "description": "Summarize a saved Chrome trace into deterministic insights: long tasks, layout shifts, render-blocking and third-party resources, cache hit ratio, LCP phases, and DOM size. Pass traceEvents inline, or tracePath for a JSON trace under the project root or system temp directory; tracePath takes precedence when both are present.",
+        "operationId": "devtools_performance_insight",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_performance_insight"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Summarize a saved Chrome trace into deterministic insights: long tasks, layout shifts, render-blocking and third-part...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_pwa_install": {
+      "post": {
+        "description": "Install a Progressive Web App by manifest id through the experimental PWA CDP domain, without an install prompt. An optional display mode is applied after install; CDP installs otherwise default to browser mode.",
+        "operationId": "devtools_pwa_install",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_pwa_install"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Install a Progressive Web App by manifest id through the experimental PWA CDP domain, without an install prompt.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_pwa_launch": {
+      "post": {
+        "description": "Launch an installed PWA by manifest id using its saved display mode and return the created target id. Optionally opens a specific URL inside the app.",
+        "operationId": "devtools_pwa_launch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_pwa_launch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Launch an installed PWA by manifest id using its saved display mode and return the created target id.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_pwa_os_app_state": {
+      "post": {
+        "description": "Read the OS integration state of an installed PWA: badge count and registered file handlers, identified by manifest id.",
+        "operationId": "devtools_pwa_os_app_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_pwa_os_app_state"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read the OS integration state of an installed PWA: badge count and registered file handlers, identified by manifest id.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_pwa_uninstall": {
+      "post": {
+        "description": "Uninstall a PWA by manifest id and close any open app windows. Fails when the app is not installed.",
+        "operationId": "devtools_pwa_uninstall",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_pwa_uninstall"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Uninstall a PWA by manifest id and close any open app windows.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_screencast_start": {
+      "post": {
+        "description": "Start capturing page frames over a persistent CDP session and buffer them in memory. Stops automatically after maxFrames or durationMs; call devtools_screencast_stop to persist the frames as a JSON artifact. Requires an active page.",
+        "operationId": "devtools_screencast_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_screencast_start"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Start capturing page frames over a persistent CDP session and buffer them in memory.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_screencast_stop": {
+      "post": {
+        "description": "Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures. Without recordingId every active recording is stopped. Unknown recording ids are rejected.",
+        "operationId": "devtools_screencast_stop",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_screencast_stop"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Stop one or all active screencasts and persist the buffered frames as a JSON artifact under artifacts/captures.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_snapshot": {
+      "post": {
+        "description": "Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots.",
+        "operationId": "devtools_snapshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_snapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_wait_for": {
+      "post": {
+        "description": "Poll the page until one of the given texts matches an element accessible name exactly or appears in the body text. Set visible to also require layout; the call fails with TIMEOUT when the deadline passes.",
+        "operationId": "devtools_wait_for",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_wait_for"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Poll the page until one of the given texts matches an element accessible name exactly or appears in the body text.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_webauthn_configure": {
+      "post": {
+        "description": "Enable or disable virtual WebAuthn authenticators for the page. Enabling installs one authenticator with automatic presence simulation; disabling removes all authenticators. The experimental WebAuthn CDP domain is required.",
+        "operationId": "devtools_webauthn_configure",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_webauthn_configure"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enable or disable virtual WebAuthn authenticators for the page.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_webmcp_execute_tool": {
+      "post": {
+        "description": "Invoke a WebMCP tool by name and wait for its completion, returning status, output and error. Call devtools_webmcp_list_tools first so the cached tool id is used; invocations time out after 30 seconds.",
+        "operationId": "devtools_webmcp_execute_tool",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_webmcp_execute_tool"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Invoke a WebMCP tool by name and wait for its completion, returning status, output and error.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_webmcp_list_tools": {
+      "post": {
+        "description": "List the WebMCP tools the page currently exposes with id, name, description and input schema. Enables the experimental WebMCP domain for about 500ms and caches the result for devtools_webmcp_execute_tool.",
+        "operationId": "devtools_webmcp_list_tools",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_webmcp_list_tools"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "List the WebMCP tools the page currently exposes with id, name, description and input schema.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/encoding/binary_decode": {
       "post": {
         "description": "Decode binary payloads, transport encodings, and compressed blobs into hex, utf8, or json output.",
@@ -32066,7 +33667,7 @@
     },
     "/meta/activate_domain": {
       "post": {
-        "description": "Register every tool in a single domain at once. Use this when a task needs a whole capability area; prefer search_tools or activate_tools for a few tools, because activating a domain costs far more context. Domains: adb-bridge, core, binary-instrument, browser, canvas, coordination, cross-domain, dart-inspector, debugger, encoding, exploit-dev, extension-registry, graphql, instrumentation, maintenance, memory, mojo-ipc, native-bridge, native-emulator, network, platform, process, protocol-analysis, proxy, session, sourcemap, streaming, syscall-hook, tasks, tls-inspector, trace, transform, v8-inspector, wasm, webgpu, workflow. Activation draws on the session context budget: when full, least-recently-used tools are evicted. A domain larger than the budget returns status \"partial\" with skipped[] and a recommendedSubset — never a bare success. Use call_tool for the skipped tools; it does not need activation. Pass precheck: true to preview wouldActivate / wouldEvict without changing anything. Activated tools auto-deactivate after ttlMinutes (default 30; pass 0 for no expiry).",
+        "description": "Register every tool in a single domain at once. Use this when a task needs a whole capability area; prefer search_tools or activate_tools for a few tools, because activating a domain costs far more context. Domains: adb-bridge, core, binary-instrument, browser, canvas, coordination, cross-domain, dart-inspector, debugger, devtools, encoding, exploit-dev, extension-registry, graphql, instrumentation, maintenance, memory, mojo-ipc, native-bridge, native-emulator, network, platform, process, protocol-analysis, proxy, session, sourcemap, streaming, syscall-hook, tasks, tls-inspector, trace, transform, v8-inspector, wasm, webgpu, workflow. Activation draws on the session context budget: when full, least-recently-used tools are evicted. A domain larger than the budget returns status \"partial\" with skipped[] and a recommendedSubset — never a bare success. Use call_tool for the skipped tools; it does not need activation. Pass precheck: true to preview wouldActivate / wouldEvict without changing anything. Activated tools auto-deactivate after ttlMinutes (default 30; pass 0 for no expiry).",
         "operationId": "activate_domain",
         "requestBody": {
           "content": {
@@ -32366,7 +33967,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 743 tools across 36 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 776 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -32390,7 +33991,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 743 tools across 36 capability domains.",
+        "summary": "Search 776 tools across 37 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -41229,6 +42830,37 @@
         "x-domain": "v8-inspector"
       }
     },
+    "/v8-inspector/v8_heap_duplicate_strings": {
+      "post": {
+        "description": "Find duplicated string values in a captured heap snapshot. Groups string nodes (string, concatenated string, sliced string) by value, keeps groups with at least minCount occurrences whose individual size is at least minSize bytes, and ranks them by total shallow size. Values longer than 200 characters are returned as a 200-character prefix plus their real length. Reads the in-memory snapshot cache only.",
+        "operationId": "v8_heap_duplicate_strings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_duplicate_strings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Find duplicated string values in a captured heap snapshot.",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
     "/v8-inspector/v8_heap_find_leaks": {
       "post": {
         "description": "Find suspected memory leaks in a heap snapshot. Returns leak candidates sorted by confidence, including detached DOM nodes, large arrays, closure leaks, and unexpectedly large retained objects.",
@@ -41415,6 +43047,37 @@
         "x-domain": "v8-inspector"
       }
     },
+    "/v8-inspector/v8_heap_snapshot_edges": {
+      "post": {
+        "description": "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming references that keep it alive (direction=in). Outgoing rows carry the edge label as toName and the target node's class as toClassName; incoming rows carry fromNodeId/fromName/fromClassName. Reads the in-memory snapshot cache only — capture a snapshot in this session first.",
+        "operationId": "v8_heap_snapshot_edges",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_snapshot_edges"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "List the edges of one node in a captured heap snapshot: outgoing references (direction=out, default) or the incoming ...",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
     "/v8-inspector/v8_heap_snapshot_export": {
       "post": {
         "description": "Export a heap snapshot as a complete .heapsnapshot JSON file under artifacts/heap-snapshots/, loadable by the Chrome DevTools Memory panel. The file path is returned; the snapshot content is written to disk, not injected into the response (it can be very large).",
@@ -41473,6 +43136,37 @@
           }
         },
         "summary": "List V8 heap snapshots — both in-memory (current session) and persisted to artifacts/heap-snapshots/ (survive a serve...",
+        "tags": ["v8-inspector"],
+        "x-domain": "v8-inspector"
+      }
+    },
+    "/v8-inspector/v8_heap_snapshot_node": {
+      "post": {
+        "description": "Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts, the first 20 outgoing edges, and a detachedDOMTree flag derived from the \"(Detached …)\" name marker. Reads the in-memory snapshot cache only — capture a snapshot in this session first.",
+        "operationId": "v8_heap_snapshot_node",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/v8_inspector_v8_heap_snapshot_node"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect a single heap-snapshot node: name, className, type, shallow and retained size, incoming/outgoing edge counts,...",
         "tags": ["v8-inspector"],
         "x-domain": "v8-inspector"
       }
@@ -43012,6 +44706,9 @@
     },
     {
       "name": "debugger"
+    },
+    {
+      "name": "devtools"
     },
     {
       "name": "encoding"

@@ -1,4 +1,4 @@
-import type { Tool } from '@modelcontextprotocol/server';
+﻿import type { Tool } from '@modelcontextprotocol/server';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import type { DomainManifest, ToolRegistration } from '@server/registry/contracts';
 import type { ToolArgs } from '@server/types';
@@ -126,6 +126,9 @@ export class V8InspectorHandlers {
       v8_heap_snapshot_list: (toolArgs) => this.v8_heap_snapshot_list(toolArgs),
       v8_heap_snapshot_delete: (toolArgs) => this.v8_heap_snapshot_delete(toolArgs),
       v8_heap_snapshot_export: (toolArgs) => this.v8_heap_snapshot_export(toolArgs),
+      v8_heap_snapshot_edges: (toolArgs) => this.v8_heap_snapshot_edges(toolArgs),
+      v8_heap_snapshot_node: (toolArgs) => this.v8_heap_snapshot_node(toolArgs),
+      v8_heap_duplicate_strings: (toolArgs) => this.v8_heap_duplicate_strings(toolArgs),
     };
 
     // Own-property guard: an inherited key ('constructor', 'toString', ...)
@@ -437,6 +440,27 @@ export class V8InspectorHandlers {
         displayPath,
         sizeBytes: Buffer.byteLength(body, 'utf8'),
       };
+    });
+  }
+
+  async v8_heap_snapshot_edges(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapSnapshotEdges } = await import('./heap-graph');
+      return handleHeapSnapshotEdges(args);
+    });
+  }
+
+  async v8_heap_snapshot_node(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapSnapshotNode } = await import('./heap-graph');
+      return handleHeapSnapshotNode(args);
+    });
+  }
+
+  async v8_heap_duplicate_strings(args: ToolArgs): Promise<ToolResponse> {
+    return handleSafe(async () => {
+      const { handleHeapDuplicateStrings } = await import('./heap-graph');
+      return handleHeapDuplicateStrings(args);
     });
   }
 

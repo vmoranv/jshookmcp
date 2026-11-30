@@ -14,6 +14,7 @@ export const referenceSidebarItems: DefaultTheme.SidebarItem[] = [
   { text: 'Cross-Domain', link: '/en/reference/domains/cross-domain' },
   { text: 'Dart Inspector', link: '/en/reference/domains/dart-inspector' },
   { text: 'Debugger', link: '/en/reference/domains/debugger' },
+  { text: 'DevTools', link: '/en/reference/domains/devtools' },
   { text: 'Encoding', link: '/en/reference/domains/encoding' },
   { text: 'Exploit Development', link: '/en/reference/domains/exploit-dev' },
   { text: 'Extension Registry', link: '/en/reference/domains/extension-registry' },

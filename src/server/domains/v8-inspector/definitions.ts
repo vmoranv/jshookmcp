@@ -316,4 +316,70 @@ export const v8InspectorTools: Tool[] = [
       .required('snapshotId')
       .query(),
   ),
+  tool('v8_heap_snapshot_edges', (t) =>
+    t
+      .desc(
+        'List the edges of one node in a captured heap snapshot: outgoing references ' +
+          '(direction=out, default) or the incoming references that keep it alive ' +
+          '(direction=in). Outgoing rows carry the edge label as toName and the target ' +
+          "node's class as toClassName; incoming rows carry fromNodeId/fromName/" +
+          'fromClassName. Reads the in-memory snapshot cache only — capture a snapshot ' +
+          'in this session first.',
+      )
+      .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .number('nodeId', 'Node ID from a class histogram, leak candidate, or retainer chain')
+      .enum(
+        'direction',
+        ['out', 'in'],
+        'Edge direction: out (references held by the node, default) or in (references to the node)',
+        { default: 'out' },
+      )
+      .number('limit', 'Maximum edges to return (default 100, max 1000)', {
+        default: 100,
+        minimum: 1,
+        maximum: 1000,
+      })
+      .required('snapshotId', 'nodeId')
+      .readOnly(),
+  ),
+  tool('v8_heap_snapshot_node', (t) =>
+    t
+      .desc(
+        'Inspect a single heap-snapshot node: name, className, type, shallow and retained ' +
+          'size, incoming/outgoing edge counts, the first 20 outgoing edges, and a ' +
+          'detachedDOMTree flag derived from the "(Detached …)" name marker. Reads the ' +
+          'in-memory snapshot cache only — capture a snapshot in this session first.',
+      )
+      .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .number('nodeId', 'Node ID to inspect')
+      .required('snapshotId', 'nodeId')
+      .readOnly(),
+  ),
+  tool('v8_heap_duplicate_strings', (t) =>
+    t
+      .desc(
+        'Find duplicated string values in a captured heap snapshot. Groups string nodes ' +
+          '(string, concatenated string, sliced string) by value, keeps groups with at ' +
+          'least minCount occurrences whose individual size is at least minSize bytes, ' +
+          'and ranks them by total shallow size. Values longer than 200 characters are ' +
+          'returned as a 200-character prefix plus their real length. Reads the ' +
+          'in-memory snapshot cache only.',
+      )
+      .string('snapshotId', 'Snapshot ID from v8_heap_snapshot_capture')
+      .number('minCount', 'Minimum occurrences per value (default 2, min 1)', {
+        default: 2,
+        minimum: 1,
+      })
+      .number('minSize', 'Minimum per-occurrence string size in bytes (default 64)', {
+        default: 64,
+        minimum: 0,
+      })
+      .number('limit', 'Maximum groups to return (default 50, max 500)', {
+        default: 50,
+        minimum: 1,
+        maximum: 500,
+      })
+      .required('snapshotId')
+      .readOnly(),
+  ),
 ];

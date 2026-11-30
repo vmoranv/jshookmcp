@@ -1,4 +1,4 @@
-export { V8InspectorHandlers } from './impl';
+﻿export { V8InspectorHandlers } from './impl';
 export type { V8InspectorDomainDependencies } from './impl';
 export { default } from './impl';
 export {
@@ -9,3 +9,8 @@ export {
   handleHeapSnapshotCapture,
 } from './heap-snapshot';
 export { handleBytecodeExtract } from './bytecode-extract';
+export {
+  handleHeapDuplicateStrings,
+  handleHeapSnapshotEdges,
+  handleHeapSnapshotNode,
+} from './heap-graph';

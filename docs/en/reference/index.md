@@ -21,6 +21,7 @@ The following tool domains are available:
 | `cross-domain` | Cross-Domain | full | Cross-domain correlation domain that bridges analysis results across multiple domains, supporting workflow orchestration and evidence graph integration. |
 | `dart-inspector` | Dart Inspector | full | Extract and classify strings, recover Smi integer constants, and resolve obfuscated identifiers from Flutter AOT libapp.so using a developer-supplied obfuscation map. |
 | `debugger` | Debugger | workflow, full | CDP-based debugging domain covering breakpoints, stepping, call stacks, watches, debugger sessions, and anti-anti-debug. |
+| `devtools` | DevTools | workflow, full | Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emulation matrix, CSS inspection, screencast recording, extensions/PWA/WebMCP/WebAuthn, performance insights, Lighthouse, and a generic CDP gateway. |
 | `encoding` | Encoding | workflow, full | Binary format detection, encoding conversion, entropy analysis, and raw protobuf decoding. |
 | `exploit-dev` | Exploit Development | full | Binary exploit development domain providing ROP/JOP gadget search, shellcode encoding, mitigation detection, and offset calculation. |
 | `extension-registry` | Extension Registry | full | Extension registry domain for managing and discovering community extensions. |

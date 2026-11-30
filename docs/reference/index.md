@@ -21,6 +21,7 @@
 | `cross-domain` | 跨域关联 | full | 跨域关联域，将多个域的分析结果进行交叉关联，支持自动化工作流编排与证据图桥接。 |
 | `dart-inspector` | Dart 检查 | full | 从 Flutter AOT libapp.so 中抽取并分类字符串、还原 Smi 整数常量，并使用开发者提供的混淆映射反查原始符号。 |
 | `debugger` | 调试器 | workflow, full | 基于 CDP 的断点、单步、调用栈、watch、调试会话管理与反反调试域。 |
+| `devtools` | DevTools | workflow, full | Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、CSS 检查、screencast 录制、扩展/PWA/WebMCP/WebAuthn、性能洞察、Lighthouse 以及通用 CDP 网关。 |
 | `encoding` | 编码 | workflow, full | 二进制格式检测、编码转换、熵分析与 protobuf 原始解码。 |
 | `exploit-dev` | 漏洞开发 | full | 二进制漏洞利用开发域，提供 ROP/JOP gadget 搜索、shellcode 编码、保护机制检测与偏移计算。 |
 | `extension-registry` | 扩展注册 | full | 扩展注册域，管理和发现社区扩展。 |

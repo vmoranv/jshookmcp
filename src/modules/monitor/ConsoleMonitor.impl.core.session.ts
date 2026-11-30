@@ -44,6 +44,22 @@ function asSessionCtx(ctx: unknown): SessionCoreContext {
   return ctx as SessionCoreContext;
 }
 
+/**
+ * Monotonic message counter scoped to one monitor state. Kept off the state
+ * shape so no consumer needs to know about it; a WeakMap lets old monitors be
+ * collected.
+ */
+const messageCounters = new WeakMap<object, number>();
+
+function pushMessage(state: SessionCoreContext, message: ConsoleMessage): void {
+  const next = (messageCounters.get(state) ?? 0) + 1;
+  messageCounters.set(state, next);
+  state.messages.push({ ...message, id: `msg-${next}` });
+  if (state.messages.length > state.MAX_MESSAGES) {
+    state.messages = state.messages.slice(-Math.floor(state.MAX_MESSAGES / 2));
+  }
+}
+
 function detachCdpHandlers(state: SessionCoreContext, session: CDPSessionLike | null): void {
   if (!session) {
     return;
@@ -128,10 +144,7 @@ export async function doEnableCdpCore(
       lineNumber: stackTrace[0]?.lineNumber,
       columnNumber: stackTrace[0]?.columnNumber,
     };
-    state.messages.push(message);
-    if (state.messages.length > state.MAX_MESSAGES) {
-      state.messages = state.messages.slice(-Math.floor(state.MAX_MESSAGES / 2));
-    }
+    pushMessage(state, message);
     logger.debug(`Console ${params.type}: ${message.text}`);
   };
   state.cdpConsoleApiCalledHandler = consoleApiCalledHandler;
@@ -147,10 +160,7 @@ export async function doEnableCdpCore(
       lineNumber: msg.line,
       columnNumber: msg.column,
     };
-    state.messages.push(message);
-    if (state.messages.length > state.MAX_MESSAGES) {
-      state.messages = state.messages.slice(-Math.floor(state.MAX_MESSAGES / 2));
-    }
+    pushMessage(state, message);
   };
   state.cdpConsoleMessageHandler = consoleMessageHandler;
   session.on('Console.messageAdded', consoleMessageHandler);
@@ -227,10 +237,7 @@ export async function enablePlaywrightCore(
       text: msg.text(),
       timestamp: Date.now(),
     };
-    state.messages.push(message);
-    if (state.messages.length > state.MAX_MESSAGES) {
-      state.messages = state.messages.slice(-Math.floor(state.MAX_MESSAGES / 2));
-    }
+    pushMessage(state, message);
   };
   page.on('console', state.playwrightConsoleHandler);
 

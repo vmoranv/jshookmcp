@@ -1,6 +1,6 @@
 # Tool Benchmark Catalog
 
-743 tools across 36 registry domains → their benchmark sources.
+776 tools across 37 registry domains → their benchmark sources.
 
 Legend: **[外部]** = public benchmark / spec / official test vectors that can quantifiably
 evaluate the tool category. **[自制]** = homemade fixture suite (ground truth designed by us).
@@ -10,7 +10,7 @@ evaluate the tool category. **[自制]** = homemade fixture suite (ground truth 
 
 Runnable suites and their live case/pass/skip counts: **see `artifacts/benchmarks/scorecard.json` (`generatedAt`)** — this catalog does not hand-copy counts. The 2026-11-12 evaluation campaign added contract cases for many browser/CDP/network/memory/process tools; the A-phase (2026-11-15) then split those into `semantic` / `contract` / `adversarial` buckets and made `debt` penalize only missing semantic coverage. **"99.3% measured" was a coverage figure, not a quality figure.** Current per-tool counts: `artifacts/benchmarks/per-tool-scorecard.json` → `stats.semanticCovered` / `stats.contractOnly`. The 5 Win32 memory gates still need a product decision.
 **Per-tool scorecard**: `artifacts/benchmarks/per-tool-scorecard.{md,json}` gives every one of the
-743 tools NATIVE metrics — no composite score, no letter grades; each column keeps its own unit:
+776 tools NATIVE metrics — no composite score, no letter grades; each column keeps its own unit:
 
 | Column | Unit | Measured by |
 |---|---|---|
@@ -55,6 +55,13 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[外部]** [blutter](https://github.com/worawit/blutter) sample Flutter apps — Dart AOT snapshot parsing (dart-inspector domain shares this). 📋
 - **[自制] ✅** `binary-instrument` suite: entropy profile region separation (Shannon bounds), strings ASCII/UTF-16LE extraction + regex filter, DEX magic scan (`dex\n035\0`), custom packer-signature matching (dirPath mode), empty default signature table contract.
 - **[自制] ✅** (2026-11-11, +13 offline tools): `binary_instrument_capabilities`, `get_available_plugins`, `frida_list_sessions`, `frida_generate_script`, `generate_hooks`, `export_hook_script`, `apk_native_libs_list`, `apk_manifest_dump`, `apk_manifest_query`, `apk_static_triage`, `apk_dex_intake`, `apk_signing_block_parse`, `binary_key_extract` (synthetic stored-ZIP APK + high-entropy 32B key blob).
+
+## devtools (30 tools)
+
+- **[外部]** [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) — method/param semantics for the wrapped domains (Accessibility, Emulation, CSS, Page screencast, Extensions, PWA, WebMCP, WebAuthn). 📋
+- **[外部]** [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) — upstream 63-tool surface used as the parity checklist; no public quality benchmark. 📋
+- **[自制]** Ad-hoc real-Chrome smoke (2026-11-30, Chrome 158 headless): `devtools_snapshot` → uid `click`/`fill`/`fill_form`/`drag`, `wait_for`, `emulate` + reset (color-scheme/timezone observed in-page), `get_css_styles` computed color, `cdp_send` allowlist (read-only allowed, `Network.clearBrowserCookies` denied without `allowDestructive`), `screencast` frame + artifact, Lighthouse absent → PREREQUISITE, WebAuthn virtual authenticator enable/disable. 13/13 steps. Not yet a committed suite. 📋
+- **[外部]** Extensions/PWA/WebMCP require experimental CDP domains and specific launch flags; headless Chrome reports `Method not available`, so those wrappers stay 📋 until a flag-gated harness exists.
 
 ## browser (85 tools)
 

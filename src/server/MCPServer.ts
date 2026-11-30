@@ -946,6 +946,7 @@ const DOMAIN_INSTANCE_KEYS: ReadonlyArray<
   'runtimeInspector',
   'consoleMonitor',
   'browserHandlers',
+  'devtoolsHandlers',
   'v8InspectorHandlers',
   'tlsInspectorHandlers',
   'skiaCaptureHandlers',

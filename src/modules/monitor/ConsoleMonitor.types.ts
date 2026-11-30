@@ -83,6 +83,8 @@ export interface PlaywrightConsolePageLike {
 }
 
 export interface ConsoleMessage {
+  /** Stable per-monitor id (`msg-1`, `msg-2`, ...) assigned when the message is captured. */
+  id?: string;
   type: ConsoleMessageType | string;
   text: string;
   args?: unknown[];

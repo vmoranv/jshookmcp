@@ -77,6 +77,26 @@ const META = {
     ],
     enCombos: ['coordination + workflow', 'coordination + browser'],
   },
+  devtools: {
+    zhTitle: 'DevTools',
+    zhSummary:
+      'Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、CSS 检查、screencast 录制、扩展/PWA/WebMCP/WebAuthn、性能洞察、Lighthouse 以及通用 CDP 网关。',
+    zhScenarios: [
+      '按可访问性树定位并操作元素',
+      '仿真、CSS 与屏幕录制调试',
+      '扩展/PWA 管理与性能审计',
+    ],
+    zhCombos: ['browser + devtools', 'debugger + devtools', 'network + devtools'],
+    enTitle: 'DevTools',
+    enSummary:
+      'Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emulation matrix, CSS inspection, screencast recording, extensions/PWA/WebMCP/WebAuthn, performance insights, Lighthouse, and a generic CDP gateway.',
+    enScenarios: [
+      'Locate and act on elements through the accessibility tree',
+      'Emulation, CSS inspection, and screencast debugging',
+      'Extension/PWA management and performance audits',
+    ],
+    enCombos: ['browser + devtools', 'debugger + devtools', 'network + devtools'],
+  },
   debugger: {
     zhTitle: '调试器',
     zhSummary: '基于 CDP 的断点、单步、调用栈、watch、调试会话管理与反反调试域。',
