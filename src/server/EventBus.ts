@@ -7,6 +7,7 @@
 
 import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
 import type { ToolCallErrorKind } from '@server/observability/ToolCallTraceRecorder';
+import type { ToolListMutationPolicy, ToolListMutationReason } from '@src/constants';
 
 export type EventHandler<T = unknown> = (payload: T) => void | Promise<void>;
 
@@ -112,15 +113,38 @@ export interface ServerEventMap {
     timestamp: string;
   };
   /**
-   * Emitted when a recomputed `tools/list` payload differs from the previously
-   * served one. This is the client-facing prompt-cache boundary: activating a
-   * domain appends tool definitions (cache-friendly), while TTL expiry or an
-   * explicit deactivation removes from the middle and invalidates every byte
-   * after the removal point. Metadata-only — names and sizes, never schemas.
+   * Emitted once per tool-surface mutation batch, when the mutated list is
+   * actually re-served. This is the prompt-cache boundary: the provider's
+   * prefix is `tools → system → messages`, so any change to a tool definition
+   * rewrites every cached token after it.
+   *
+   * The batch is the interval between two `tools/list` recomputations. SDK
+   * calls `sendToolListChanged` once per register/remove, so a domain
+   * activation that registers 85 tools is ONE batch and ONE event; the
+   * `notifications` field keeps the raw count.
+   *
+   * Metadata-only — names, sizes, timings; never schemas or arguments.
    */
-  'tool.list_prefix_changed': {
-    /** True when the previous serialized tool entries are an unchanged prefix. */
-    prefixStable: boolean;
+  'tool.list_mutated': {
+    /** Primary cause (multi-cause batches: activate > deactivate > boost > extension > prune > system). */
+    reason: ToolListMutationReason;
+    /** Every cause observed in the batch, in first-seen order. */
+    reasons: ToolListMutationReason[];
+    /** True when the host cache was already cold at the first notification. */
+    cacheCold: boolean;
+    mutationPolicy: ToolListMutationPolicy;
+    /** Raw SDK `sendToolListChanged` calls folded into this batch (>= 1). */
+    notifications: number;
+    sessionId: string | null;
+    /** First / last mutation notification in the batch. */
+    firstMutationAt: string;
+    lastMutationAt: string;
+    /** When the event was actually emitted (the re-serve). Later than firstMutationAt. */
+    emittedAt: string;
+    /** True when the re-served payload is byte-identical: host cache survived. */
+    toolsArrayUnchanged: boolean;
+    /** True when the old entries are a strict prefix of the new ones. */
+    appendOnly: boolean;
     /** Count of leading tool definitions whose serialized bytes are identical. */
     commonPrefixTools: number;
     added: string[];
@@ -129,6 +153,7 @@ export interface ServerEventMap {
     reordered: boolean;
     toolCountBefore: number;
     toolCountAfter: number;
+    toolCountDelta: number;
     byteLengthBefore: number;
     byteLengthAfter: number;
     estimatedTokensBefore: number;

@@ -406,6 +406,9 @@ vi.mock('@src/constants', async (importOriginal) => ({
   SEARCH_AUTO_ACTIVATE_DOMAINS: true,
   ACTIVATION_TTL_MINUTES: 30,
   SEARCH_WORKFLOW_DOMAIN_BOOST_MULTIPLIER: 1.5,
+  // These suites assert the idle-only contract. Pin the policy so a developer's
+  // ambient MCP_TOOL_LIST_MUTATION_POLICY cannot change the verdicts.
+  MCP_TOOL_LIST_MUTATION_POLICY: 'idle-only',
 }));
 
 vi.mock('@server/extensions/ExtensionManager', () => ({
@@ -627,7 +630,7 @@ describe('MCPServer.search', () => {
     expect(response.hint).toContain(
       'For guided tool discovery with workflow detection, use route_tool instead',
     );
-    expect(response.hint).toContain('auto-activated');
+    expect(response.hint).toContain('call_tool');
   });
 
   it('returns direct-call nextActions with exampleArgs instead of forcing describe_tool', async () => {
@@ -810,6 +813,10 @@ describe('MCPServer.search', () => {
       },
     });
 
+    // The policy registers only while the host cache is cold. `describe_tool`
+    // above already marked this process warm, so reset the idle clock to
+    // exercise the registration branch; the warm path is covered separately.
+    ctx.lastInboundAt = 0;
     expect(
       parseResponse<CommonSuccessResponse>(
         await activateHandler({
@@ -823,6 +830,11 @@ describe('MCPServer.search', () => {
       notFound: [],
       budgetExceeded: [],
       evicted: [],
+      registered: ['network_get_requests', 'custom_tool'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
       totalActive: 3,
       budget: {
         usedTokens:
@@ -1141,6 +1153,11 @@ describe('MCPServer.search', () => {
       notFound: ['missing_tool'],
       budgetExceeded: [],
       evicted: [],
+      registered: ['network_get_requests', 'custom_tool'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
       totalActive: 4,
       budget: {
         usedTokens:
@@ -1254,10 +1271,17 @@ describe('MCPServer.search', () => {
 
     expect(first).toEqual({
       success: true,
+      status: 'full',
+      activationRatio: 1,
       domain: 'browser',
       activated: 2,
       activatedTools: ['page_navigate', 'custom_tool'],
-      budgetExceeded: [],
+      registered: ['page_navigate', 'custom_tool'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
+      skipped: [],
       evicted: [],
       budget: {
         usedTokens:
@@ -1269,14 +1293,21 @@ describe('MCPServer.search', () => {
       },
       totalDomainTools: 3,
       ttlMinutes: 30,
-      hint: 'Tools activated. If they do not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke them.',
     });
     expect(second).toEqual({
       success: true,
+      status: 'full',
+      activationRatio: 1,
       domain: 'browser',
       activated: 0,
       activatedTools: [],
-      budgetExceeded: [],
+      registered: [],
+      warmed: [],
+      mutatedToolList: false,
+      // The first call above advanced the idle clock, so this request is warm.
+      cacheCold: false,
+      mutationPolicy: 'idle-only',
+      skipped: [],
       evicted: [],
       budget: {
         usedTokens:
@@ -1325,10 +1356,17 @@ describe('MCPServer.search', () => {
 
     expect(response).toEqual({
       success: true,
+      status: 'full',
+      activationRatio: 1,
       domain: 'custom',
       activated: 1,
       activatedTools: ['custom_tool'],
-      budgetExceeded: [],
+      registered: ['custom_tool'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
+      skipped: [],
       evicted: [],
       budget: {
         usedTokens: estimateToolTokens(tool('custom_tool', 'Custom extension tool')),
@@ -1338,7 +1376,6 @@ describe('MCPServer.search', () => {
       },
       totalDomainTools: 1,
       ttlMinutes: 30,
-      hint: 'Tools activated. If they do not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke them.',
     });
     expect(vi.mocked(createToolHandlerMap)).not.toHaveBeenCalled();
     expect(ctx.router.addHandlers).toHaveBeenCalledWith({ custom_tool: extensionHandler });

@@ -14,8 +14,8 @@ import { logger } from '@utils/logger';
 import { type ToolSearchEngine, type ToolSearchResult } from '@server/ToolSearch';
 import { ensureWorkflowsLoaded } from '@server/extensions/ExtensionManager';
 import {
-  getActiveToolNames,
   getBaseTier,
+  getReachableToolNames,
   getVisibleDomainsForTier,
 } from '@server/MCPServer.search.helpers';
 
@@ -97,11 +97,11 @@ export interface RouterResponse {
       isActive: boolean;
     }>;
   };
-  /** Whether auto-activation was performed */
+  /** Whether the handler warmed or activated any recommendation */
   autoActivated?: boolean;
-  /** Canonical tool names auto-activated by the handler */
+  /** Recommendation names callable through call_tool after warming/activation */
   activatedNames?: string[];
-  /** Hint for clients that do not support tools/list_changed */
+  /** Hint telling clients to use call_tool for warmed tools absent from tools/list */
   callToolHint?: string;
 }
 
@@ -262,7 +262,7 @@ export async function routeToolRequest(
 
   await ensureWorkflowsLoaded(ctx);
   const workflow = detectWorkflowIntent(task);
-  const activeNames = getActiveToolNames(ctx);
+  const activeNames = getReachableToolNames(ctx);
   const visibleDomains = getVisibleDomainsForTier(ctx);
   const routingState = await getRoutingState(ctx);
   const availableToolNames = getAvailableToolNames(ctx);

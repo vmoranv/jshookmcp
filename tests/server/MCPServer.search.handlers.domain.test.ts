@@ -82,6 +82,9 @@ vi.mock('@server/MCPServer.activation.ttl', () => ({
 vi.mock('@src/constants', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@src/constants')>()),
   ACTIVATION_TTL_MINUTES: 45,
+  // These suites assert the idle-only contract. Pin the policy so a developer's
+  // ambient MCP_TOOL_LIST_MUTATION_POLICY cannot change the verdicts.
+  MCP_TOOL_LIST_MUTATION_POLICY: 'idle-only',
 }));
 
 vi.mock('@utils/logger', () => ({
@@ -168,10 +171,17 @@ describe('MCPServer.search.handlers.domain', () => {
 
     expect(response).toEqual({
       success: true,
+      status: 'full',
       domain: 'browser',
+      activationRatio: 1,
       activated: 2,
       activatedTools: ['page_navigate', 'browser_custom'],
-      budgetExceeded: [],
+      registered: ['page_navigate', 'browser_custom'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
+      skipped: [],
       evicted: [],
       budget: {
         usedTokens:
@@ -183,7 +193,6 @@ describe('MCPServer.search.handlers.domain', () => {
       },
       totalDomainTools: 2,
       ttlMinutes: 45,
-      hint: 'Tools activated. If they do not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke them.',
     });
     expect(ctx.registerSingleTool).toHaveBeenCalledTimes(2);
     expect(state.createToolHandlerMap).toHaveBeenCalledWith(
@@ -199,6 +208,40 @@ describe('MCPServer.search.handlers.domain', () => {
       'browser_custom',
     ]);
     expect(ctx.server.sendToolListChanged).toHaveBeenCalledOnce();
+  });
+
+  it('warms the domain without registering when the request started with a warm cache', async () => {
+    const ctx = createCtx({ cacheColdAtRequestStart: false });
+
+    const response = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+
+    expect(response).toEqual({
+      success: true,
+      status: 'full',
+      domain: 'browser',
+      activationRatio: 1,
+      activated: 1,
+      activatedTools: ['page_navigate'],
+      registered: [],
+      warmed: ['page_navigate'],
+      mutatedToolList: false,
+      cacheCold: false,
+      mutationPolicy: 'idle-only',
+      skipped: [],
+      evicted: [],
+      budget: {
+        usedTokens: 0,
+        maxTokens: MCP_TOOL_ACTIVATION_BUDGET_TOKENS,
+        activeTools: 0,
+        maxTools: MCP_TOOL_MAX_ACTIVE_TOOLS,
+      },
+      totalDomainTools: 1,
+      ttlMinutes: 45,
+    });
+    expect(ctx.registerSingleTool).not.toHaveBeenCalled();
+    expect(ctx.warmedToolNames.has('page_navigate')).toBe(true);
+    expect(state.startDomainTtl).toHaveBeenCalledWith(ctx, 'browser', 45, ['page_navigate']);
+    expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
   });
 
   it('accepts extension-only domains that are not part of the built-in domain list', async () => {
@@ -221,10 +264,17 @@ describe('MCPServer.search.handlers.domain', () => {
 
     expect(response).toEqual({
       success: true,
+      status: 'full',
       domain: 'custom',
+      activationRatio: 1,
       activated: 1,
       activatedTools: ['custom_tool'],
-      budgetExceeded: [],
+      registered: ['custom_tool'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
+      skipped: [],
       evicted: [],
       budget: {
         usedTokens: estimateToolTokens(tool('custom_tool', 'Custom workflow')),
@@ -234,7 +284,6 @@ describe('MCPServer.search.handlers.domain', () => {
       },
       totalDomainTools: 1,
       ttlMinutes: 45,
-      hint: 'Tools activated. If they do not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke them.',
     });
     expect(ctx.router.addHandlers).toHaveBeenCalledWith({ custom_tool: extensionHandler });
   });
@@ -260,10 +309,17 @@ describe('MCPServer.search.handlers.domain', () => {
 
     expect(response).toEqual({
       success: true,
+      status: 'full',
       domain: 'browser',
+      activationRatio: 1,
       activated: 0,
       activatedTools: [],
-      budgetExceeded: [],
+      registered: [],
+      warmed: [],
+      mutatedToolList: false,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
+      skipped: [],
       evicted: [],
       budget: {
         usedTokens: estimateToolTokens(tool('browser_custom', 'Browser custom')),
@@ -320,10 +376,14 @@ describe('MCPServer.search.handlers.domain', () => {
 
     expect(response).toMatchObject({
       success: true,
+      status: 'partial',
       domain: 'browser',
+      activationRatio: 0.5,
       activated: 1,
       activatedTools: ['page_navigate'],
-      budgetExceeded: ['network_get_requests'],
+      skipped: [{ tool: 'network_get_requests', reason: 'budget' }],
+      // The caller's caps, not the global defaults: only the first tool fits.
+      recommendedSubset: ['page_navigate'],
       budget: {
         usedTokens: pageTokens,
         maxTokens: pageTokens,
@@ -331,10 +391,55 @@ describe('MCPServer.search.handlers.domain', () => {
         maxTools: 10,
       },
     });
+    expect(response.nextAction).toContain('Activated 1/2 tool(s)');
+    expect(response.nextAction).toContain('call_tool');
     expect(ctx.activatedToolNames.has('network_get_requests')).toBe(false);
     expect(ctx.registerSingleTool).toHaveBeenCalledTimes(1);
     // TTL tracks only the tools that were actually registered.
     expect(state.startDomainTtl).toHaveBeenCalledWith(ctx, 'browser', 45, ['page_navigate']);
     expect(networkTokens).toBeGreaterThan(0);
+  });
+
+  it('reports rejected (not success) when nothing fits the budget at all', async () => {
+    state.getToolsByDomains.mockReturnValueOnce([tool('page_navigate', 'Navigate page')]);
+    const ctx = createCtx({
+      baseTier: 'search',
+      config: { mcp: { toolActivationBudgetTokens: 0, toolActivationMaxTools: 10 } },
+    });
+
+    const response = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+
+    expect(response).toMatchObject({
+      success: false,
+      status: 'rejected',
+      activationRatio: 0,
+      activated: 0,
+      skipped: [{ tool: 'page_navigate', reason: 'budget' }],
+    });
+    expect(response.nextAction).toContain('Nothing could be activated');
+    expect(response.nextAction).toContain('call_tool');
+    expect(ctx.registerSingleTool).not.toHaveBeenCalled();
+    expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+  });
+
+  it('caps the recommended subset at the tool limit for an over-large domain', async () => {
+    state.getToolsByDomains.mockReturnValueOnce([
+      tool('page_navigate', 'Navigate page'),
+      tool('network_get_requests', 'Get requests'),
+    ]);
+    const ctx = createCtx({
+      baseTier: 'search',
+      config: { mcp: { toolActivationBudgetTokens: 1_000_000, toolActivationMaxTools: 1 } },
+    });
+
+    const response = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+
+    expect(response).toMatchObject({
+      status: 'partial',
+      activationRatio: 0.5,
+      activatedTools: ['page_navigate'],
+      skipped: [{ tool: 'network_get_requests', reason: 'budget' }],
+      recommendedSubset: ['page_navigate'],
+    });
   });
 });

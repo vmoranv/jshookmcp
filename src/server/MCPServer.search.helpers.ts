@@ -35,6 +35,23 @@ export function getActiveToolNames(ctx: MCPServerContext): Set<string> {
 }
 
 /**
+ * Names the model can invoke right now: exposed (selected + activated) plus
+ * warmed handlers reachable through `call_tool`. Ranking context and the
+ * `isActive` flag must key off this set, not exposure alone — under a
+ * cache-safe mutation policy activation warms without registering, so
+ * `getActiveToolNames` would report an empty session and silently starve the
+ * workflow-transition prior.
+ *
+ * Deliberately NOT used for budget accounting or LRU eviction: warmed handlers
+ * cost memory, not prompt tokens.
+ */
+export function getReachableToolNames(ctx: MCPServerContext): Set<string> {
+  const names = getActiveToolNames(ctx);
+  for (const name of ctx.warmedToolNames ?? []) names.add(name);
+  return names;
+}
+
+/**
  * Resolve the set of domains visible to the caller under their current profile
  * tier (`baseTier`), unioned with any domains already activated via TTL-backed
  * activation. Drives the tier-aware ranking penalty inside `ToolSearchEngine`.

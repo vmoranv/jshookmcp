@@ -122,15 +122,24 @@ vi.mock('@server/ToolCatalog', () => ({
   getToolDomain: (name: string) => mocks.domainMap.get(name) ?? null,
 }));
 
-vi.mock('@server/MCPServer.search.helpers', () => ({
-  getActiveToolNames: (ctx: any) =>
+vi.mock('@server/MCPServer.search.helpers', () => {
+  const activeNames = (ctx: any) =>
     new Set<string>([
       ...ctx.selectedTools.map((candidate: { name: string }) => candidate.name),
       ...ctx.activatedToolNames,
-    ]),
-  getVisibleDomainsForTier: () => new Set<string>(),
-  getBaseTier: () => 'full' as const,
-}));
+    ]);
+  return {
+    getActiveToolNames: activeNames,
+    // Routing keys off reachable (exposed + warmed), not exposure alone.
+    getReachableToolNames: (ctx: any) => {
+      const names = activeNames(ctx);
+      for (const name of ctx.warmedToolNames ?? []) names.add(name);
+      return names;
+    },
+    getVisibleDomainsForTier: () => new Set<string>(),
+    getBaseTier: () => 'full' as const,
+  };
+});
 
 vi.mock('@server/extensions/ExtensionManager', () => ({
   ensureWorkflowsLoaded: mocks.ensureWorkflowsLoaded,

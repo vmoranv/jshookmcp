@@ -101,6 +101,60 @@ export const MCP_TOOL_ACTIVATION_BUDGET_TOKENS = int('MCP_TOOL_ACTIVATION_BUDGET
 export const MCP_TOOL_MAX_ACTIVE_TOOLS = int('MCP_TOOL_MAX_ACTIVE_TOOLS', 50);
 
 /**
+ * Policy for mutating the served `tools/list` array while a session is live.
+ *
+ * Provider prompt caches are prefix-based over `tools → system → messages`:
+ * changing a tool definition invalidates the entire cached prefix (cache
+ * writes cost 1.25x base input, reads 0.1x). Registration is therefore a
+ * budgeted operation, not a free one.
+ *   - `never`     : never register; activation only warms the dispatch path.
+ *                   `call_tool` still reaches every tool.
+ *   - `idle-only` : register only while the host cache is cold — the first
+ *                   tool call of the process, or one that arrives after
+ *                   TOOL_LIST_IDLE_WINDOW_MS of silence. Default.
+ *   - `always`    : pre-2026-11 behaviour — register on any activation request.
+ * Unknown values fall back to `idle-only`.
+ */
+export type ToolListMutationPolicy = 'never' | 'idle-only' | 'always';
+
+/**
+ * Who asked for the tool-surface change that produced a `tool.list_mutated`
+ * event. `system` covers SDK-internal updates and circuit-breaker paths that
+ * have no caller to attribute.
+ */
+export type ToolListMutationReason =
+  | 'activate'
+  | 'deactivate'
+  | 'boost'
+  | 'prune'
+  | 'extension'
+  | 'system';
+
+const RAW_TOOL_LIST_MUTATION_POLICY = str('MCP_TOOL_LIST_MUTATION_POLICY', 'idle-only');
+
+export const MCP_TOOL_LIST_MUTATION_POLICY: ToolListMutationPolicy =
+  RAW_TOOL_LIST_MUTATION_POLICY === 'never' || RAW_TOOL_LIST_MUTATION_POLICY === 'always'
+    ? RAW_TOOL_LIST_MUTATION_POLICY
+    : 'idle-only';
+
+/**
+ * Silence after which the host's prompt cache is assumed cold, so a tool-list
+ * mutation no longer invalidates anything the provider would have re-used.
+ * Default 300000 ms matches the 5-minute ephemeral cache TTL; raise it if the
+ * host uses the 1-hour cache duration.
+ */
+export const TOOL_LIST_IDLE_WINDOW_MS = int('TOOL_LIST_IDLE_WINDOW_MS', 300_000);
+
+/**
+ * Return full tool definitions in `search_tools` responses so a host that
+ * supports the Anthropic `inline-tools-2026-09-15` beta (`tool_addition` in a
+ * mid-conversation system message) can append them without editing `tools`.
+ * MCP has no message-level API, so the server only supplies the payload; the
+ * host performs the injection. Default: false.
+ */
+export const MCP_TOOL_INLINE_ADDITIONS = bool('MCP_TOOL_INLINE_ADDITIONS', false);
+
+/**
  * AutoPruner inactivity thresholds. Previously hardcoded as 5 / 15 / 60s which
  * conflicted with ACTIVATION_TTL_MINUTES (30 min) — auto-activated domains
  * were being pruned long before their declared TTL. Defaults now align with

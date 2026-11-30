@@ -44,6 +44,8 @@ vi.mock('@errors/ToolError', () => ({
 import { registerSingleTool, installCachedToolListHandler } from '@server/MCPServer.tools';
 import { TEST_URLS } from '@tests/shared/test-urls';
 import { McpServer } from '@modelcontextprotocol/server';
+import { MetricNames } from '@utils/instrumentation';
+import type { MCPServerContext } from '@server/MCPServer.context';
 
 function createCtx(overrides: Record<string, unknown> = {}) {
   const registrations: Array<{
@@ -260,10 +262,35 @@ describe('installCachedToolListHandler', () => {
     return { server, innerServer, originalHandler, getInstalledHandler: () => installedHandler };
   }
 
+  /**
+   * Test seam: the installer reads only these context members, and the metrics
+   * go through `getDomainInstance` (see resolveInstrumentation).
+   */
+  function createFakeCtx(
+    server: unknown,
+    options: { emit?: Mock; metric?: Mock; cacheCold?: boolean } = {},
+  ) {
+    const emitMetric = options.metric ?? vi.fn();
+    const recorder = {
+      emitMetric,
+      startSpan: vi.fn(() => ({ name: '', startTime: 0, end: vi.fn(), addEvent: vi.fn() })),
+    };
+    const ctx = {
+      server,
+      eventBus: options.emit ? { emit: options.emit } : undefined,
+      cacheColdAtRequestStart: options.cacheCold ?? false,
+      toolListCause: undefined as string | undefined,
+      getDomainInstance: () => recorder,
+    };
+    // The installer is the only consumer; a full MCPServerContext is not needed.
+    return { ctx: ctx as unknown as MCPServerContext, emitMetric };
+  }
+
   it('reuses the serialized tool list until the tool set mutates', async () => {
     const { server, innerServer, originalHandler, getInstalledHandler } = createFakeMcpServer();
+    const { ctx } = createFakeCtx(server);
 
-    installCachedToolListHandler(server);
+    installCachedToolListHandler(ctx);
 
     expect(innerServer.setRequestHandler).toHaveBeenCalledWith('tools/list', expect.any(Function));
 
@@ -282,9 +309,10 @@ describe('installCachedToolListHandler', () => {
 
   it('installs at most once per server', () => {
     const { server, innerServer } = createFakeMcpServer();
+    const { ctx } = createFakeCtx(server);
 
-    installCachedToolListHandler(server);
-    installCachedToolListHandler(server);
+    installCachedToolListHandler(ctx);
+    installCachedToolListHandler(ctx);
 
     expect(innerServer.setRequestHandler).toHaveBeenCalledTimes(1);
   });
@@ -292,8 +320,9 @@ describe('installCachedToolListHandler', () => {
   it('keeps the default handler when the SDK handler is not yet registered', () => {
     const innerServer = { _requestHandlers: new Map(), setRequestHandler: vi.fn() };
     const server = { server: innerServer, sendToolListChanged: vi.fn() } as any;
+    const { ctx } = createFakeCtx(server);
 
-    installCachedToolListHandler(server);
+    installCachedToolListHandler(ctx);
 
     expect(innerServer.setRequestHandler).not.toHaveBeenCalled();
     expect(server.sendToolListChanged).not.toHaveBeenCalled();
@@ -309,7 +338,8 @@ describe('installCachedToolListHandler', () => {
     const registered = server.registerTool('cache_tool', { description: 'x' }, async () => ({
       content: [],
     }));
-    installCachedToolListHandler(server);
+    const { ctx } = createFakeCtx(server);
+    installCachedToolListHandler(ctx);
 
     const inner = (server as unknown as { server: Record<string, unknown> }).server;
     const handlers = inner['_requestHandlers'] as Map<
@@ -328,10 +358,12 @@ describe('installCachedToolListHandler', () => {
     expect(second.tools).toEqual([]);
   });
 
-  it('reports append-only tools/list growth as a stable prefix', async () => {
+  it('reports append-only tools/list growth as cache-reusable growth', async () => {
     const { server, originalHandler, getInstalledHandler } = createFakeMcpServer();
     const emit = vi.fn();
-    installCachedToolListHandler(server, { emit } as any);
+    const metric = vi.fn();
+    const { ctx } = createFakeCtx(server, { emit, metric });
+    installCachedToolListHandler(ctx);
     const handler = getInstalledHandler()!;
     const request = { method: 'tools/list', params: {} };
 
@@ -348,25 +380,35 @@ describe('installCachedToolListHandler', () => {
     await handler(request, {});
 
     expect(emit).toHaveBeenCalledWith(
-      'tool.list_prefix_changed',
+      'tool.list_mutated',
       expect.objectContaining({
-        prefixStable: true,
+        toolsArrayUnchanged: false,
+        appendOnly: true,
         commonPrefixTools: 1,
         added: ['network_enable'],
         removed: [],
         reordered: false,
         toolCountBefore: 1,
         toolCountAfter: 2,
+        toolCountDelta: 1,
+        notifications: 1,
         truncated: false,
         timestamp: expect.any(String),
       }),
     );
+    expect(metric).toHaveBeenCalledWith(
+      MetricNames.toolListMutationsTotal,
+      1,
+      'counter',
+      expect.objectContaining({ cache_cold: false }),
+    );
   });
 
-  it('flags a mid-list removal as a broken prefix', async () => {
+  it('flags a mid-list removal as neither unchanged nor append-only', async () => {
     const { server, originalHandler, getInstalledHandler } = createFakeMcpServer();
     const emit = vi.fn();
-    installCachedToolListHandler(server, { emit } as any);
+    const { ctx } = createFakeCtx(server, { emit });
+    installCachedToolListHandler(ctx);
     const handler = getInstalledHandler()!;
     const request = { method: 'tools/list', params: {} };
 
@@ -385,9 +427,10 @@ describe('installCachedToolListHandler', () => {
     await handler(request, {});
 
     expect(emit).toHaveBeenCalledWith(
-      'tool.list_prefix_changed',
+      'tool.list_mutated',
       expect.objectContaining({
-        prefixStable: false,
+        toolsArrayUnchanged: false,
+        appendOnly: false,
         commonPrefixTools: 1,
         removed: ['b'],
         added: [],
@@ -395,10 +438,11 @@ describe('installCachedToolListHandler', () => {
     );
   });
 
-  it('flags a same-name schema mutation as a broken prefix', async () => {
+  it('flags a same-name schema mutation as a rewrite', async () => {
     const { server, originalHandler, getInstalledHandler } = createFakeMcpServer();
     const emit = vi.fn();
-    installCachedToolListHandler(server, { emit } as any);
+    const { ctx } = createFakeCtx(server, { emit });
+    installCachedToolListHandler(ctx);
     const handler = getInstalledHandler()!;
     const request = { method: 'tools/list', params: {} };
 
@@ -416,9 +460,10 @@ describe('installCachedToolListHandler', () => {
     await handler(request, {});
 
     expect(emit).toHaveBeenCalledWith(
-      'tool.list_prefix_changed',
+      'tool.list_mutated',
       expect.objectContaining({
-        prefixStable: false,
+        toolsArrayUnchanged: false,
+        appendOnly: false,
         commonPrefixTools: 0,
         added: [],
         removed: [],
@@ -427,10 +472,11 @@ describe('installCachedToolListHandler', () => {
     );
   });
 
-  it('flags a reorder as a broken prefix', async () => {
+  it('flags a reorder as a rewrite', async () => {
     const { server, originalHandler, getInstalledHandler } = createFakeMcpServer();
     const emit = vi.fn();
-    installCachedToolListHandler(server, { emit } as any);
+    const { ctx } = createFakeCtx(server, { emit });
+    installCachedToolListHandler(ctx);
     const handler = getInstalledHandler()!;
     const request = { method: 'tools/list', params: {} };
 
@@ -452,9 +498,10 @@ describe('installCachedToolListHandler', () => {
     await handler(request, {});
 
     expect(emit).toHaveBeenCalledWith(
-      'tool.list_prefix_changed',
+      'tool.list_mutated',
       expect.objectContaining({
-        prefixStable: false,
+        toolsArrayUnchanged: false,
+        appendOnly: false,
         commonPrefixTools: 0,
         reordered: true,
       }),
@@ -463,7 +510,8 @@ describe('installCachedToolListHandler', () => {
 
   it('preserves non-tool fields (nextCursor) when recomputing the list', async () => {
     const { server, originalHandler, getInstalledHandler } = createFakeMcpServer();
-    installCachedToolListHandler(server, { emit: vi.fn() } as any);
+    const { ctx } = createFakeCtx(server, { emit: vi.fn() });
+    installCachedToolListHandler(ctx);
     const handler = getInstalledHandler()!;
     const request = { method: 'tools/list', params: {} };
 
@@ -473,10 +521,12 @@ describe('installCachedToolListHandler', () => {
     await expect(handler(request, {})).resolves.toEqual({ tools: [], nextCursor: 'page-2' });
   });
 
-  it('does not emit when a mutation notification leaves the payload unchanged', async () => {
+  it('still reports a batch whose payload did not change, without counting a rewrite', async () => {
     const { server, getInstalledHandler } = createFakeMcpServer();
     const emit = vi.fn();
-    installCachedToolListHandler(server, { emit } as any);
+    const metric = vi.fn();
+    const { ctx } = createFakeCtx(server, { emit, metric });
+    installCachedToolListHandler(ctx);
     const handler = getInstalledHandler()!;
     const request = { method: 'tools/list', params: {} };
 
@@ -484,6 +534,89 @@ describe('installCachedToolListHandler', () => {
     server.sendToolListChanged();
     await handler(request, {});
 
-    expect(emit).not.toHaveBeenCalled();
+    // A notification that changed nothing still costs the host a re-list, so it
+    // is reported — but it is not a cache rewrite.
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'tool.list_mutated',
+      expect.objectContaining({ toolsArrayUnchanged: true, appendOnly: false }),
+    );
+    expect(metric).not.toHaveBeenCalled();
+  });
+
+  it('folds a burst of notifications into one event', async () => {
+    const { server, originalHandler, getInstalledHandler } = createFakeMcpServer();
+    const emit = vi.fn();
+    const metric = vi.fn();
+    // Captured before installation: the installer replaces the property with
+    // its own wrapper, so the spy is no longer reachable through `server`.
+    const clientNotify = server.sendToolListChanged;
+    const { ctx } = createFakeCtx(server, { emit, metric });
+    installCachedToolListHandler(ctx);
+    const handler = getInstalledHandler()!;
+    const request = { method: 'tools/list', params: {} };
+
+    await handler(request, {});
+    originalHandler.mockResolvedValue({
+      tools: [
+        { name: 'page_navigate', inputSchema: { type: 'object' } },
+        { name: 'network_enable', inputSchema: { type: 'object' } },
+      ],
+    } as any);
+    server.sendToolListChanged();
+    server.sendToolListChanged();
+    server.sendToolListChanged();
+    // Host visibility is unchanged: every notification still reaches the client.
+    expect(clientNotify).toHaveBeenCalledTimes(3);
+    await handler(request, {});
+
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'tool.list_mutated',
+      expect.objectContaining({ notifications: 3 }),
+    );
+    expect(metric).toHaveBeenCalledTimes(1);
+  });
+
+  it('captures the cache verdict at mutation time, not at re-serve time', async () => {
+    const { server, getInstalledHandler } = createFakeMcpServer();
+    const emit = vi.fn();
+    const { ctx } = createFakeCtx(server, { emit });
+    installCachedToolListHandler(ctx);
+    const handler = getInstalledHandler()!;
+    const request = { method: 'tools/list', params: {} };
+
+    await handler(request, {});
+
+    ctx.cacheColdAtRequestStart = true; // cold when the mutation happens
+    server.sendToolListChanged();
+    ctx.cacheColdAtRequestStart = false; // host turns hot before the next list
+    await handler(request, {});
+
+    expect(emit).toHaveBeenCalledWith(
+      'tool.list_mutated',
+      expect.objectContaining({ cacheCold: true }),
+    );
+  });
+
+  it('attributes the mutation to the scoped cause', async () => {
+    const { server, getInstalledHandler } = createFakeMcpServer();
+    const emit = vi.fn();
+    const { ctx } = createFakeCtx(server, { emit });
+    installCachedToolListHandler(ctx);
+    const handler = getInstalledHandler()!;
+    const request = { method: 'tools/list', params: {} };
+
+    await handler(request, {});
+
+    ctx.toolListCause = 'activate';
+    server.sendToolListChanged();
+    ctx.toolListCause = undefined;
+    await handler(request, {});
+
+    expect(emit).toHaveBeenCalledWith(
+      'tool.list_mutated',
+      expect.objectContaining({ reason: 'activate', reasons: ['activate'] }),
+    );
   });
 });

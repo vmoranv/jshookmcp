@@ -31,6 +31,7 @@ import {
 import { failureStageSpan } from '@server/observability/FailureStageSpan';
 import { fastValidateToolArgs } from '@server/registry/compiled-validators';
 import { refreshDomainTtlForTool } from '@server/MCPServer.activation.ttl';
+import { isWarmedTool } from '@server/activation/toolListMutation';
 import { recordToolUse } from '@server/MCPServer.search.helpers';
 import { emitBusEvent } from '@server/EventBus';
 import {
@@ -475,8 +476,10 @@ function finalizeSuccessfulToolCall(
   } catch (trackingError) {
     logger.warn('Token tracking failed, continuing without tracking this call:', trackingError);
   }
-  // Refresh domain TTL when an activated tool is used
-  if (ctx.activatedToolNames.has(name)) {
+  // Refresh domain TTL when an activated tool is used. Warm-only tools also
+  // own a router handler and are dispatched through `call_tool`, so they must
+  // refresh the same clock (and their LRU slot) to be reclaimed fairly.
+  if (ctx.activatedToolNames.has(name) || isWarmedTool(ctx, name)) {
     refreshDomainTtlForTool(ctx, name);
   }
   const toolResultSuccess = computeToolResultSuccess(response);

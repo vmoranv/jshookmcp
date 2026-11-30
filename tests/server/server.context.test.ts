@@ -62,6 +62,9 @@ describe('MCPServer.context — interface coverage', () => {
       domainTtlEntries: new Map(),
       metaToolsByName: new Map(),
       clientSupportsListChanged: true,
+      lastInboundAt: 0,
+      cacheColdAtRequestStart: true,
+      warmedToolNames: new Set(),
       // TransportState
       httpSockets: new Set(),
       // ExtensionState
@@ -144,6 +147,9 @@ describe('MCPServer.context — interface coverage', () => {
       domainTtlEntries: ctx.domainTtlEntries,
       metaToolsByName: ctx.metaToolsByName,
       clientSupportsListChanged: ctx.clientSupportsListChanged,
+      lastInboundAt: ctx.lastInboundAt,
+      cacheColdAtRequestStart: ctx.cacheColdAtRequestStart,
+      warmedToolNames: ctx.warmedToolNames,
     };
     expect(activation.baseTier).toBe('search');
     expect(activation.clientSupportsListChanged).toBe(true);

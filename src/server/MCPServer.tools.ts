@@ -1,17 +1,21 @@
 import { ProtocolError, fromJsonSchema } from '@modelcontextprotocol/server';
-import type { McpServer, RegisteredTool, Tool } from '@modelcontextprotocol/server';
+import type { RegisteredTool, Tool } from '@modelcontextprotocol/server';
 import { ZodError, z } from 'zod';
 import { logger } from '@utils/logger';
 import { ToolError } from '@errors/ToolError';
+import { MetricNames, resolveInstrumentation } from '@utils/instrumentation';
 import type { ToolArgs, ToolResponse } from '@server/types';
 import { buildZodShape } from '@server/MCPServer.schema';
-import { emitBusEvent, type EventBus, type ServerEventMap } from '@server/EventBus';
+import { emitBusEvent } from '@server/EventBus';
 import type { MCPServerContext } from '@server/MCPServer.context';
+import { decideToolListMutation, markInboundToolCall } from '@server/activation/toolListMutation';
 import { attachToolRequestMeta } from '@server/runtime/tool-request-meta';
 import {
+  getToolRequestContext,
   runWithToolRequestContext,
   type ToolRequestExtra,
 } from '@server/runtime/ToolRequestContext';
+import type { ToolListMutationPolicy, ToolListMutationReason } from '@src/constants';
 import { asToolResponse } from '@server/domains/shared/response';
 import { R } from '@server/domains/shared/ResponseBuilder';
 
@@ -140,20 +144,63 @@ function estimatePayloadTokens(text: string): number {
 }
 
 /**
- * Compare two served tools/list payloads at the serialization boundary.
+ * Ledger for one tool-surface mutation batch: every SDK `sendToolListChanged`
+ * call between two `tools/list` recomputations.
  *
- * Prompt cache is prefix-based: appending tools keeps the old prefix billable
- * at the cached rate, while removing/reordering invalidates every byte after
- * the divergence. Per-tool entry strings (rather than one array string) make
- * "append-only" distinguishable from "same names, mutated schema".
+ * The cache verdict is captured on the FIRST notification, because that is the
+ * moment the host cache is actually destroyed; re-reading it at emission time
+ * would describe whatever request happened to trigger the next list.
  */
-function emitToolListPrefixChange(
-  eventBus: EventBus<ServerEventMap>,
+interface ToolListMutationBatch {
+  readonly firstMutationAt: string;
+  lastMutationAt: string;
+  notifications: number;
+  readonly reasons: ToolListMutationReason[];
+  readonly cacheCold: boolean;
+  readonly mutationPolicy: ToolListMutationPolicy;
+  readonly sessionId: string | null;
+}
+
+/** Primary cause of a multi-cause batch, most explicit first. */
+const MUTATION_REASON_PRIORITY: readonly ToolListMutationReason[] = [
+  'activate',
+  'deactivate',
+  'boost',
+  'extension',
+  'prune',
+  'system',
+];
+
+function primaryMutationReason(reasons: readonly ToolListMutationReason[]): ToolListMutationReason {
+  for (const candidate of MUTATION_REASON_PRIORITY) {
+    if (reasons.includes(candidate)) return candidate;
+  }
+  return 'system';
+}
+
+/**
+ * Report one tool-surface mutation batch.
+ *
+ * Called when the mutated list is actually re-served, because only there are
+ * the new serialized bytes available: diffing at notification time would force
+ * an extra ~55ms Zod→JSON Schema pass inside the caller's request.
+ *
+ * Two orthogonal facts replace the old `prefixStable`:
+ *   - `toolsArrayUnchanged` — the payload did not move, so the host cache
+ *     survived despite the notification.
+ *   - `appendOnly` — old entries are a strict prefix of the new ones, the only
+ *     shape that can reuse cached tool-definition bytes (and only if the host
+ *     pinned its breakpoint at the old tail).
+ *
+ * The counter fires only for real rewrites, so
+ * `sum(tool_list_mutations_total) == count(events where !toolsArrayUnchanged)`.
+ */
+function emitToolListMutated(
+  ctx: MCPServerContext,
   before: ToolListSnapshot,
   after: ToolListSnapshot,
+  batch: ToolListMutationBatch,
 ): void {
-  if (before.json === after.json) return;
-
   let commonPrefixTools = 0;
   const shared = Math.min(before.entries.length, after.entries.length);
   while (
@@ -175,24 +222,49 @@ function emitToolListPrefixChange(
     added.length > TOOL_LIST_EVENT_NAME_LIMIT || removed.length > TOOL_LIST_EVENT_NAME_LIMIT;
   const tokensBefore = estimatePayloadTokens(before.json);
   const tokensAfter = estimatePayloadTokens(after.json);
+  const toolsArrayUnchanged = before.json === after.json;
+  const appendOnly =
+    !toolsArrayUnchanged &&
+    commonPrefixTools === before.entries.length &&
+    before.entries.length < after.entries.length &&
+    removed.length === 0;
 
-  emitBusEvent(eventBus, 'tool.list_prefix_changed', {
-    prefixStable:
-      before.entries.length <= after.entries.length && commonPrefixTools === before.entries.length,
-    commonPrefixTools,
-    added: added.slice(0, TOOL_LIST_EVENT_NAME_LIMIT),
-    removed: removed.slice(0, TOOL_LIST_EVENT_NAME_LIMIT),
-    reordered,
-    toolCountBefore: before.names.length,
-    toolCountAfter: after.names.length,
-    byteLengthBefore: Buffer.byteLength(before.json, 'utf8'),
-    byteLengthAfter: Buffer.byteLength(after.json, 'utf8'),
-    estimatedTokensBefore: tokensBefore,
-    estimatedTokensAfter: tokensAfter,
-    estimatedTokenDelta: tokensAfter - tokensBefore,
-    truncated,
-    timestamp: new Date().toISOString(),
-  });
+  if (ctx.eventBus) {
+    emitBusEvent(ctx.eventBus, 'tool.list_mutated', {
+      reason: primaryMutationReason(batch.reasons),
+      reasons: [...batch.reasons],
+      cacheCold: batch.cacheCold,
+      mutationPolicy: batch.mutationPolicy,
+      notifications: batch.notifications,
+      sessionId: batch.sessionId,
+      firstMutationAt: batch.firstMutationAt,
+      lastMutationAt: batch.lastMutationAt,
+      emittedAt: new Date().toISOString(),
+      toolsArrayUnchanged,
+      appendOnly,
+      commonPrefixTools,
+      added: added.slice(0, TOOL_LIST_EVENT_NAME_LIMIT),
+      removed: removed.slice(0, TOOL_LIST_EVENT_NAME_LIMIT),
+      reordered,
+      toolCountBefore: before.names.length,
+      toolCountAfter: after.names.length,
+      toolCountDelta: after.names.length - before.names.length,
+      byteLengthBefore: Buffer.byteLength(before.json, 'utf8'),
+      byteLengthAfter: Buffer.byteLength(after.json, 'utf8'),
+      estimatedTokensBefore: tokensBefore,
+      estimatedTokensAfter: tokensAfter,
+      estimatedTokenDelta: tokensAfter - tokensBefore,
+      truncated,
+      timestamp: batch.firstMutationAt,
+    });
+  }
+
+  if (!toolsArrayUnchanged) {
+    resolveInstrumentation(ctx).emitMetric(MetricNames.toolListMutationsTotal, 1, 'counter', {
+      reason: primaryMutationReason(batch.reasons),
+      cache_cold: batch.cacheCold,
+    });
+  }
 }
 
 /**
@@ -213,10 +285,8 @@ function emitToolListPrefixChange(
  * (it is installed lazily on first `registerTool`, so `registerSingleTool` calls
  * this after registration).
  */
-export function installCachedToolListHandler(
-  server: McpServer,
-  eventBus?: EventBus<ServerEventMap>,
-): void {
+export function installCachedToolListHandler(ctx: MCPServerContext): void {
+  const server = ctx.server;
   if (installedCachedListHandlers.has(server)) return;
 
   const inner = (server as unknown as { server: SdkServerInternals }).server;
@@ -229,33 +299,66 @@ export function installCachedToolListHandler(
   let cached: { tools: unknown[] } | null = null;
   let cachedVersion = -1;
   let cachedSnapshot: ToolListSnapshot | null = null;
+  let batch: ToolListMutationBatch | null = null;
 
+  /**
+   * Fold every SDK notification into one batch. Ledger work is O(1) and the
+   * client notification is forwarded unchanged, so host visibility and
+   * ordering are identical to the unwrapped notifier.
+   */
   const originalSend = server.sendToolListChanged.bind(server);
   server.sendToolListChanged = () => {
     version += 1;
+    const now = new Date().toISOString();
+    const cause = ctx.toolListCause ?? 'system';
+    if (batch === null) {
+      const decision = decideToolListMutation(ctx);
+      batch = {
+        firstMutationAt: now,
+        lastMutationAt: now,
+        notifications: 0,
+        reasons: [],
+        cacheCold: decision.cacheCold,
+        mutationPolicy: decision.policy,
+        sessionId: getToolRequestContext()?.sessionId ?? null,
+      };
+    }
+    batch.notifications += 1;
+    batch.lastMutationAt = now;
+    if (!batch.reasons.includes(cause)) batch.reasons.push(cause);
     originalSend();
   };
 
-  inner.setRequestHandler('tools/list', async (request, ctx) => {
+  inner.setRequestHandler('tools/list', async (request, ctxArg) => {
     if (cached === null || version !== cachedVersion) {
-      // ctx is forwarded opaquely to the SDK's own tools/list handler — both
-      // sides share the v2 ServerContext shape, so no property access here.
-      const result = (await original(request, ctx)) as { tools?: unknown[] } & Record<
-        string,
-        unknown
-      >;
+      // Claim the batch before awaiting: concurrent lists must not emit the
+      // same mutations twice, and mutations that land during the await belong
+      // to the next batch (hence `cachedVersion = target`, not `version`).
+      const target = version;
+      const pending = batch;
+      batch = null;
+      let result: { tools?: unknown[] } & Record<string, unknown>;
+      try {
+        // ctx is forwarded opaquely to the SDK's own tools/list handler — both
+        // sides share the v2 ServerContext shape, so no property access here.
+        result = (await original(request, ctxArg)) as typeof result;
+      } catch (error) {
+        // Keep the telemetry for the next successful list rather than dropping
+        // mutations because this one failed.
+        if (pending && batch === null) batch = pending;
+        throw error;
+      }
       // Preserve the rest of the SDK result (`nextCursor`, `_meta`, ...): only
       // the tool array is ours to normalize.
-      cached = Array.isArray(result.tools)
-        ? (result as { tools: unknown[] })
-        : { ...result, tools: [] };
-      cachedVersion = version;
-      if (eventBus) {
-        const nextSnapshot = captureToolListSnapshot(cached.tools);
-        // The first list of a session is a baseline, not a mutation.
-        if (cachedSnapshot) emitToolListPrefixChange(eventBus, cachedSnapshot, nextSnapshot);
-        cachedSnapshot = nextSnapshot;
+      const tools = result.tools;
+      cached = { ...result, tools: Array.isArray(tools) ? tools : [] };
+      cachedVersion = target;
+      const nextSnapshot = captureToolListSnapshot(cached.tools);
+      // The first list of a session is a baseline, not a mutation.
+      if (cachedSnapshot && pending) {
+        emitToolListMutated(ctx, cachedSnapshot, nextSnapshot, pending);
       }
+      cachedSnapshot = nextSnapshot;
     }
     return cached;
   });
@@ -302,6 +405,7 @@ export function registerSingleTool(
         return runWithToolRequestContext(
           extra,
           async () => {
+            markInboundToolCall(ctx);
             try {
               const augmentedArgs = attachToolRequestMeta(args, extra);
               // If taskStore is provided (SDK handles polling), we can use it internally if needed
@@ -322,7 +426,7 @@ export function registerSingleTool(
       }
     }
 
-    installCachedToolListHandler(ctx.server, ctx.eventBus);
+    installCachedToolListHandler(ctx);
 
     return registeredTool;
   }
@@ -334,6 +438,7 @@ export function registerSingleTool(
       return runWithToolRequestContext(
         extra,
         async () => {
+          markInboundToolCall(ctx);
           try {
             const augmentedArgs = attachToolRequestMeta({}, extra);
             return asToolResponse(await ctx.executeToolWithTracking(toolDef.name, augmentedArgs));
@@ -353,7 +458,7 @@ export function registerSingleTool(
     }
   }
 
-  installCachedToolListHandler(ctx.server, ctx.eventBus);
+  installCachedToolListHandler(ctx);
 
   return registeredTool;
 }

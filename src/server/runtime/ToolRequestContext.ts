@@ -30,6 +30,8 @@ export interface ToolRequestExtra {
 export interface ToolRequestContextValue {
   sessionId: string | null;
   requestId: RequestId | null;
+  /** Cache-cold verdict captured once for this request; nested dispatch shares it. */
+  toolListCacheCold?: boolean;
   signal?: AbortSignal;
   /**
    * True only for tool calls served by the modern `/mcp/v2` (legacy:'reject')

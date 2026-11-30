@@ -22,6 +22,7 @@ import type {
 } from '@server/plugins/PluginContract';
 import type { WorkflowContract } from '@server/workflows/WorkflowContract';
 import { allTools } from '@server/registry/views';
+import { withToolListCause } from '@server/activation/toolListMutation';
 import { logger } from '@utils/logger';
 import { readEnvNullableString } from '@src/config/environment';
 import { INSTALLED_EXTENSION_METADATA_FILENAME } from '@server/extensions/types';
@@ -560,7 +561,7 @@ async function reloadExtensionsInner(ctx: MCPServerContext): Promise<ExtensionRe
 
   if (activatedOnReload > 0 || removedTools > 0) {
     try {
-      await ctx.server.sendToolListChanged();
+      await withToolListCause(ctx, 'extension', () => ctx.server.sendToolListChanged());
     } catch (error) {
       logger.warn('sendToolListChanged failed after extension reload:', error);
     }
@@ -602,7 +603,7 @@ async function reloadStrictLoadDeny(
 
   if (removedTools > 0) {
     try {
-      await ctx.server.sendToolListChanged();
+      await withToolListCause(ctx, 'extension', () => ctx.server.sendToolListChanged());
     } catch (error) {
       logger.warn('sendToolListChanged failed after extension reload:', error);
     }
@@ -794,7 +795,11 @@ async function activatePluginLifecycle(pc: {
       loadedToolRecords.push(toolRecord);
 
       if (shouldAutoRegisterExtensionTool(ctx.baseTier, toolRecord)) {
-        if (registerExtensionToolRecord(ctx, toolRecord, 'reload')) {
+        if (
+          withToolListCause(ctx, 'extension', () =>
+            registerExtensionToolRecord(ctx, toolRecord, 'reload'),
+          )
+        ) {
           incrementActivated();
         }
       }
@@ -802,7 +807,9 @@ async function activatePluginLifecycle(pc: {
   } catch (error) {
     for (const toolRecord of loadedToolRecords.toReversed()) {
       try {
-        unregisterExtensionToolRecord(ctx, toolRecord, { removeDefinition: true });
+        withToolListCause(ctx, 'extension', () =>
+          unregisterExtensionToolRecord(ctx, toolRecord, { removeDefinition: true }),
+        );
       } catch (toolCleanupError) {
         logger.warn(
           `Failed to roll back extension tool "${toolRecord.name}" for plugin "${pluginId}":`,

@@ -343,10 +343,11 @@ export class ActivationController {
 
     logger.info(`[ActivationController] Boosting domain "${domain}" — reason: ${reason}`);
 
-    const result = await handleActivateDomain(this.ctx, {
-      domain,
-      ttlMinutes: ACTIVATION_TTL_MINUTES,
-    });
+    const result = await handleActivateDomain(
+      this.ctx,
+      { domain, ttlMinutes: ACTIVATION_TTL_MINUTES },
+      { cause: 'boost' },
+    );
 
     // This is the only auto-activation path (`attemptBoost` serves predictive
     // boosting, boost rules and compound conditions), so it is where a domain

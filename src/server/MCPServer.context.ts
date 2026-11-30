@@ -7,6 +7,7 @@ import type { ToolProfile } from '@server/ToolCatalog';
 import type { ToolExecutionRouter } from '@server/ToolExecutionRouter';
 import type { ToolHandlerDeps } from '@server/registry/contracts';
 import type { TokenBudgetManager } from '@utils/TokenBudgetManager';
+import type { ToolListMutationReason } from '@src/constants';
 import type { UnifiedCacheManager } from '@utils/UnifiedCacheManager';
 import type { DetailedDataManager } from '@utils/DetailedDataManager';
 import type { ADBBridgeHandlers } from '@server/domains/adb-bridge/handlers';
@@ -89,6 +90,25 @@ export interface ActivationState {
   metaToolsByName: Map<string, MetaToolInfo>;
   /** Whether the connected client supports tools/list_changed notifications. */
   clientSupportsListChanged: boolean;
+  /**
+   * Epoch ms of the outermost tool call (`0` = no call yet in this process).
+   * Used to detect that the host prompt cache went cold between requests.
+   */
+  lastInboundAt: number;
+  /** Cache-cold verdict captured when the current request started. */
+  cacheColdAtRequestStart: boolean;
+  /**
+   * Tools whose handler is installed in the router but whose definition is not
+   * registered on the MCP server — reachable through `call_tool`, invisible in
+   * `tools/list`. Populated when the mutation policy forbids registration.
+   */
+  warmedToolNames: Set<string>;
+  /**
+   * Cause attributed to the tool-surface mutation currently in flight. Set only
+   * around synchronous SDK calls (see `withToolListCause`) and read when the
+   * `sendToolListChanged` wrapper folds a notification into its batch.
+   */
+  toolListCause?: ToolListMutationReason;
 }
 
 /** Transport-level (HTTP / stdio) state. */

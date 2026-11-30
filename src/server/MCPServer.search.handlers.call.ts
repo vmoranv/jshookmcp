@@ -17,6 +17,7 @@ import type { MCPServerContext } from '@server/MCPServer.context';
 import type { ToolResponse } from '@server/types';
 import { normalizeToolName } from '@server/MCPServer.search.validation';
 import { runToolExecutionGate } from '@server/ToolCallContextGuard';
+import { decideToolListMutation } from '@server/activation/toolListMutation';
 import { getRuntimeState } from '@server/runtime/ServerRuntimeState';
 import { getToolInputSchema } from '@server/ToolRouter.probe';
 import { loadSearchCatalog } from '@server/registry/SearchCatalog';
@@ -405,8 +406,9 @@ async function autoActivateCallTool(
       };
     }
     const { activateToolNames } = await import('@server/MCPServer.search.handlers.activate');
+    const mutation = decideToolListMutation(ctx);
     const domain = catalogEntry.domain;
-    if (domain && !ctx.enabledDomains.has(domain)) {
+    if (domain && !ctx.enabledDomains.has(domain) && mutation.allowRegistration) {
       const { handleActivateDomain } = await import('@server/MCPServer.search.handlers.domain');
       try {
         await handleActivateDomain(ctx, {
@@ -422,8 +424,10 @@ async function autoActivateCallTool(
       // The summary is the ONLY truth: activateToolNames silently SKIPS tools
       // over the activation budget, so "we asked" ≠ "it activated". Trusting
       // the request used to report activatedTools=[name] and then fail the
-      // dispatch with a misleading "Unknown tool".
-      const landed = activation.activated.includes(name) || activation.alreadyActive.includes(name);
+      // dispatch with a misleading "Unknown tool". Dispatchability is router
+      // membership — under a cache-safe policy the handler is warmed without
+      // being registered, so `activated` alone no longer proves it.
+      const landed = ctx.router.has(name);
       if (!landed) {
         callMetadata.wasAutoActivated = false;
         callMetadata.activatedTools = [];
@@ -435,7 +439,7 @@ async function autoActivateCallTool(
         return { status: 'not-activated' };
       }
       callMetadata.wasAutoActivated = true;
-      callMetadata.activatedTools = activation.activated.includes(name) ? [name] : [];
+      callMetadata.activatedTools = [name];
     } else {
       // Domain activation above brought the tool online without individual
       // activation — the tool IS active now.

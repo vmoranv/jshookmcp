@@ -74,6 +74,9 @@ describe('MCPServer.context', () => {
       domainTtlEntries: new Map(),
       metaToolsByName: new Map(),
       clientSupportsListChanged: true,
+      lastInboundAt: 0,
+      cacheColdAtRequestStart: true,
+      warmedToolNames: new Set<string>(),
     } satisfies ActivationState;
 
     const transportState = {

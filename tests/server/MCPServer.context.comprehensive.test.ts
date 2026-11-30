@@ -107,6 +107,9 @@ describe('MCPServer.context types and composition', () => {
       domainTtlEntries: new Map(),
       metaToolsByName: new Map<string, MetaToolInfo>(),
       clientSupportsListChanged: true,
+      lastInboundAt: 0,
+      cacheColdAtRequestStart: true,
+      warmedToolNames: new Set<string>(),
     };
   }
 

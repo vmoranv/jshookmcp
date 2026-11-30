@@ -9,6 +9,11 @@ vi.mock('@src/utils/logger', () => ({
   },
 }));
 
+vi.mock('@src/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@src/constants')>()),
+  SEARCH_WARM_SET_CAPACITY: 2,
+}));
+
 vi.mock('@server/ToolCatalog', () => ({
   getToolDomain: vi.fn((name: string) => {
     const map: Record<string, string> = {
@@ -47,6 +52,7 @@ import {
   deactivateDomainOnExpiry,
 } from '@server/MCPServer.activation.ttl';
 import type { RegisteredTool } from '@modelcontextprotocol/server';
+import { noteWarmedTool } from '@server/activation/toolListMutation';
 import type { DomainTtlEntry } from '@server/MCPServer.activation.ttl';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import type { ExtensionToolRecord } from '@server/extensions/types';
@@ -58,6 +64,7 @@ type MockCtx = MCPServerContext & {
   extensionToolsByName: Map<string, ExtensionToolRecord>;
   enabledDomains: Set<string>;
   selectedTools: { name: string }[];
+  warmedToolNames: Set<string>;
   router: { removeHandler: ReturnType<typeof vi.fn> };
   server: { sendToolListChanged: ReturnType<typeof vi.fn> };
 };
@@ -70,6 +77,7 @@ function createMockCtx(overrides: Partial<MockCtx> = {}): MCPServerContext {
     extensionToolsByName: new Map(),
     enabledDomains: new Set(),
     selectedTools: [],
+    warmedToolNames: new Set<string>(),
     router: { removeHandler: vi.fn() },
     server: { sendToolListChanged: vi.fn(async () => {}) },
     ...overrides,
@@ -321,6 +329,20 @@ describe('MCPServer.activation.ttl', () => {
       expect(entryAfter.timer).not.toBe(timerBefore);
     });
 
+    it('promotes a warm tool to newest when it is dispatched', () => {
+      const ctx = createMockCtx();
+      noteWarmedTool(ctx, 'page_navigate');
+      noteWarmedTool(ctx, 'page_click');
+
+      refreshDomainTtlForTool(ctx, 'page_navigate');
+      noteWarmedTool(ctx, 'page_evaluate');
+
+      // Capacity 2: page_click is now the oldest warm entry, not page_navigate.
+      expect(ctx.warmedToolNames.has('page_navigate')).toBe(true);
+      expect(ctx.warmedToolNames.has('page_click')).toBe(false);
+      expect(ctx.router.removeHandler).toHaveBeenCalledWith('page_click');
+    });
+
     it('is a no-op for tools without a known domain', () => {
       const ctx = createMockCtx();
       startDomainTtl(ctx, 'browser', 5, ['page_navigate']);
@@ -417,6 +439,21 @@ describe('MCPServer.activation.ttl', () => {
       expect(removeFn).toHaveBeenCalledOnce();
       expect(ctx.router.removeHandler).toHaveBeenCalledTimes(1);
       expect(ctx.router.removeHandler).toHaveBeenCalledWith('page_evaluate');
+    });
+
+    it('retires warm-only handlers without notifying the host', async () => {
+      const ctx = createMockCtx();
+      ctx.enabledDomains.add('browser');
+      noteWarmedTool(ctx, 'page_navigate');
+      startDomainTtl(ctx, 'browser', 10, ['page_navigate']);
+
+      await deactivateDomainOnExpiry(ctx, 'browser');
+
+      expect(ctx.warmedToolNames.has('page_navigate')).toBe(false);
+      expect(ctx.router.removeHandler).toHaveBeenCalledWith('page_navigate');
+      // Nothing in tools/list changed, so the prompt-cache prefix stays valid.
+      expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+      expect(ctx.enabledDomains.has('browser')).toBe(false);
     });
 
     it('clears extension tool registration state', async () => {

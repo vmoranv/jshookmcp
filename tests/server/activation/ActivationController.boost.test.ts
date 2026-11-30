@@ -53,10 +53,14 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(mockCtx, {
-      domain: 'debugger',
-      ttlMinutes: 30,
-    });
+    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+      mockCtx,
+      {
+        domain: 'debugger',
+        ttlMinutes: 30,
+      },
+      { cause: 'boost' },
+    );
     expect(mockCtx.enabledDomains.has('debugger')).toBe(true);
     expect(emitSpy).toHaveBeenNthCalledWith(
       2,
@@ -80,10 +84,14 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(mockCtx, {
-      domain: 'debugger',
-      ttlMinutes: 30,
-    });
+    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+      mockCtx,
+      {
+        domain: 'debugger',
+        ttlMinutes: 30,
+      },
+      { cause: 'boost' },
+    );
     expect(mockCtx.enabledDomains.has('debugger')).toBe(true);
     expect(emitSpy).toHaveBeenNthCalledWith(
       2,
@@ -104,10 +112,14 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(mockCtx, {
-      domain: 'memory',
-      ttlMinutes: 30,
-    });
+    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+      mockCtx,
+      {
+        domain: 'memory',
+        ttlMinutes: 30,
+      },
+      { cause: 'boost' },
+    );
     expect(mockCtx.enabledDomains.has('memory')).toBe(true);
     expect(emitSpy).toHaveBeenNthCalledWith(
       2,
@@ -126,14 +138,22 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(mockCtx, {
-      domain: 'network',
-      ttlMinutes: 30,
-    });
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(mockCtx, {
-      domain: 'instrumentation',
-      ttlMinutes: 30,
-    });
+    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+      mockCtx,
+      {
+        domain: 'network',
+        ttlMinutes: 30,
+      },
+      { cause: 'boost' },
+    );
+    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+      mockCtx,
+      {
+        domain: 'instrumentation',
+        ttlMinutes: 30,
+      },
+      { cause: 'boost' },
+    );
     expect(mockCtx.enabledDomains.has('network')).toBe(true);
     expect(mockCtx.enabledDomains.has('instrumentation')).toBe(true);
     controller.dispose();

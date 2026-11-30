@@ -9,6 +9,7 @@ import type { MCPServerContext } from '@server/MCPServer.context';
 import type { ToolResponse } from '@server/types';
 import {
   getActiveToolNames,
+  getReachableToolNames,
   getSearchEngine,
   getVisibleDomainsForTier,
   getBaseTier,
@@ -16,8 +17,15 @@ import {
 import { registerSearchSnapshotSourcesFromCtx } from '@server/search/snapshotRegistration';
 import { describeTool, generateExampleArgs } from '@server/ToolRouter';
 import { activateToolNames } from '@server/MCPServer.search.handlers.activate';
-import { ACTIVATION_TTL_MINUTES, SEARCH_AUTO_ACTIVATE_DOMAINS } from '@src/constants';
-import { getAllKnownDomains } from '@server/registry/index';
+import {
+  MCP_TOOL_INLINE_ADDITIONS,
+  SEARCH_AUTO_ACTIVATE_DOMAINS,
+  SEARCH_WARM_MAX_TOOLS_PER_QUERY,
+  SEARCH_WARM_SCORE_RATIO,
+} from '@src/constants';
+import { isWarmedTool } from '@server/activation/toolListMutation';
+import { selectRankedWarmTargets } from '@server/activation/warmSelection';
+import { logger } from '@utils/logger';
 
 export async function handleSearchTools(
   ctx: MCPServerContext,
@@ -35,7 +43,9 @@ export async function handleSearchTools(
   const rawTopK = typeof args.top_k === 'number' ? args.top_k : 10;
   const topK = Number.isFinite(rawTopK) ? Math.min(Math.max(Math.trunc(rawTopK), 0), 30) : 10;
   // Allow opt-out via top_k=0 or explicit flag
-  const autoActivate = (args.auto_activate as boolean | undefined) ?? true;
+  // Explicit request beats the default; the default itself is off (D1).
+  const requestedAutoActivate = args.auto_activate as boolean | undefined;
+  const autoActivate = requestedAutoActivate ?? SEARCH_AUTO_ACTIVATE_DOMAINS;
 
   const searchStart = performance.now();
   const engine = await getSearchEngine(ctx);
@@ -43,8 +53,17 @@ export async function handleSearchTools(
   // the engine is built. Idempotent — the scheduler dedupes by source.
   await registerSearchSnapshotSourcesFromCtx(ctx, engine);
   const activeNames = getActiveToolNames(ctx);
+  // Reachability, not exposure: warmed handlers must count for `isActive` and
+  // for the workflow-transition prior.
+  const reachableNames = getReachableToolNames(ctx);
   const visibleDomains = getVisibleDomainsForTier(ctx);
-  let results = await engine.search(query, topK, activeNames, visibleDomains, getBaseTier(ctx));
+  const results = await engine.search(
+    query,
+    topK,
+    reachableNames,
+    visibleDomains,
+    getBaseTier(ctx),
+  );
   const latencyMs = Math.round(performance.now() - searchStart);
 
   ctx.mcpLog.info('jshookmcp', {
@@ -54,13 +73,22 @@ export async function handleSearchTools(
     latencyMs,
   });
 
-  // Auto-activate top inactive results so they are immediately usable.
-  if (autoActivate && topK > 0 && SEARCH_AUTO_ACTIVATE_DOMAINS) {
-    results = await autoActivateSearchResults(ctx, engine, query, topK, results);
+  // Auto-activate the hits that matter, one tool at a time. Domain expansion
+  // used to pull catalog-order siblings into the budget and then evict the hit
+  // that triggered it; see SEARCH_WARM_SCORE_RATIO.
+  if (autoActivate && topK > 0 && results.length > 0) {
+    await warmTopRankedResults(ctx, results);
   }
 
-  // Refresh activeNames to reflect post-activation state for response accuracy
-  const postActivationActiveNames = autoActivate ? getActiveToolNames(ctx) : activeNames;
+  // Refresh active names after activation. Compare membership because LRU can
+  // replace an exposed tool without changing the set's size; warmed handlers
+  // affect reachability but do not change `tools/list`.
+  const postActivationActiveNames = getActiveToolNames(ctx);
+  const postActivationReachableNames = new Set(postActivationActiveNames);
+  for (const name of ctx.warmedToolNames ?? []) postActivationReachableNames.add(name);
+  const mutatedToolList =
+    postActivationActiveNames.size !== activeNames.size ||
+    [...activeNames].some((name) => !postActivationActiveNames.has(name));
 
   // Build nextActions for top result(s) — tools are now activated if autoActivate=true
   const topResult = results[0];
@@ -75,8 +103,8 @@ export async function handleSearchTools(
   }> = [];
 
   if (topResult) {
-    if (postActivationActiveNames.has(topResult.name)) {
-      // Tool is now active — can be called directly
+    if (postActivationActiveNames.has(topResult.name) || isWarmedTool(ctx, topResult.name)) {
+      // Tool is callable now — registered, or warmed for the proxy path.
       searchNextActions.push({
         step: 1,
         action: 'call',
@@ -104,9 +132,13 @@ export async function handleSearchTools(
     }
   }
 
-  const baseHint =
-    'For guided tool discovery with workflow detection, use route_tool instead. ' +
-    'Tools are auto-activated. If a tool does not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke it directly.';
+  const baseHint = mutatedToolList
+    ? 'For guided tool discovery with workflow detection, use route_tool instead. ' +
+      'Newly found tools were registered in tools/list. If a tool does not appear in your tool list, use call_tool({ name: "<tool>", args: {...} }) to invoke it directly.'
+    : 'For guided tool discovery with workflow detection, use route_tool instead. ' +
+      'Tool definitions were NOT added to tools/list (the prompt cache stays intact). ' +
+      'Invoke any result with call_tool({ name: "<tool>", args: {...} }); ' +
+      'call activate_tools only when you need the schema inside tools/list.';
   const refinementHint =
     results.length < 3
       ? ' Few results — try distilling your query to key concepts (e.g. "hook fetch" instead of "how to intercept ' +
@@ -116,7 +148,9 @@ export async function handleSearchTools(
   // Update isActive flags in results to reflect post-activation state
   const resultsWithActiveState = results.map((r) => ({
     ...r,
-    isActive: postActivationActiveNames.has(r.name) ? true : r.isActive,
+    isActive: postActivationReachableNames.has(r.name) ? true : r.isActive,
+    // Dispatchable through call_tool without a tools/list entry.
+    ...(isWarmedTool(ctx, r.name) ? { warmed: true } : {}),
   }));
 
   const response: Record<string, unknown> = {
@@ -125,8 +159,24 @@ export async function handleSearchTools(
     results: resultsWithActiveState,
     nextActions: searchNextActions,
     hint: baseHint + refinementHint,
+    mutatedToolList,
     autoActivated:
-      autoActivate && results.some((r) => !r.isActive && postActivationActiveNames.has(r.name)),
+      autoActivate && results.some((r) => !r.isActive && postActivationReachableNames.has(r.name)),
+    // Host-side `inline-tools-2026-09-15` support: the payload lets the host add
+    // the definition through a mid-conversation system message instead of
+    // editing `tools`, which would invalidate the whole cached prefix.
+    ...(MCP_TOOL_INLINE_ADDITIONS && topTool
+      ? {
+          inlineToolDefinition: {
+            name: topTool.name,
+            description: topTool.description,
+            inputSchema: topTool.inputSchema,
+          },
+          inlineAdditionsHint:
+            'Host-only: with the inline-tools-2026-09-15 beta, append this definition as a ' +
+            'tool_addition block in a mid-conversation system message and leave `tools` unchanged.',
+        }
+      : {}),
   };
 
   let responseText = JSON.stringify(response, null, 2);
@@ -141,99 +191,26 @@ export async function handleSearchTools(
   return asTextResponse(responseText);
 }
 
-/** Extract query tokens (≥2 chars) for fuzzy domain matching. */
-function queryTokensOf(query: string): string[] {
-  return query
-    .toLowerCase()
-    .split(/[\s\-_.,;:|/(){}[\]]+/)
-    .filter((t) => t.length >= 2);
-}
-
-/** Fuzzy-match query tokens against known domain names. */
-function matchDomainsFromTokens(query: string): string[] {
-  const queryTokens = queryTokensOf(query);
-  const allDomains = [...getAllKnownDomains()];
-  return allDomains.filter((d) =>
-    queryTokens.some(
-      (t) => d.includes(t) || t.includes(d.replace(/-/g, '')) || d.replace(/-/g, '').includes(t),
-    ),
-  );
-}
-
-async function activateDomains(ctx: MCPServerContext, domains: Iterable<string>): Promise<void> {
-  const { handleActivateDomain } = await import('@server/MCPServer.search.handlers.domain');
-  for (const domain of domains) {
-    try {
-      await handleActivateDomain(ctx, { domain, ttlMinutes: ACTIVATION_TTL_MINUTES });
-    } catch {
-      /* fall through */
-    }
-  }
-}
-
-/** Auto-activate top inactive results so they are immediately usable. When the
- * query returned nothing, retry with fuzzy domain activation first. */
-async function autoActivateSearchResults(
+/**
+ * Warm (or, when the mutation policy allows, register) the hits close to the
+ * best score. Per-tool and rank-ordered on purpose: `activateToolNames` keeps
+ * the policy decision, and its budget consumes entries in rank order, so a
+ * tail domain can no longer evict the hit that produced the search.
+ */
+async function warmTopRankedResults(
   ctx: MCPServerContext,
-  engine: Awaited<ReturnType<typeof getSearchEngine>>,
-  query: string,
-  topK: number,
-  results: Awaited<ReturnType<typeof engine.search>>,
-): Promise<Awaited<ReturnType<typeof engine.search>>> {
-  const inactiveResults = results.filter((r) => !r.isActive);
-  if (inactiveResults.length === 0) {
-    return retrySearchWithFuzzyDomains(ctx, engine, query, topK, results);
-  }
-
-  // Collect unique domains from inactive results
-  const domainsToActivate = new Set<string>();
-  const toolsWithoutDomain: string[] = [];
-
-  for (const r of inactiveResults) {
-    if (r.domain && !ctx.enabledDomains.has(r.domain)) {
-      domainsToActivate.add(r.domain);
-    } else if (!r.domain) {
-      toolsWithoutDomain.push(r.name);
-    }
-  }
-
-  await activateDomains(ctx, domainsToActivate);
-
-  // Activate tools without a domain or that belong to already-enabled domains
-  const domainsEnabledSet = new Set(domainsToActivate);
-  const remainingInactive = inactiveResults
-    .filter((r) => !domainsEnabledSet.has(r.domain ?? ''))
-    .map((r) => r.name);
-  const names = [...new Set([...remainingInactive, ...toolsWithoutDomain])];
-  if (names.length > 0) {
+  results: ReadonlyArray<{ name: string; score: number; isActive: boolean }>,
+): Promise<void> {
+  const names = selectRankedWarmTargets(results, {
+    scoreRatio: SEARCH_WARM_SCORE_RATIO,
+    limit: SEARCH_WARM_MAX_TOOLS_PER_QUERY,
+  });
+  if (names.length === 0) return;
+  try {
     await activateToolNames(ctx, names);
+  } catch (error) {
+    // A failed warm-up must not fail the search itself: the response still
+    // carries the hits and their call/activate guidance.
+    logger.warn('search_tools: warming ranked hits failed:', error);
   }
-  return results;
-}
-
-/** No results at all — try fuzzy domain name matching from query tokens,
- * activate the matches, and re-run the search. */
-async function retrySearchWithFuzzyDomains(
-  ctx: MCPServerContext,
-  engine: Awaited<ReturnType<typeof getSearchEngine>>,
-  query: string,
-  topK: number,
-  results: Awaited<ReturnType<typeof engine.search>>,
-): Promise<Awaited<ReturnType<typeof engine.search>>> {
-  if (results.length !== 0) return results;
-  const matchedDomains = matchDomainsFromTokens(query);
-  if (matchedDomains.length === 0) return results;
-
-  await activateDomains(ctx, matchedDomains);
-  // Re-run search after domain activation to pick up newly available tools
-  const activeNamesAfter = getActiveToolNames(ctx);
-  const visibleDomainsAfter = getVisibleDomainsForTier(ctx);
-  const retryResults = await engine.search(
-    query,
-    topK,
-    activeNamesAfter,
-    visibleDomainsAfter,
-    getBaseTier(ctx),
-  );
-  return retryResults.length > 0 ? retryResults : results;
 }

@@ -6,6 +6,25 @@ import { registerSearchMetaTools } from '@server/MCPServer.search';
 import { registerServerResources } from '@server/MCPServer.resources';
 import { registerServerPrompts } from '@server/MCPServer.prompts';
 import { TaskStoreAdapter } from '@server/tasks/TaskStoreAdapter';
+import { CACHE_HINT_DEFAULTS, type CacheHintsTable } from '@server/mcp2/cache-defaults';
+import type { ToolListMutationReason } from '@src/constants';
+
+/**
+ * Cache hints for the modern (2026-07-28) wire.
+ *
+ * `tools/list` is the one surface whose content can change mid-session, so the
+ * conservative value is explicit: `ttlMs: 0` means "revalidate every time" and
+ * `cacheScope: 'private'` keeps principal-specific tool sets out of shared
+ * caches. The SDK would apply the same defaults, but naming them here records
+ * the intent and pins it against a future SDK default change.
+ *
+ * Only `tools/list` is listed: prompts and resources never mutate at runtime,
+ * so leaving them to the SDK defaults avoids advertising an unnecessary
+ * revalidation cost.
+ */
+export const MODERN_CACHE_HINTS: CacheHintsTable = Object.freeze({
+  'tools/list': CACHE_HINT_DEFAULTS,
+});
 
 /**
  * Build the per-request SDK server used by the MCP 2.0 HTTP handler.
@@ -33,6 +52,7 @@ export function createModernMcpServer(
         // without the adapter `tasks/list`/`tasks/cancel` are Method not found.
         tasks: { list: {}, cancel: {} },
       },
+      cacheHints: MODERN_CACHE_HINTS,
     },
   );
   new TaskStoreAdapter(core.taskManager).install(server.server);
@@ -47,6 +67,8 @@ export function createModernMcpServer(
     metaToolsByName: new Map(core.metaToolsByName),
     toolAutocompleteHandlers: new Map(core.toolAutocompleteHandlers),
     enabledDomains: new Set(core.enabledDomains),
+    // Attribution must not leak between concurrent modern exchanges.
+    toolListCause: undefined as ToolListMutationReason | undefined,
   };
 
   const facade = new Proxy(core, {

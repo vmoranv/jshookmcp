@@ -16,6 +16,11 @@ import { getToolDomain } from '@server/registry/views';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import { getRuntimeState } from '@server/runtime/ServerRuntimeState';
 import { deactivateToolCore } from '@server/tool-lifecycle';
+import {
+  dropWarmedTool,
+  touchWarmedTool,
+  withToolListCause,
+} from '@server/activation/toolListMutation';
 import { MS_PER_MINUTE } from '@src/constants';
 
 export interface DomainTtlEntry {
@@ -119,6 +124,9 @@ export function refreshDomainTtl(ctx: MCPServerContext, domain: string): void {
  * Used in executeToolWithTracking to keep domains alive on usage.
  */
 export function refreshDomainTtlForTool(ctx: MCPServerContext, toolName: string): void {
+  // A dispatched warm tool is the newest warm entry, whether or not its domain
+  // carries a TTL timer.
+  touchWarmedTool(ctx, toolName);
   // Check built-in domain
   let domain = getToolDomain(toolName);
   if (!domain) {
@@ -145,7 +153,8 @@ export function clearDomainTtl(ctx: MCPServerContext, domain: string): void {
 
 /**
  * Deactivate all tools belonging to a domain on TTL expiry.
- * Removes tools from activated sets, SDK registrations, and router handlers.
+ * Removes tools from activated sets, SDK registrations, router handlers, and
+ * the warm dispatch cache.
  */
 export async function deactivateDomainOnExpiry(
   ctx: MCPServerContext,
@@ -159,21 +168,34 @@ export async function deactivateDomainOnExpiry(
   getRuntimeState(ctx)?.clearPendingDomainActivation(domain);
 
   let removedCount = 0;
+  let warmedRetired = 0;
   for (const name of toolNames) {
-    // Only remove if still in activated set (may have been manually deactivated)
-    if (!ctx.activatedToolNames.has(name)) continue;
+    // Warm-only entries are not in `activatedToolNames`, but they DO own a
+    // router handler (that is what makes `call_tool` dispatchable). The timer
+    // is their only reclamation path — skipping them leaked the handler and
+    // kept the domain "enabled" forever.
+    if (!ctx.activatedToolNames.has(name)) {
+      try {
+        if (dropWarmedTool(ctx, name)) warmedRetired++;
+      } catch (error) {
+        logger.warn(`Failed to retire warm tool "${name}" on domain TTL expiry:`, error);
+      }
+      continue;
+    }
 
     // Per-tool error isolation: the TTL entry (and its timer) is already gone,
     // so a throw here would leave the remaining tools activated forever with
     // no retry path. Keep going and let the re-evaluation below re-report any
     // domain whose tools are still active.
     try {
-      deactivateToolCore(name, {
-        activatedToolNames: ctx.activatedToolNames,
-        activatedRegisteredTools: ctx.activatedRegisteredTools,
-        router: ctx.router,
-        extensionToolsByName: ctx.extensionToolsByName,
-      });
+      withToolListCause(ctx, 'prune', () =>
+        deactivateToolCore(name, {
+          activatedToolNames: ctx.activatedToolNames,
+          activatedRegisteredTools: ctx.activatedRegisteredTools,
+          router: ctx.router,
+          extensionToolsByName: ctx.extensionToolsByName,
+        }),
+      );
     } catch (error) {
       logger.warn(`Failed to deactivate tool "${name}" on domain TTL expiry:`, error);
       continue;
@@ -182,13 +204,13 @@ export async function deactivateDomainOnExpiry(
     removedCount++;
   }
 
-  if (removedCount > 0) {
+  if (removedCount + warmedRetired > 0) {
     // Re-evaluate enabled domains
     ctx.enabledDomains.delete(domain);
-    // Re-add domain if any tool from it is still active (base profile or other
-    // activation). Extension tools are not in the built-in ToolCatalog, so
-    // resolve them through the extension registry before concluding the
-    // domain is empty.
+    // Re-add domain if any tool from it is still reachable (base profile, other
+    // activation, or a warm entry created after this TTL entry). Extension
+    // tools are not in the built-in ToolCatalog, so resolve them through the
+    // extension registry before concluding the domain is empty.
     const resolveDomain = (toolName: string): string | null =>
       getToolDomain(toolName) ?? ctx.extensionToolsByName.get(toolName)?.domain ?? null;
     for (const activeName of ctx.activatedToolNames) {
@@ -204,13 +226,26 @@ export async function deactivateDomainOnExpiry(
         break;
       }
     }
-
-    try {
-      await ctx.server.sendToolListChanged();
-    } catch (e) {
-      logger.warn('sendToolListChanged failed after domain TTL expiry:', e);
+    for (const warmName of ctx.warmedToolNames ?? []) {
+      if (resolveDomain(warmName) === domain) {
+        ctx.enabledDomains.add(domain);
+        break;
+      }
     }
 
-    logger.info(`Domain "${domain}" deactivated: removed ${removedCount} tools`);
+    // Only registered tools changed what the host sees; retiring warm handlers
+    // must not invalidate the prompt-cache prefix.
+    if (removedCount > 0) {
+      try {
+        await withToolListCause(ctx, 'prune', () => ctx.server.sendToolListChanged());
+      } catch (e) {
+        logger.warn('sendToolListChanged failed after domain TTL expiry:', e);
+      }
+    }
+
+    logger.info(
+      `Domain "${domain}" deactivated: removed ${removedCount} tools, ` +
+        `retired ${warmedRetired} warm handler(s)`,
+    );
   }
 }

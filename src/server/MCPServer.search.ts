@@ -56,6 +56,7 @@ import {
   runWithToolRequestContext,
   type ToolRequestExtra,
 } from '@server/runtime/ToolRequestContext';
+import { markInboundToolCall } from '@server/activation/toolListMutation';
 
 // ── single-source meta-tool definitions ──
 
@@ -138,8 +139,10 @@ const META_TOOL_DEFINITIONS: MetaToolDef[] = [
         auto_activate: {
           type: 'boolean',
           description:
-            'Auto-activate found tools so they are immediately callable. Set false to only search without activating (default: true)',
-          default: true,
+            'Warm the top-ranked hits so call_tool can dispatch them immediately. Off by default: a ' +
+            'search is a read. Warming is per tool (score-ranked, never a whole domain); whether it also ' +
+            'enters tools/list still follows MCP_TOOL_LIST_MUTATION_POLICY.',
+          default: false,
         },
       },
       required: ['query'],
@@ -170,7 +173,10 @@ const META_TOOL_DEFINITIONS: MetaToolDef[] = [
             },
             autoActivate: {
               type: 'boolean',
-              description: 'Whether to auto-activate recommended tools (default: false)',
+              description:
+                'Warm the ranked recommendations so call_tool can dispatch them (default: false). ' +
+                'Per tool, at most 12, never a whole domain; registration still follows ' +
+                'MCP_TOOL_LIST_MUTATION_POLICY.',
             },
             maxRecommendations: {
               type: 'number',
@@ -260,8 +266,9 @@ const META_TOOL_DEFINITIONS: MetaToolDef[] = [
       `Use this when a task needs a whole capability area; prefer search_tools or activate_tools for a few tools, ` +
       `because activating a domain costs far more context. ` +
       `Domains: ${[...getAllKnownDomains()].join(', ')}. ` +
-      `Activation draws on the session context budget: when full, least-recently-used tools are evicted and ` +
-      `the response reports what was activated and evicted. ` +
+      `Activation draws on the session context budget: when full, least-recently-used tools are evicted. ` +
+      `A domain larger than the budget returns status "partial" with skipped[] and a recommendedSubset — ` +
+      `never a bare success. Use call_tool for the skipped tools; it does not need activation. ` +
       `Pass precheck: true to preview wouldActivate / wouldEvict without changing anything. ` +
       `Activated tools auto-deactivate after ttlMinutes (default 30; pass 0 for no expiry).`,
     inputSchema: {
@@ -390,6 +397,7 @@ export function registerSearchMetaTools(
         return runWithToolRequestContext(
           extra,
           async () => {
+            markInboundToolCall(ctx);
             try {
               const augmentedArgs = attachToolRequestMeta(args, extra);
               // Tool-execution gate (ordered rules + doom-loop) — the same

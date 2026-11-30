@@ -7,11 +7,12 @@ import type { ToolResponse } from '@server/types';
 import { buildCallToolCommand, routeToolRequest, describeTool } from '@server/ToolRouter';
 import type { RouterResponse } from '@server/ToolRouter';
 import { activateToolNames } from '@server/MCPServer.search.handlers.activate';
-import { handleActivateDomain } from '@server/MCPServer.search.handlers.domain';
 import { getSearchEngine } from '@server/MCPServer.search.helpers';
 import { registerSearchSnapshotSourcesFromCtx } from '@server/search/snapshotRegistration';
-import { ACTIVATION_TTL_MINUTES } from '@src/constants';
+import { selectRankedWarmTargets } from '@server/activation/warmSelection';
+import { SEARCH_WARM_MAX_TOOLS_PER_QUERY } from '@src/constants';
 import { loadSearchCatalog } from '@server/registry/SearchCatalog';
+import { logger } from '@utils/logger';
 
 function populateCallCommands(response: RouterResponse): RouterResponse {
   return {
@@ -72,49 +73,28 @@ export async function handleRouteTool(
     const inactiveRecs = response.recommendations.filter(
       (recommendation) => !recommendation.isActive,
     );
+    // Route recommendations are already curated and capped by
+    // `maxRecommendations`, so keep every ranked candidate (scoreRatio 0) —
+    // measured on 766 tasks, a 0.35 floor saved 0.7 tools but lost 3.2pp of
+    // graded expectation coverage, and workflow prerequisites can rank below
+    // the search hits they unlock. Domain expansion is what must go: it spent
+    // the budget on catalog-order siblings and evicted the recommendation
+    // that triggered the call (top-1 kept 63.8%, own-rec dropped on 53% of tasks).
+    const names = selectRankedWarmTargets(response.recommendations, {
+      scoreRatio: 0,
+      limit: SEARCH_WARM_MAX_TOOLS_PER_QUERY,
+    });
 
-    if (inactiveRecs.length > 0) {
-      // Collect unique domains from inactive recommendations
-      const domainsToActivate = new Set<string>();
-      const toolsWithoutDomain: string[] = [];
-
-      for (const rec of inactiveRecs) {
-        if (rec.domain && !ctx.enabledDomains.has(rec.domain)) {
-          domainsToActivate.add(rec.domain);
-        } else if (!rec.domain) {
-          toolsWithoutDomain.push(rec.name);
-        }
-      }
-
-      let activated = false;
-
-      // Activate entire domains with TTL
-      for (const domain of domainsToActivate) {
-        try {
-          await handleActivateDomain(ctx, {
-            domain,
-            ttlMinutes: ACTIVATION_TTL_MINUTES,
-          });
-          activated = true;
-        } catch {
-          // Fall through to individual activation
-        }
-      }
-
-      // For tools without a domain or already-enabled domains, activate individually
-      const remainingInactive = inactiveRecs
-        .filter((rec) => !domainsToActivate.has(rec.domain ?? ''))
-        .map((rec) => rec.name);
-
-      if (remainingInactive.length > 0 || toolsWithoutDomain.length > 0) {
-        const names = [...new Set([...remainingInactive, ...toolsWithoutDomain])];
+    if (names.length > 0) {
+      let didActivate = false;
+      try {
         const activation = await activateToolNames(ctx, names);
-        if (activation.activated.length > 0) {
-          activated = true;
-        }
+        didActivate = activation.activated.length > 0;
+      } catch (error) {
+        logger.warn('route_tool: warming recommendations failed:', error);
       }
 
-      if (activated) {
+      if (didActivate) {
         response = populateCallCommands(
           await routeToolRequest(
             { task, context: { ...context, autoActivate: false } },
@@ -123,12 +103,16 @@ export async function handleRouteTool(
           ),
         );
         response.autoActivated = true;
+        // Reachability, not exposure: a warm-only recommendation is callable
+        // through call_tool even though it is absent from tools/list.
+        const reachable = new Set<string>(ctx.activatedToolNames);
+        for (const name of ctx.warmedToolNames ?? []) reachable.add(name);
         response.activatedNames = inactiveRecs
           .map((r) => r.name)
-          .filter((name) => ctx.activatedToolNames.has(name));
+          .filter((name) => reachable.has(name));
         // Append call_tool fallback hint for clients that do not support tools/list_changed
         response.callToolHint =
-          'Tools were auto-activated but may not appear in your tool list. ' +
+          'Recommended tools were warmed but may not appear in your tool list. ' +
           'Use call_tool({ name: "<tool_name>", args: {...} }) to invoke them directly.';
       }
     }

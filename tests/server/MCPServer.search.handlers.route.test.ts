@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MCPServerContext } from '@server/MCPServer.context';
 
 const state = vi.hoisted(() => ({
   routeToolRequest: vi.fn(),
   describeTool: vi.fn(),
   buildCallToolCommand: vi.fn(
-    (name: string, _schema: any) => `call_tool({ name: "${name}", args: {} })`,
+    (name: string, _schema: unknown) => `call_tool({ name: "${name}", args: {} })`,
   ),
   activateToolNames: vi.fn(),
-  handleActivateDomain: vi.fn(),
   getSearchEngine: vi.fn(() => ({ kind: 'engine' })),
 }));
 
@@ -27,31 +27,35 @@ vi.mock('@server/MCPServer.search.handlers.activate', () => ({
   activateToolNames: state.activateToolNames,
 }));
 
-vi.mock('@server/MCPServer.search.handlers.domain', () => ({
-  handleActivateDomain: state.handleActivateDomain,
-}));
-
 vi.mock('@server/MCPServer.search.helpers', () => ({
   getSearchEngine: state.getSearchEngine,
 }));
 
 vi.mock('@src/constants', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@src/constants')>()),
-  ACTIVATION_TTL_MINUTES: 30,
+  SEARCH_WARM_MAX_TOOLS_PER_QUERY: 12,
 }));
 
 import { handleDescribeTool, handleRouteTool } from '@server/MCPServer.search.handlers.route';
 
-function createCtx(overrides: Record<string, unknown> = {}) {
+function createCtx(overrides: Record<string, unknown> = {}): MCPServerContext {
+  // Handlers only touch activation state; the rest of the context is unused.
   return {
     enabledDomains: new Set<string>(),
     activatedToolNames: new Set<string>(),
+    warmedToolNames: new Set<string>(),
     ...overrides,
-  } as any;
+  } as unknown as MCPServerContext;
 }
 
-function parseResponse(response: any) {
-  return JSON.parse(response.content[0].text);
+function parseResponse(response: {
+  content: ReadonlyArray<{ type: string; text?: string }>;
+}): Record<string, unknown> {
+  const block = response.content[0];
+  if (!block || block.type !== 'text' || typeof block.text !== 'string') {
+    throw new Error('expected a text tool response');
+  }
+  return JSON.parse(block.text) as Record<string, unknown>;
 }
 
 describe('MCPServer.search.handlers.route', () => {
@@ -63,9 +67,6 @@ describe('MCPServer.search.handlers.route', () => {
       alreadyActive: [],
       notFound: [],
       totalActive: 0,
-    });
-    state.handleActivateDomain.mockResolvedValue({
-      content: [{ type: 'text', text: '{"success":true}' }],
     });
   });
 
@@ -97,7 +98,6 @@ describe('MCPServer.search.handlers.route', () => {
       nextActions: [{ step: 1, action: 'call', command: 'page_navigate', description: 'Call it' }],
     });
     expect(state.routeToolRequest).toHaveBeenCalledOnce();
-    expect(state.handleActivateDomain).not.toHaveBeenCalled();
     expect(state.activateToolNames).not.toHaveBeenCalled();
   });
 
@@ -113,8 +113,7 @@ describe('MCPServer.search.handlers.route', () => {
 
     const response = parseResponse(await handleRouteTool(ctx, { task: 'inspect requests' }));
 
-    // autoActivate defaults to false — no domain/tool activation should occur
-    expect(state.handleActivateDomain).not.toHaveBeenCalled();
+    // autoActivate defaults to false — no tool activation should occur
     expect(state.activateToolNames).not.toHaveBeenCalled();
     expect(state.routeToolRequest).toHaveBeenCalledOnce();
     expect(response.autoActivated).toBeUndefined();
@@ -135,35 +134,67 @@ describe('MCPServer.search.handlers.route', () => {
     const response = parseResponse(await handleRouteTool(ctx, { task: 'use custom helper' }));
 
     // autoActivate defaults to false — no activation should occur
-    expect(state.handleActivateDomain).not.toHaveBeenCalled();
     expect(state.activateToolNames).not.toHaveBeenCalled();
     expect(state.routeToolRequest).toHaveBeenCalledOnce();
     expect(response.autoActivated).toBeUndefined();
   });
 
-  it('returns the original route response when activation fails and nothing becomes active', async () => {
+  it('returns the original route response when warming fails', async () => {
     const ctx = createCtx();
     state.routeToolRequest.mockResolvedValueOnce({
-      recommendations: [{ name: 'page_navigate', domain: 'browser', isActive: false }],
+      recommendations: [{ name: 'page_navigate', domain: 'browser', isActive: false, score: 10 }],
       nextActions: [],
     });
-    state.handleActivateDomain.mockRejectedValueOnce(new Error('activate failed'));
+    state.activateToolNames.mockRejectedValueOnce(new Error('activate failed'));
 
-    const response = parseResponse(await handleRouteTool(ctx, { task: 'navigate' }));
+    const response = parseResponse(
+      await handleRouteTool(ctx, { task: 'navigate', context: { autoActivate: true } }),
+    );
 
     expect(state.routeToolRequest).toHaveBeenCalledOnce();
-    expect(state.activateToolNames).not.toHaveBeenCalled();
+    expect(state.activateToolNames).toHaveBeenCalledOnce();
+    expect(response.autoActivated).toBeUndefined();
     expect(response).toEqual({
       recommendations: [
         {
           name: 'page_navigate',
           domain: 'browser',
           isActive: false,
+          score: 10,
           callCommand: 'call_tool({ name: "page_navigate", args: {} })',
         },
       ],
       nextActions: [],
     });
+  });
+
+  it('warms every recommendation per tool and never expands to a domain', async () => {
+    const ctx = createCtx();
+    const recommendations = [
+      { name: 'page_navigate', domain: 'browser', isActive: false, score: 20 },
+      { name: 'page_evaluate', domain: 'browser', isActive: false, score: 12 },
+      { name: 'network_get_requests', domain: 'network', isActive: true, score: 8 },
+    ];
+    state.routeToolRequest
+      .mockResolvedValueOnce({ recommendations, nextActions: [] })
+      .mockResolvedValueOnce({ recommendations, nextActions: [] });
+    state.activateToolNames.mockImplementation(
+      async (target: { warmedToolNames: Set<string> }, names: string[]) => {
+        for (const name of names) target.warmedToolNames.add(name);
+        return { activated: names, alreadyActive: [], notFound: [], totalActive: names.length };
+      },
+    );
+
+    const response = parseResponse(
+      await handleRouteTool(ctx, { task: 'drive the page', context: { autoActivate: true } }),
+    );
+
+    // Rank order, inactive only, no score floor: route's list is already curated.
+    expect(state.activateToolNames).toHaveBeenCalledWith(ctx, ['page_navigate', 'page_evaluate']);
+    expect(state.routeToolRequest).toHaveBeenCalledTimes(2);
+    expect(response.autoActivated).toBe(true);
+    expect(response.activatedNames).toEqual(['page_navigate', 'page_evaluate']);
+    expect(response.callToolHint).toContain('warmed');
   });
 
   it('rejects invalid describe_tool requests', async () => {

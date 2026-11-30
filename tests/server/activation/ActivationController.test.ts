@@ -79,6 +79,7 @@ describe('activation/ActivationController', () => {
     expect(state.handleActivateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'network' }),
+      { cause: 'boost' },
     );
 
     controller.dispose();
@@ -335,6 +336,7 @@ describe('activation/ActivationController', () => {
     expect(state.handleActivateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'browser' }),
+      { cause: 'boost' },
     );
 
     await eventBus.emit('memory:scan_completed', {
@@ -346,6 +348,7 @@ describe('activation/ActivationController', () => {
     expect(state.handleActivateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'memory' }),
+      { cause: 'boost' },
     );
 
     controller.dispose();
@@ -398,10 +401,12 @@ describe('activation/ActivationController', () => {
       });
     }
 
-    // Verify attemptBoost was called (which then calls handleActivateDomain)
+    // Verify attemptBoost was called (which then calls handleActivateDomain).
+    // The third argument attributes the resulting tool-surface mutation.
     expect(state.handleActivateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'network' }),
+      { cause: 'boost' },
     );
 
     controller.dispose();

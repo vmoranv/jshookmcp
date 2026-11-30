@@ -78,6 +78,9 @@ export function isToolActive(toolName: string, ctx: MCPServerContext): boolean {
   const activeTools = new Set([
     ...ctx.selectedTools.map((tool) => tool.name),
     ...ctx.activatedToolNames,
+    // Warmed handlers are callable through the proxy even though they are
+    // absent from `tools/list`; "active" means reachable here.
+    ...(ctx.warmedToolNames ?? []),
   ]);
   return activeTools.has(canonicalName);
 }

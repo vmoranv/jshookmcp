@@ -103,6 +103,13 @@ vi.mock('@server/registry/SearchCatalog', () => ({
   loadSearchCatalog: vi.fn(async () => state.searchCatalog),
 }));
 
+vi.mock('@src/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@src/constants')>()),
+  // These suites assert the idle-only contract. Pin the policy so a developer's
+  // ambient MCP_TOOL_LIST_MUTATION_POLICY cannot change the verdicts.
+  MCP_TOOL_LIST_MUTATION_POLICY: 'idle-only',
+}));
+
 import {
   activateToolNames,
   handleActivateTools,
@@ -152,6 +159,11 @@ describe('MCPServer.search.handlers.activate', () => {
       notFound: [],
       budgetExceeded: [],
       evicted: [],
+      registered: ['page_navigate'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
       totalActive: 2,
       budget: {
         usedTokens: estimateToolTokens(tool('page_navigate')),
@@ -175,6 +187,36 @@ describe('MCPServer.search.handlers.activate', () => {
       expect.objectContaining({ page_navigate: expect.any(Function) }),
     );
     expect(ctx.server.sendToolListChanged).toHaveBeenCalledOnce();
+  });
+
+  it('warms without registering when the request started with a warm cache', async () => {
+    const ctx = createCtx({ cacheColdAtRequestStart: false });
+
+    const result = await activateToolNames(ctx, ['page_navigate']);
+
+    expect(result).toMatchObject({
+      activated: ['page_navigate'],
+      registered: [],
+      warmed: ['page_navigate'],
+      mutatedToolList: false,
+      cacheCold: false,
+      mutationPolicy: 'idle-only',
+      totalActive: 2,
+      budget: {
+        usedTokens: 0,
+        activeTools: 0,
+        maxTokens: MCP_TOOL_ACTIVATION_BUDGET_TOKENS,
+        maxTools: MCP_TOOL_MAX_ACTIVE_TOOLS,
+      },
+    });
+    // Warming exists to make call_tool dispatchable without touching tools/list.
+    expect(ctx.registerSingleTool).not.toHaveBeenCalled();
+    expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+    expect(ctx.router.addHandlers).toHaveBeenCalledWith(
+      expect.objectContaining({ page_navigate: expect.any(Function) }),
+    );
+    expect(ctx.activatedToolNames.has('page_navigate')).toBe(false);
+    expect(ctx.warmedToolNames.has('page_navigate')).toBe(true);
   });
 
   it('normalizes namespaced extension tools and uses the stored extension handler', async () => {
@@ -216,6 +258,11 @@ describe('MCPServer.search.handlers.activate', () => {
       notFound: ['missing_tool'],
       budgetExceeded: [],
       evicted: [],
+      registered: [],
+      warmed: [],
+      mutatedToolList: false,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
       totalActive: 2,
       budget: {
         usedTokens: estimateToolTokens(tool('page_navigate')),
@@ -239,6 +286,11 @@ describe('MCPServer.search.handlers.activate', () => {
       notFound: [],
       budgetExceeded: [],
       evicted: [],
+      registered: [],
+      warmed: [],
+      mutatedToolList: false,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
       totalActive: 1,
       budget: {
         // browser_launch sits in selectedTools (base profile) and never counts.
@@ -303,6 +355,11 @@ describe('MCPServer.search.handlers.activate', () => {
       notFound: [],
       budgetExceeded: [],
       evicted: [],
+      registered: ['page_navigate'],
+      warmed: [],
+      mutatedToolList: true,
+      cacheCold: true,
+      mutationPolicy: 'idle-only',
       totalActive: 2,
       budget: {
         usedTokens: estimateToolTokens(tool('page_navigate')),
@@ -382,6 +439,31 @@ describe('MCPServer.search.handlers.activate', () => {
       hint: 'Deactivated tools are no longer available. Search again to find alternatives.',
     });
     expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+  });
+
+  it('deactivates a warm-only tool without notifying the host', async () => {
+    const ctx = createCtx({ warmedToolNames: new Set(['page_navigate']) });
+
+    const response = parseResponse(await handleDeactivateTools(ctx, { names: ['page_navigate'] }));
+
+    expect(response).toEqual({
+      success: true,
+      deactivated: ['page_navigate'],
+      notActivated: [],
+      hint: 'Deactivated tools are no longer available. Search again to find alternatives.',
+    });
+    expect(ctx.warmedToolNames.has('page_navigate')).toBe(false);
+    expect(ctx.router.removeHandler).toHaveBeenCalledWith('page_navigate');
+    expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+  });
+
+  it('clears the warm marker when a warmed tool becomes exposed', async () => {
+    const ctx = createCtx({ warmedToolNames: new Set(['page_navigate']) });
+
+    const result = await activateToolNames(ctx, ['page_navigate']);
+
+    expect(result.registered).toEqual(['page_navigate']);
+    expect(ctx.warmedToolNames.has('page_navigate')).toBe(false);
   });
 
   describe('accepts names as JSON stringified array', () => {

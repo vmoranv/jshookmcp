@@ -24,6 +24,15 @@ import {
 import { loadSearchCatalog } from '@server/registry/SearchCatalog';
 import { ensureDomainLoaded, getRegistrationByName } from '@server/registry/index';
 import { deactivateToolCore } from '@server/tool-lifecycle';
+import {
+  clearWarmedTool,
+  decideToolListMutation,
+  dropWarmedTool,
+  isWarmedTool,
+  noteWarmedTool,
+  withToolListCause,
+} from '@server/activation/toolListMutation';
+import type { ToolListMutationReason } from '@src/constants';
 
 interface ActivationSummary {
   activated: string[];
@@ -35,6 +44,15 @@ interface ActivationSummary {
   evicted: string[];
   totalActive: number;
   budget: ActivationBudgetSummary;
+  /** Tools registered into `tools/list` (only when the mutation policy allows). */
+  registered: string[];
+  /** Tools warmed for `call_tool` without a `tools/list` entry. */
+  warmed: string[];
+  /** True when this call changed the served tool list (prompt-cache cost). */
+  mutatedToolList: boolean;
+  /** Whether the host prompt cache was cold when the request started. */
+  cacheCold: boolean;
+  mutationPolicy: string;
 }
 
 /**
@@ -90,12 +108,14 @@ export async function evictForBudget(
     if (fits()) break;
     const def = ctx.extensionToolsByName.get(name)?.tool ?? catalog.toolByName.get(name);
     if (!def) continue;
-    deactivateToolCore(name, {
-      activatedToolNames: ctx.activatedToolNames,
-      activatedRegisteredTools: ctx.activatedRegisteredTools,
-      router: ctx.router,
-      extensionToolsByName: ctx.extensionToolsByName,
-    });
+    withToolListCause(ctx, 'prune', () =>
+      deactivateToolCore(name, {
+        activatedToolNames: ctx.activatedToolNames,
+        activatedRegisteredTools: ctx.activatedRegisteredTools,
+        router: ctx.router,
+        extensionToolsByName: ctx.extensionToolsByName,
+      }),
+    );
     budget.release(def);
     evicted.push(name);
   }
@@ -119,13 +139,19 @@ export async function evictForBudget(
   return evicted;
 }
 
-async function notifyToolListChanged(ctx: MCPServerContext, changed: boolean): Promise<void> {
+async function notifyToolListChanged(
+  ctx: MCPServerContext,
+  changed: boolean,
+  reason: ToolListMutationReason,
+): Promise<void> {
   if (!changed) {
     return;
   }
 
   try {
-    await ctx.server.sendToolListChanged();
+    // The cause is read synchronously by the notifier wrapper while it folds
+    // this call into the batch ledger, so it must be set around the call.
+    await withToolListCause(ctx, reason, () => ctx.server.sendToolListChanged());
   } catch (e) {
     logger.warn('sendToolListChanged failed:', e);
   }
@@ -152,6 +178,9 @@ export async function activateToolNames(
    */
   const activatedDomains = new Map<string, string>();
   const budget = await createActivationBudgetTracker(ctx);
+  const mutation = decideToolListMutation(ctx);
+  const registered: string[] = [];
+  const warmed: string[] = [];
   // Tools named in this request must survive LRU eviction — they are the
   // reason we are activating in the first place.
   const protectedNames = new Set(names.map((n) => normalizeToolName(n)));
@@ -179,21 +208,37 @@ export async function activateToolNames(
     let domain: string;
     const extensionRecord = ctx.extensionToolsByName.get(name);
     if (extensionRecord) {
-      if (!budget.admit(extensionRecord.tool)) {
-        // LRU eviction before the hard fail (kimi-cu report P2-4): free the
-        // least recently used tools instead of bouncing the activation.
-        evicted.push(
-          ...(await evictForBudget(ctx, budget, protectedNames, {
-            tools: 1,
-            tokens: estimateToolTokens(extensionRecord.tool),
-          })),
-        );
+      if (mutation.allowRegistration) {
         if (!budget.admit(extensionRecord.tool)) {
-          budgetExceeded.push(name);
-          continue;
+          // LRU eviction before the hard fail (kimi-cu report P2-4): free the
+          // least recently used tools instead of bouncing the activation.
+          evicted.push(
+            ...(await evictForBudget(ctx, budget, protectedNames, {
+              tools: 1,
+              tokens: estimateToolTokens(extensionRecord.tool),
+            })),
+          );
+          if (!budget.admit(extensionRecord.tool)) {
+            budgetExceeded.push(name);
+            continue;
+          }
         }
+        registerExtensionToolRecord(ctx, extensionRecord, 'activate_tools');
+        // A tool warmed earlier in this session is now exposed; its warm
+        // marker would otherwise keep advertising it as tools/list-invisible.
+        clearWarmedTool(ctx, name);
+        registered.push(name);
+      } else {
+        // Warm-only: extension tools are absent from the static catalog, so
+        // the router handler must be installed explicitly for `call_tool`.
+        if (extensionRecord.handler) {
+          ctx.router.addHandlers({
+            [name]: extensionRecord.handler as Parameters<typeof ctx.router.addHandlers>[0][string],
+          });
+        }
+        noteWarmedTool(ctx, name);
+        warmed.push(name);
       }
-      registerExtensionToolRecord(ctx, extensionRecord, 'activate_tools');
       domain = extensionRecord.domain;
     } else {
       const catalog = await loadSearchCatalog();
@@ -203,8 +248,9 @@ export async function activateToolNames(
         continue;
       }
       // Budget is checked against the catalog definition before loading the
-      // domain, so rejected tools never trigger a domain load.
-      if (!budget.admit(catalogEntry.tool)) {
+      // domain, so rejected tools never trigger a domain load. Warm-only
+      // dispatch costs memory, not prompt tokens, so it skips the budget.
+      if (mutation.allowRegistration && !budget.admit(catalogEntry.tool)) {
         evicted.push(
           ...(await evictForBudget(ctx, budget, protectedNames, {
             tools: 1,
@@ -222,14 +268,23 @@ export async function activateToolNames(
         notFound.push(name);
         continue;
       }
-      const registeredTool = ctx.registerSingleTool(toolDef);
-      ctx.activatedToolNames.add(name);
-      ctx.activatedRegisteredTools.set(name, registeredTool);
+      // Handler installation is unconditional: `call_tool` dispatches through
+      // the router, so warming is what makes a tool reachable at all.
+      ctx.router.addHandlers(createToolHandlerMap(ctx.handlerDeps, new Set([name])));
+      if (mutation.allowRegistration) {
+        const registeredTool = withToolListCause(ctx, 'activate', () =>
+          ctx.registerSingleTool(toolDef),
+        );
+        ctx.activatedToolNames.add(name);
+        ctx.activatedRegisteredTools.set(name, registeredTool);
+        clearWarmedTool(ctx, name);
+        registered.push(name);
+      } else {
+        noteWarmedTool(ctx, name);
+        warmed.push(name);
+      }
       ctx.enabledDomains.add(catalogEntry.domain);
       domain = catalogEntry.domain;
-      const newToolNames = new Set([name]);
-      const newHandlers = createToolHandlerMap(ctx.handlerDeps, newToolNames);
-      ctx.router.addHandlers(newHandlers);
     }
 
     activated.push(name);
@@ -237,7 +292,7 @@ export async function activateToolNames(
     activeNames.add(name);
   }
 
-  await notifyToolListChanged(ctx, activated.length > 0);
+  await notifyToolListChanged(ctx, registered.length > 0, 'activate');
 
   logger.info(
     `activate_tools: activated ${activated.length}, already_active ${alreadyActive.length}, not_found ` +
@@ -276,6 +331,11 @@ export async function activateToolNames(
     evicted,
     totalActive: activeNames.size,
     budget: summarizeActivationBudget(budget),
+    registered,
+    warmed,
+    mutatedToolList: registered.length > 0,
+    cacheCold: mutation.cacheCold,
+    mutationPolicy: mutation.policy,
   };
 }
 
@@ -443,6 +503,8 @@ export async function handleDeactivateTools(
 
   const deactivated: string[] = [];
   const notActivated: string[] = [];
+  /** Whether any removal changed the served `tools/list`. */
+  let exposureChanged = false;
   /**
    * Owning domain of each newly deactivated tool. Filled only for tools that
    * actually transitioned, so `tool:deactivated` is per-transition, never per
@@ -454,7 +516,18 @@ export async function handleDeactivateTools(
   for (const rawName of names) {
     const name = normalizeToolName(rawName);
     if (!ctx.activatedToolNames.has(name)) {
-      notActivated.push(name);
+      // Warm-only tools are dispatchable through `call_tool` and own a router
+      // handler, but never appear in `tools/list`. They are still removable;
+      // removing one must not notify the host (nothing served changed).
+      if (!isWarmedTool(ctx, name)) {
+        notActivated.push(name);
+        continue;
+      }
+      const warmDomain =
+        ctx.extensionToolsByName.get(name)?.domain ?? catalog.entryByName.get(name)?.domain;
+      if (warmDomain) deactivatedDomains.set(name, warmDomain);
+      withToolListCause(ctx, 'deactivate', () => dropWarmedTool(ctx, name));
+      deactivated.push(name);
       continue;
     }
 
@@ -474,7 +547,7 @@ export async function handleDeactivateTools(
     const registeredTool = ctx.activatedRegisteredTools.get(name);
     if (registeredTool && !ctx.extensionToolsByName.has(name)) {
       try {
-        registeredTool.remove();
+        withToolListCause(ctx, 'deactivate', () => registeredTool.remove());
       } catch (e) {
         logger.warn(`Failed to remove activated tool "${name}":`, e);
       }
@@ -482,23 +555,33 @@ export async function handleDeactivateTools(
 
     const extensionRecord = ctx.extensionToolsByName.get(name);
     if (extensionRecord) {
-      unregisterExtensionToolRecord(ctx, extensionRecord, {
-        onRemoveError: (removeError) => {
-          logger.warn(`Failed to remove activated tool "${name}":`, removeError);
-        },
-      });
+      withToolListCause(ctx, 'deactivate', () =>
+        unregisterExtensionToolRecord(ctx, extensionRecord, {
+          onRemoveError: (removeError) => {
+            logger.warn(`Failed to remove activated tool "${name}":`, removeError);
+          },
+        }),
+      );
     } else {
-      deactivateToolCore(name, {
-        activatedToolNames: ctx.activatedToolNames,
-        activatedRegisteredTools: ctx.activatedRegisteredTools,
-        router: ctx.router,
-        extensionToolsByName: ctx.extensionToolsByName,
-      });
+      withToolListCause(ctx, 'deactivate', () =>
+        deactivateToolCore(name, {
+          activatedToolNames: ctx.activatedToolNames,
+          activatedRegisteredTools: ctx.activatedRegisteredTools,
+          router: ctx.router,
+          extensionToolsByName: ctx.extensionToolsByName,
+        }),
+      );
     }
+    // A tool registered after being warmed keeps its router handler but must
+    // stop advertising itself as warm (it now lives in `tools/list`).
+    clearWarmedTool(ctx, name);
+    exposureChanged = true;
     deactivated.push(name);
   }
 
-  await notifyToolListChanged(ctx, deactivated.length > 0);
+  // Warm-only removals are invisible to the host; only a real `tools/list`
+  // change may invalidate the prompt-cache prefix.
+  await notifyToolListChanged(ctx, exposureChanged, 'deactivate');
 
   logger.info(
     `deactivate_tools: deactivated ${deactivated.length}, not_activated ${notActivated.length}`,

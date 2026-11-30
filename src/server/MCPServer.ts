@@ -17,8 +17,11 @@ import { ToolCircuitBreaker } from '@server/security/ToolCircuitBreaker';
 import { TaskManager } from '@server/tasks/TaskManager';
 import { TaskStoreAdapter } from '@server/tasks/TaskStoreAdapter';
 import { LargeDataOffloader } from '@server/ToolResponseOffloader';
-import { attachJshookSkills, loadJshookSkills } from '@server/skills/skills-extension';
-import type { SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
+import {
+  attachJshookSkills,
+  loadJshookSkillsWithSource,
+  type LoadedJshookSkills,
+} from '@server/skills/skills-extension';
 import { createToolHandlerMap } from '@server/ToolHandlerMap';
 import type { ToolArgs } from '@server/types';
 import { resolveToolsForRegistration } from '@server/MCPServer.registration';
@@ -41,6 +44,7 @@ import {
   MCP_LOG_LEVEL,
   MCP_TRANSPORT,
 } from '@src/constants';
+import type { ToolListMutationReason } from '@src/constants';
 import { ActivationController } from '@server/activation/ActivationController';
 import { registerSingleTool as registerSingleToolImpl } from '@server/MCPServer.tools';
 import { registerSearchMetaTools } from '@server/MCPServer.search';
@@ -163,7 +167,7 @@ export class MCPServer implements MCPServerContext {
    * directory missing — skills are an optional enhancement, never a startup
    * blocker.
    */
-  skillsCatalogPromise: Promise<SkillCatalog | null>;
+  skillsSourcePromise: Promise<LoadedJshookSkills | null>;
   /**
    * Ordered, replayable tool-call trace recorder (P2 — A²E-style action-layer
    * audit). Buffers tool:called events per session; the offline analyzer
@@ -188,6 +192,14 @@ export class MCPServer implements MCPServerContext {
     import('@server/MCPServer.context').MetaToolInfo
   >();
   public clientSupportsListChanged = true;
+  /** Epoch ms of the last outermost tool call; 0 = none yet this process. */
+  public lastInboundAt = 0;
+  /** Whether the host prompt cache was cold when the current request started. */
+  public cacheColdAtRequestStart = true;
+  /** Dispatchable-but-unexposed tools (warmed handlers behind `call_tool`). */
+  public readonly warmedToolNames = new Set<string>();
+  /** Cause attributed to the tool-surface mutation in flight (see withToolListCause). */
+  public toolListCause?: ToolListMutationReason;
   public readonly extensionToolsByName = new Map<string, ExtensionToolRecord>();
   public readonly extensionPluginsById = new Map<string, ExtensionPluginRecord>();
   public readonly extensionPluginRuntimeById = new Map<string, ExtensionPluginRuntimeRecord>();
@@ -368,7 +380,7 @@ export class MCPServer implements MCPServerContext {
     this.initExecutionPipeline(config);
     this.initMcpServerShell(config);
     // Fire the async skills read now; start() awaits it before connecting.
-    this.skillsCatalogPromise = loadJshookSkills();
+    this.skillsSourcePromise = loadJshookSkillsWithSource();
     this.initObservabilityForwarding();
     this.initRuntimeInstances(config, runtimeOptions);
     this.initEventSubscriptions();
@@ -492,6 +504,11 @@ export class MCPServer implements MCPServerContext {
     this.server = new McpServer(
       { name: config.mcp.name, version: config.mcp.version },
       {
+        instructions:
+          'Tool discovery is search-first: search_tools ranks the catalog by intent, describe_tool returns a ' +
+          'schema, call_tool runs an inactive tool. Operational guides ("skills") ship with this server: they ' +
+          'cover tool selection, configuration, telemetry and troubleshooting. If your client reads MCP ' +
+          'resources, read skill://jshook/<name>/SKILL.md; otherwise call list_skills, then get_skill.',
         capabilities: {
           tools: { listChanged: true },
           logging: {},
@@ -829,9 +846,9 @@ export class MCPServer implements MCPServerContext {
     // Skills must attach before any transport connects (SEP-2640 SDK contract).
     // loadJshookSkills never rejects (disabled/missing dir resolve to null), so
     // a skills failure cannot block startup.
-    const skillsCatalog = await this.skillsCatalogPromise;
-    if (skillsCatalog) {
-      attachJshookSkills(this.server, skillsCatalog);
+    const skillsSource = await this.skillsSourcePromise;
+    if (skillsSource) {
+      attachJshookSkills(this.server, skillsSource.catalog);
     }
     await this.registerCaches();
     await this.cache.init();

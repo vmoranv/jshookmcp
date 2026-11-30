@@ -68,15 +68,23 @@ vi.mock('@server/ToolCatalog', () => ({
   allTools: mocks.builtinTools,
   getToolDomain: (name: string) => mocks.domainMap.get(name) ?? null,
 }));
-vi.mock('@server/MCPServer.search.helpers', () => ({
-  getActiveToolNames: (ctx: any) =>
+vi.mock('@server/MCPServer.search.helpers', () => {
+  const activeNames = (ctx: any) =>
     new Set<string>([
       ...ctx.selectedTools.map((tool: { name: string }) => tool.name),
       ...ctx.activatedToolNames,
-    ]),
-  getVisibleDomainsForTier: () => new Set<string>(),
-  getBaseTier: () => 'full',
-}));
+    ]);
+  return {
+    getActiveToolNames: activeNames,
+    getReachableToolNames: (ctx: any) => {
+      const names = activeNames(ctx);
+      for (const name of ctx.warmedToolNames ?? []) names.add(name);
+      return names;
+    },
+    getVisibleDomainsForTier: () => new Set<string>(),
+    getBaseTier: () => 'full',
+  };
+});
 vi.mock('@server/extensions/ExtensionManager', () => ({
   ensureWorkflowsLoaded: mocks.ensureWorkflowsLoaded,
 }));
