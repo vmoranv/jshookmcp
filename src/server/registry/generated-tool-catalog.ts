@@ -8362,7 +8362,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_cdp_send',
       description:
-        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. HeapProfiler.* and Runtime.* are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
+        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -8372,8 +8372,8 @@ export const GENERATED_TOOL_CATALOG = [
           },
           params: {
             type: 'object',
-            properties: {},
             description: 'CDP method parameters as a JSON object',
+            additionalProperties: true,
           },
           allowDestructive: {
             type: 'boolean',
@@ -14380,6 +14380,443 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'hardware_acpi_tables',
+      description:
+        'Enumerate and decode ACPI firmware tables (FACP, DSDT, SSDT, APIC, MCFG, ...) using EnumSystemFirmwareTables + GetSystemFirmwareTable. MCFG tables are parsed into PCIe ECAM segments. Raw bytes are opt-in because DSDT/SSDT tables are large. Windows-only, read-only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          signature: {
+            type: 'string',
+            description: 'Only return this 4-character ACPI signature (e.g. "FACP" or "MCFG")',
+          },
+          includeRaw: {
+            type: 'boolean',
+            description: 'Include each table raw bytes as hex (default: false)',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['acpi table dump', 'dsdt table', 'pcie mcfg window'],
+  },
+  {
+    tool: {
+      name: 'hardware_byovd',
+      description:
+        'Manage the BYOVD kernel driver used by kernel_phys_read, kernel_va_to_pa, kernel_page_table_walk and hardware_pci_config_read. action=list shows the known vulnerable-driver registry; status shows the active driver; load/unload change kernel state and require JSHOOK_BYOVD_ENABLE=1, administrator, a user-supplied driver binary and allowDestructive=true. No driver binaries are bundled.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'status', 'load', 'unload'],
+            description: 'Driver lifecycle and capability query',
+          },
+          driverName: {
+            type: 'string',
+            description: 'Registry driver name for action=load (e.g. "RTCore64")',
+          },
+          allowDestructive: {
+            type: 'boolean',
+            description: 'Required for load/unload',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['load vulnerable driver', 'kernel read driver', 'physical memory driver'],
+  },
+  {
+    tool: {
+      name: 'hardware_device_ioctl',
+      description:
+        'Open an arbitrary device path and issue one DeviceIoControl request. This is the low-level escape hatch for driver-specific IOCTLs (storage, HID, USB, vendor control panels) that no dedicated tool wraps. Requires allowDestructive=true; input is hex, output is hex truncated to bytesReturned. A wrong IOCTL can hang or crash the device stack — prefer a dedicated tool when one exists.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          devicePath: {
+            type: 'string',
+            description:
+              'Device path, e.g. "\\\\\\\\.\\\\PhysicalDrive0" or a vendor device symlink',
+          },
+          ioctl: {
+            type: 'string',
+            description: 'IOCTL control code as hex ("0x2D1400") or decimal',
+          },
+          inputHex: {
+            type: 'string',
+            description: 'Optional input buffer as hex (whitespace/0x prefixes are stripped)',
+          },
+          outputSize: {
+            type: 'number',
+            description: 'Output buffer size in bytes (default: 4096, max: 1 MiB)',
+            minimum: 0,
+            maximum: 1048576,
+          },
+          readOnly: {
+            type: 'boolean',
+            description: 'Open with GENERIC_READ only (default: false)',
+          },
+          allowDestructive: {
+            type: 'boolean',
+            description: 'Must be true to issue the IOCTL',
+          },
+        },
+        required: ['devicePath', 'ioctl', 'allowDestructive'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['send driver ioctl', 'device control code', 'vendor ioctl'],
+  },
+  {
+    tool: {
+      name: 'hardware_device_tree',
+      description:
+        'Enumerate the present Windows PnP device tree through SetupAPI/CFGMGR32. Returns instance id, parent, children, class, service, location, problem code and status flags. Use the class filter to find peripheral drivers (USB, HIDClass, Net, Display, SCSIAdapter, ...). Read-only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          className: {
+            type: 'string',
+            description: 'Filter by device class name (case-insensitive substring)',
+          },
+          service: {
+            type: 'string',
+            description: 'Filter by kernel service name (case-insensitive substring)',
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum devices to return (default: 500, max: 2000)',
+            minimum: 1,
+            maximum: 2000,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['device manager tree', 'pnp device parent', 'peripheral driver list'],
+  },
+  {
+    tool: {
+      name: 'hardware_disk_smart',
+      description:
+        'Enumerate physical drives and query STORAGE_DEVICE_DESCRIPTOR plus STORAGE_PREDICT_FAILURE. Returns vendor/product/revision/serial, bus type and SMART failure prediction. NVMe/RAID devices that do not support the legacy predict-failure IOCTL report a limitation. No writes; some devices require administrator.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          maxDrives: {
+            type: 'number',
+            description: 'Highest PhysicalDrive index to probe (default: 16, max: 32)',
+            minimum: 1,
+            maximum: 32,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['ssd health', 'smart attributes', 'disk serial number'],
+  },
+  {
+    tool: {
+      name: 'hardware_driver_list',
+      description:
+        'List loaded kernel drivers/images via EnumDeviceDrivers. Returns base address, base name and image path for ntoskrnl, HAL, filesystem filter drivers, anti-cheat and third-party kernel modules. User-mode, read-only; no driver is loaded or unloaded.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filter: {
+            type: 'string',
+            description: 'Case-insensitive substring filter over baseName/fileName',
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum drivers to return (default: 500)',
+            minimum: 1,
+            maximum: 4096,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['loaded kernel drivers', 'list kernel modules', 'ntoskrnl base'],
+  },
+  {
+    tool: {
+      name: 'hardware_etw_trace',
+      description:
+        'Inspect and control Windows ETW trace sessions through logman.exe. action=sessions lists active sessions (read-only); action=start starts a trace for a provider GUID/name writing to an .etl file; action=stop stops it. Actions that change trace state require allowDestructive=true. Arguments are passed without a shell.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['sessions', 'start', 'stop'],
+            description: 'sessions=list active ETW sessions, start=begin trace, stop=end trace',
+          },
+          sessionName: {
+            type: 'string',
+            description: 'ETW session name (required for start/stop)',
+          },
+          provider: {
+            type: 'string',
+            description: 'ETW provider GUID or simple name (required for start)',
+          },
+          outputPath: {
+            type: 'string',
+            description: 'ETL output path (required for start)',
+          },
+          allowDestructive: {
+            type: 'boolean',
+            description: 'Required for start/stop',
+          },
+        },
+        required: ['action'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['etw session list', 'start etw trace', 'wpr trace'],
+  },
+  {
+    tool: {
+      name: 'hardware_gpu_adapters',
+      description:
+        'Enumerate DXGI adapters via CreateDXGIFactory1 and IDXGIAdapter1::GetDesc1. Returns adapter name, PCI vendor/device/subsystem ids, dedicated/shared memory and LUID. Software/remote adapters are hidden unless includeSoftware=true. Windows-only, read-only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          includeSoftware: {
+            type: 'boolean',
+            description: 'Include software/remote DXGI adapters (default: false)',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['list graphics cards', 'gpu vram size', 'dxgi adapter'],
+  },
+  {
+    tool: {
+      name: 'hardware_pci_bars',
+      description:
+        'Decode the six standard PCI BAR slots for one device from its config-space header. Reports raw value, I/O vs 32/64-bit memory kind, address and prefetchable bit. Sizes are not probed (probing writes all-ones to the BAR); sizeProbed is always false. Uses the same ECAM/BYOVD prerequisite as hardware_pci_config_read.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          bus: {
+            type: 'number',
+            description: 'PCI bus number (0-255)',
+          },
+          device: {
+            type: 'number',
+            description: 'PCI device number (0-31)',
+          },
+          function: {
+            type: 'number',
+            description: 'PCI function number (0-7)',
+          },
+        },
+        required: ['bus', 'device', 'function'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['pci bar address', 'mmio base address', 'base address register'],
+  },
+  {
+    tool: {
+      name: 'hardware_pci_config_read',
+      description:
+        'Read PCI configuration space from the PCIe ECAM window described by ACPI MCFG. Requires an active BYOVD physical-memory driver (JSHOOK_BYOVD_ENABLE=1 + administrator); there is no general user-mode API for raw PCI config reads on Windows. Returns IDs, command/status, class/revision, header type, BARs and interrupt fields.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          bus: {
+            type: 'number',
+            description: 'PCI bus number (0-255)',
+          },
+          device: {
+            type: 'number',
+            description: 'PCI device number (0-31)',
+          },
+          function: {
+            type: 'number',
+            description: 'PCI function number (0-7)',
+          },
+          offset: {
+            type: 'number',
+            description: 'Byte offset into config space (default: 0, max: 0xFFF)',
+            minimum: 0,
+            maximum: 4095,
+          },
+          length: {
+            type: 'number',
+            description: 'Bytes to read (default: 256, max: 4096)',
+            minimum: 1,
+            maximum: 4096,
+          },
+        },
+        required: ['bus', 'device', 'function'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['read pci config space', 'pci vendor device id', 'pcie ecam read'],
+  },
+  {
+    tool: {
+      name: 'hardware_pci_enum',
+      description:
+        'Enumerate PCI/PCIe devices through SetupAPI (Enumerator=PCI). Returns instance id, vendor/device/subsystem ids, class, service, bus/device/function and location. User-mode, read-only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          vendorId: {
+            type: 'string',
+            description: 'Filter by 4-hex-digit PCI vendor id (e.g. "10DE")',
+          },
+          deviceId: {
+            type: 'string',
+            description: 'Filter by 4-hex-digit PCI device id',
+          },
+          className: {
+            type: 'string',
+            description: 'Filter by Windows device class name (case-insensitive substring)',
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum devices to return (default: 500, max: 2000)',
+            minimum: 1,
+            maximum: 2000,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['list pci devices', 'gpu pci address', 'network card vendor id'],
+  },
+  {
+    tool: {
+      name: 'hardware_smbios',
+      description:
+        'Read and decode the SMBIOS/DMI firmware tables through GetSystemFirmwareTable(RSMB). Returns BIOS, system, baseboard, chassis, processor, cache and memory-device structures with typed fields and string tables. Windows-only, user-mode, read-only.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          type: {
+            type: 'number',
+            description:
+              'Only return structures of this SMBIOS type (e.g. 0=BIOS, 1=System, 17=MemoryDevice)',
+          },
+          includeStrings: {
+            type: 'boolean',
+            description: 'Include each structure string table (default: true)',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['read bios information', 'memory module speed', 'motherboard model'],
+  },
+  {
+    tool: {
+      name: 'hardware_usb_tree',
+      description:
+        'Enumerate USB devices (SetupAPI Enumerator=USB) with VID/PID, parent port path, class, service, location and problem code. Read-only; no control transfers are issued.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: {
+            type: 'number',
+            description: 'Maximum USB devices to return (default: 200, max: 1000)',
+            minimum: 1,
+            maximum: 1000,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['list usb devices', 'usb vid pid', 'usb port topology'],
+  },
+  {
+    tool: {
       name: 'hook_preset',
       description:
         'Install a pre-built JavaScript hook from 20+ built-in presets (eval, atob/btoa, Proxy, Reflect, Object.defineProperty, etc.), or provide customTemplate/customTemplates to install your own reusable hook bodies. Use listPresets=true to see all available preset descriptions.',
@@ -16437,6 +16874,102 @@ export const GENERATED_TOOL_CATALOG = [
       'explore vm paths',
       'symbolic execution on jsvmp code',
     ],
+  },
+  {
+    tool: {
+      name: 'kernel_page_table_walk',
+      description:
+        'Walk the x64 page table for one virtual address and return each level (PML4/PDPT/PD/PT) with present, writable, user, NX, large-page and PFN fields. With dirBase, walks an arbitrary process/guest CR3; without it, auto-resolves the kernel PML4. This is the inspection form of kernel_va_to_pa. Requires BYOVD physical access.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          virtualAddress: {
+            type: 'string',
+            description: 'Virtual address (hex or decimal string)',
+          },
+          dirBase: {
+            type: 'string',
+            description: 'Optional PML4 physical base (CR3); defaults to the kernel PML4',
+          },
+        },
+        required: ['virtualAddress'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['page table entries', 'pml4 pml5 walk', 'virtual address mapping'],
+  },
+  {
+    tool: {
+      name: 'kernel_phys_read',
+      description:
+        'Read physical memory through the active BYOVD physical-memory driver. Returns hex/base64 data and byte count. Requires Windows, JSHOOK_BYOVD_ENABLE=1, administrator and a loaded driver (hardware_byovd action=load). This is a privileged primitive; use kernel_va_to_pa or kernel_page_table_walk to validate addresses first.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          address: {
+            type: 'string',
+            description: 'Physical address (hex or decimal string)',
+          },
+          size: {
+            type: 'number',
+            description: 'Bytes to read (1..1048576)',
+            minimum: 1,
+            maximum: 1048576,
+          },
+          format: {
+            type: 'string',
+            enum: ['hex', 'base64'],
+            description: 'Output encoding (default: hex)',
+            default: 'hex',
+          },
+        },
+        required: ['address', 'size'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['read physical memory', 'physical address bytes', 'kernel memory dump'],
+  },
+  {
+    tool: {
+      name: 'kernel_va_to_pa',
+      description:
+        'Translate a kernel virtual address to a physical address by walking the kernel x64 page tables read through the active BYOVD driver. Resolves the kernel PML4 via the self-reference entry when dirBase is omitted. Returns every page-table level plus the physical address and page size.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          virtualAddress: {
+            type: 'string',
+            description: 'Virtual address (hex or decimal string, e.g. "0xFFFFF80012345678")',
+          },
+          dirBase: {
+            type: 'string',
+            description:
+              'Optional PML4 physical base (CR3) to use instead of auto-resolving the kernel PML4',
+          },
+        },
+        required: ['virtualAddress'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'hardware',
+    sceneKeywords: ['virtual to physical', 'translate kernel address', 'cr3 walk'],
   },
   {
     tool: {

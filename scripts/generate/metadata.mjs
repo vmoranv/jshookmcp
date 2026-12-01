@@ -123,7 +123,7 @@ function updateEnglishReadme(readme, summary) {
   next = replaceSection(next, /An MCP[\s\S]*?(?=\n## What makes jshook different\n)/, `${intro}\n`);
   next = replaceSection(
     next,
-    /## (Tool Domains|Registry Snapshot)[\s\S]*?(?=\n---\n|\n## Project Stats\n)/i,
+    /## (Tool Domains|Registry Snapshot)[\s\S]*?(?=\r?\n---\r?\n|\r?\n## Project Stats\r?\n)/i,
     `${snapshotSection}\n`,
   );
   return `${next.trimEnd()}\n`;
@@ -146,8 +146,11 @@ function updateChineseReadme(readme, summary) {
   // One-time legacy badge migration was removed: README badges (Node.js 22.12+)
   // no longer match the old `node->=20` pattern, so the replaces were dead no-ops.
   next = replaceSection(next, /面向 AI[\s\S]*?(?=\n## jshook 的不同之处\n)/, `${intro}\n`);
-  if (/## 注册表快照[\s\S]*?(?=\n---\n|\n## 项目统计\n)/.test(next)) {
-    next = next.replace(/## 注册表快照[\s\S]*?(?=\n---\n|\n## 项目统计\n)/, `${snapshotSection}\n`);
+  if (/## 注册表快照[\s\S]*?(?=\r?\n---\r?\n|\r?\n## 项目统计\r?\n)/.test(next)) {
+    next = next.replace(
+      /## 注册表快照[\s\S]*?(?=\r?\n---\r?\n|\r?\n## 项目统计\r?\n)/,
+      `${snapshotSection}\n`,
+    );
   } else {
     next = next.replace(/\n## 项目统计\n/, `\n${snapshotSection}\n\n## 项目统计\n`);
   }

@@ -26,6 +26,7 @@
 | `exploit-dev` | 漏洞开发 | full | 二进制漏洞利用开发域，提供 ROP/JOP gadget 搜索、shellcode 编码、保护机制检测与偏移计算。 |
 | `extension-registry` | 扩展注册 | full | 扩展注册域，管理和发现社区扩展。 |
 | `graphql` | 图查询 | workflow, full | GraphQL 发现、提取、重放与 introspection 能力。 |
+| `hardware` | 硬件与内核 | workflow, full | Windows 固件、PCI/USB 设备、驱动、GPU、磁盘与内核页表/物理内存检查域；内核能力依赖 BYOVD 驱动。 |
 | `instrumentation` | 仪器化 | full | 统一仪器化会话域，将 Hook、拦截、Trace、证据图与产物记录收束到可查询的 session 中。 |
 | `maintenance` | 维护 | workflow, full | 运维与维护域，覆盖缓存、token 预算、环境诊断、产物清理、扩展管理与安全沙箱执行。 |
 | `memory` | 内存 | full | 面向原生内存扫描、指针链分析、结构体推断与断点观测的内存分析域。 |

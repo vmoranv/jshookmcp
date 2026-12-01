@@ -142,6 +142,26 @@ const META = {
     ],
     enCombos: ['network + graphql'],
   },
+  hardware: {
+    zhTitle: '硬件与内核',
+    zhSummary:
+      'Windows 固件、PCI/USB 设备、驱动、GPU、磁盘与内核页表/物理内存检查域；内核能力依赖 BYOVD 驱动。',
+    zhScenarios: [
+      '读取 SMBIOS/ACPI 固件表',
+      '枚举 PCI/USB/GPU/驱动',
+      '内核虚拟地址翻译与物理内存读取',
+    ],
+    zhCombos: ['hardware + process + memory', 'hardware + debugger', 'hardware + trace'],
+    enTitle: 'Hardware',
+    enSummary:
+      'Windows firmware, PCI/USB devices, drivers, GPUs, disks, and kernel page-table/physical-memory inspection. Kernel primitives require a BYOVD driver.',
+    enScenarios: [
+      'Read SMBIOS/ACPI firmware tables',
+      'Enumerate PCI/USB/GPU devices and loaded drivers',
+      'Translate kernel virtual addresses and read physical memory',
+    ],
+    enCombos: ['hardware + process + memory', 'hardware + debugger', 'hardware + trace'],
+  },
   instrumentation: {
     zhTitle: '仪器化',
     zhSummary:

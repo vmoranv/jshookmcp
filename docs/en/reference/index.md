@@ -26,6 +26,7 @@ The following tool domains are available:
 | `exploit-dev` | Exploit Development | full | Binary exploit development domain providing ROP/JOP gadget search, shellcode encoding, mitigation detection, and offset calculation. |
 | `extension-registry` | Extension Registry | full | Extension registry domain for managing and discovering community extensions. |
 | `graphql` | GraphQL | workflow, full | GraphQL discovery, extraction, replay, and introspection tooling. |
+| `hardware` | Hardware | workflow, full | Windows firmware, PCI/USB devices, drivers, GPUs, disks, and kernel page-table/physical-memory inspection. Kernel primitives require a BYOVD driver. |
 | `instrumentation` | Instrumentation | full | Unified instrumentation-session domain that groups hooks, intercepts, traces, evidence graphs, and artifacts into a queryable session. |
 | `maintenance` | Maintenance | workflow, full | Operations and maintenance domain covering cache hygiene, token budget, environment diagnostics, artifact cleanup, extension management, and secure sandbox execution. |
 | `memory` | Memory | full | Memory analysis domain for native scans, pointer-chain discovery, structure inference, and breakpoint-based observation. |

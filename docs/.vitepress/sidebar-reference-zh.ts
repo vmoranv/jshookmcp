@@ -19,6 +19,7 @@ export const referenceSidebarItems: DefaultTheme.SidebarItem[] = [
   { text: '漏洞开发', link: '/reference/domains/exploit-dev' },
   { text: '扩展注册', link: '/reference/domains/extension-registry' },
   { text: '图查询', link: '/reference/domains/graphql' },
+  { text: '硬件与内核', link: '/reference/domains/hardware' },
   { text: '仪器化', link: '/reference/domains/instrumentation' },
   { text: '维护', link: '/reference/domains/maintenance' },
   { text: '内存', link: '/reference/domains/memory' },

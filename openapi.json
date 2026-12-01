@@ -6971,8 +6971,8 @@
             "type": "string"
           },
           "params": {
+            "additionalProperties": true,
             "description": "CDP method parameters as a JSON object",
-            "properties": {},
             "type": "object"
           },
           "timeoutMs": {
@@ -9402,6 +9402,296 @@
           }
         },
         "required": ["url", "replacement"],
+        "type": "object"
+      },
+      "hardware_hardware_acpi_tables": {
+        "properties": {
+          "includeRaw": {
+            "description": "Include each table raw bytes as hex (default: false)",
+            "type": "boolean"
+          },
+          "signature": {
+            "description": "Only return this 4-character ACPI signature (e.g. \"FACP\" or \"MCFG\")",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_hardware_byovd": {
+        "properties": {
+          "action": {
+            "description": "Driver lifecycle and capability query",
+            "enum": ["list", "status", "load", "unload"],
+            "type": "string"
+          },
+          "allowDestructive": {
+            "description": "Required for load/unload",
+            "type": "boolean"
+          },
+          "driverName": {
+            "description": "Registry driver name for action=load (e.g. \"RTCore64\")",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
+      "hardware_hardware_device_ioctl": {
+        "properties": {
+          "allowDestructive": {
+            "description": "Must be true to issue the IOCTL",
+            "type": "boolean"
+          },
+          "devicePath": {
+            "description": "Device path, e.g. \"\\\\\\\\.\\\\PhysicalDrive0\" or a vendor device symlink",
+            "type": "string"
+          },
+          "inputHex": {
+            "description": "Optional input buffer as hex (whitespace/0x prefixes are stripped)",
+            "type": "string"
+          },
+          "ioctl": {
+            "description": "IOCTL control code as hex (\"0x2D1400\") or decimal",
+            "type": "string"
+          },
+          "outputSize": {
+            "description": "Output buffer size in bytes (default: 4096, max: 1 MiB)",
+            "maximum": 1048576,
+            "minimum": 0,
+            "type": "number"
+          },
+          "readOnly": {
+            "description": "Open with GENERIC_READ only (default: false)",
+            "type": "boolean"
+          }
+        },
+        "required": ["devicePath", "ioctl", "allowDestructive"],
+        "type": "object"
+      },
+      "hardware_hardware_device_tree": {
+        "properties": {
+          "className": {
+            "description": "Filter by device class name (case-insensitive substring)",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum devices to return (default: 500, max: 2000)",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "service": {
+            "description": "Filter by kernel service name (case-insensitive substring)",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_hardware_disk_smart": {
+        "properties": {
+          "maxDrives": {
+            "description": "Highest PhysicalDrive index to probe (default: 16, max: 32)",
+            "maximum": 32,
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_hardware_driver_list": {
+        "properties": {
+          "filter": {
+            "description": "Case-insensitive substring filter over baseName/fileName",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum drivers to return (default: 500)",
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_hardware_etw_trace": {
+        "properties": {
+          "action": {
+            "description": "sessions=list active ETW sessions, start=begin trace, stop=end trace",
+            "enum": ["sessions", "start", "stop"],
+            "type": "string"
+          },
+          "allowDestructive": {
+            "description": "Required for start/stop",
+            "type": "boolean"
+          },
+          "outputPath": {
+            "description": "ETL output path (required for start)",
+            "type": "string"
+          },
+          "provider": {
+            "description": "ETW provider GUID or simple name (required for start)",
+            "type": "string"
+          },
+          "sessionName": {
+            "description": "ETW session name (required for start/stop)",
+            "type": "string"
+          }
+        },
+        "required": ["action"],
+        "type": "object"
+      },
+      "hardware_hardware_gpu_adapters": {
+        "properties": {
+          "includeSoftware": {
+            "description": "Include software/remote DXGI adapters (default: false)",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_hardware_pci_bars": {
+        "properties": {
+          "bus": {
+            "description": "PCI bus number (0-255)",
+            "type": "number"
+          },
+          "device": {
+            "description": "PCI device number (0-31)",
+            "type": "number"
+          },
+          "function": {
+            "description": "PCI function number (0-7)",
+            "type": "number"
+          }
+        },
+        "required": ["bus", "device", "function"],
+        "type": "object"
+      },
+      "hardware_hardware_pci_config_read": {
+        "properties": {
+          "bus": {
+            "description": "PCI bus number (0-255)",
+            "type": "number"
+          },
+          "device": {
+            "description": "PCI device number (0-31)",
+            "type": "number"
+          },
+          "function": {
+            "description": "PCI function number (0-7)",
+            "type": "number"
+          },
+          "length": {
+            "description": "Bytes to read (default: 256, max: 4096)",
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "number"
+          },
+          "offset": {
+            "description": "Byte offset into config space (default: 0, max: 0xFFF)",
+            "maximum": 4095,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": ["bus", "device", "function"],
+        "type": "object"
+      },
+      "hardware_hardware_pci_enum": {
+        "properties": {
+          "className": {
+            "description": "Filter by Windows device class name (case-insensitive substring)",
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "Filter by 4-hex-digit PCI device id",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum devices to return (default: 500, max: 2000)",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "vendorId": {
+            "description": "Filter by 4-hex-digit PCI vendor id (e.g. \"10DE\")",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_hardware_smbios": {
+        "properties": {
+          "includeStrings": {
+            "description": "Include each structure string table (default: true)",
+            "type": "boolean"
+          },
+          "type": {
+            "description": "Only return structures of this SMBIOS type (e.g. 0=BIOS, 1=System, 17=MemoryDevice)",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_hardware_usb_tree": {
+        "properties": {
+          "limit": {
+            "description": "Maximum USB devices to return (default: 200, max: 1000)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "hardware_kernel_page_table_walk": {
+        "properties": {
+          "dirBase": {
+            "description": "Optional PML4 physical base (CR3); defaults to the kernel PML4",
+            "type": "string"
+          },
+          "virtualAddress": {
+            "description": "Virtual address (hex or decimal string)",
+            "type": "string"
+          }
+        },
+        "required": ["virtualAddress"],
+        "type": "object"
+      },
+      "hardware_kernel_phys_read": {
+        "properties": {
+          "address": {
+            "description": "Physical address (hex or decimal string)",
+            "type": "string"
+          },
+          "format": {
+            "default": "hex",
+            "description": "Output encoding (default: hex)",
+            "enum": ["hex", "base64"],
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes to read (1..1048576)",
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "required": ["address", "size"],
+        "type": "object"
+      },
+      "hardware_kernel_va_to_pa": {
+        "properties": {
+          "dirBase": {
+            "description": "Optional PML4 physical base (CR3) to use instead of auto-resolving the kernel PML4",
+            "type": "string"
+          },
+          "virtualAddress": {
+            "description": "Virtual address (hex or decimal string, e.g. \"0xFFFFF80012345678\")",
+            "type": "string"
+          }
+        },
+        "required": ["virtualAddress"],
         "type": "object"
       },
       "instrumentation_ai_hook": {
@@ -30223,7 +30513,7 @@
     },
     "/devtools/devtools_cdp_send": {
       "post": {
-        "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. HeapProfiler.* and Runtime.* are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
+        "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
         "operationId": "devtools_cdp_send",
         "requestBody": {
           "content": {
@@ -32947,6 +33237,502 @@
         "summary": "Persistently replace matching script responses.",
         "tags": ["graphql"],
         "x-domain": "graphql"
+      }
+    },
+    "/hardware/hardware_acpi_tables": {
+      "post": {
+        "description": "Enumerate and decode ACPI firmware tables (FACP, DSDT, SSDT, APIC, MCFG, ...) using EnumSystemFirmwareTables + GetSystemFirmwareTable. MCFG tables are parsed into PCIe ECAM segments. Raw bytes are opt-in because DSDT/SSDT tables are large. Windows-only, read-only.",
+        "operationId": "hardware_acpi_tables",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_acpi_tables"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate and decode ACPI firmware tables (FACP, DSDT, SSDT, APIC, MCFG, ...) using EnumSystemFirmwareTables + GetSys...",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_byovd": {
+      "post": {
+        "description": "Manage the BYOVD kernel driver used by kernel_phys_read, kernel_va_to_pa, kernel_page_table_walk and hardware_pci_config_read. action=list shows the known vulnerable-driver registry; status shows the active driver; load/unload change kernel state and require JSHOOK_BYOVD_ENABLE=1, administrator, a user-supplied driver binary and allowDestructive=true. No driver binaries are bundled.",
+        "operationId": "hardware_byovd",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_byovd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Manage the BYOVD kernel driver used by kernel_phys_read, kernel_va_to_pa, kernel_page_table_walk and hardware_pci_con...",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_device_ioctl": {
+      "post": {
+        "description": "Open an arbitrary device path and issue one DeviceIoControl request. This is the low-level escape hatch for driver-specific IOCTLs (storage, HID, USB, vendor control panels) that no dedicated tool wraps. Requires allowDestructive=true; input is hex, output is hex truncated to bytesReturned. A wrong IOCTL can hang or crash the device stack — prefer a dedicated tool when one exists.",
+        "operationId": "hardware_device_ioctl",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_device_ioctl"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Open an arbitrary device path and issue one DeviceIoControl request.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_device_tree": {
+      "post": {
+        "description": "Enumerate the present Windows PnP device tree through SetupAPI/CFGMGR32. Returns instance id, parent, children, class, service, location, problem code and status flags. Use the class filter to find peripheral drivers (USB, HIDClass, Net, Display, SCSIAdapter, ...). Read-only.",
+        "operationId": "hardware_device_tree",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_device_tree"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate the present Windows PnP device tree through SetupAPI/CFGMGR32.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_disk_smart": {
+      "post": {
+        "description": "Enumerate physical drives and query STORAGE_DEVICE_DESCRIPTOR plus STORAGE_PREDICT_FAILURE. Returns vendor/product/revision/serial, bus type and SMART failure prediction. NVMe/RAID devices that do not support the legacy predict-failure IOCTL report a limitation. No writes; some devices require administrator.",
+        "operationId": "hardware_disk_smart",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_disk_smart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate physical drives and query STORAGE_DEVICE_DESCRIPTOR plus STORAGE_PREDICT_FAILURE.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_driver_list": {
+      "post": {
+        "description": "List loaded kernel drivers/images via EnumDeviceDrivers. Returns base address, base name and image path for ntoskrnl, HAL, filesystem filter drivers, anti-cheat and third-party kernel modules. User-mode, read-only; no driver is loaded or unloaded.",
+        "operationId": "hardware_driver_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_driver_list"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "List loaded kernel drivers/images via EnumDeviceDrivers.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_etw_trace": {
+      "post": {
+        "description": "Inspect and control Windows ETW trace sessions through logman.exe. action=sessions lists active sessions (read-only); action=start starts a trace for a provider GUID/name writing to an .etl file; action=stop stops it. Actions that change trace state require allowDestructive=true. Arguments are passed without a shell.",
+        "operationId": "hardware_etw_trace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_etw_trace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect and control Windows ETW trace sessions through logman.exe.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_gpu_adapters": {
+      "post": {
+        "description": "Enumerate DXGI adapters via CreateDXGIFactory1 and IDXGIAdapter1::GetDesc1. Returns adapter name, PCI vendor/device/subsystem ids, dedicated/shared memory and LUID. Software/remote adapters are hidden unless includeSoftware=true. Windows-only, read-only.",
+        "operationId": "hardware_gpu_adapters",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_gpu_adapters"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate DXGI adapters via CreateDXGIFactory1 and IDXGIAdapter1::GetDesc1.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_pci_bars": {
+      "post": {
+        "description": "Decode the six standard PCI BAR slots for one device from its config-space header. Reports raw value, I/O vs 32/64-bit memory kind, address and prefetchable bit. Sizes are not probed (probing writes all-ones to the BAR); sizeProbed is always false. Uses the same ECAM/BYOVD prerequisite as hardware_pci_config_read.",
+        "operationId": "hardware_pci_bars",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_pci_bars"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Decode the six standard PCI BAR slots for one device from its config-space header.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_pci_config_read": {
+      "post": {
+        "description": "Read PCI configuration space from the PCIe ECAM window described by ACPI MCFG. Requires an active BYOVD physical-memory driver (JSHOOK_BYOVD_ENABLE=1 + administrator); there is no general user-mode API for raw PCI config reads on Windows. Returns IDs, command/status, class/revision, header type, BARs and interrupt fields.",
+        "operationId": "hardware_pci_config_read",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_pci_config_read"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read PCI configuration space from the PCIe ECAM window described by ACPI MCFG.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_pci_enum": {
+      "post": {
+        "description": "Enumerate PCI/PCIe devices through SetupAPI (Enumerator=PCI). Returns instance id, vendor/device/subsystem ids, class, service, bus/device/function and location. User-mode, read-only.",
+        "operationId": "hardware_pci_enum",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_pci_enum"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate PCI/PCIe devices through SetupAPI (Enumerator=PCI).",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_smbios": {
+      "post": {
+        "description": "Read and decode the SMBIOS/DMI firmware tables through GetSystemFirmwareTable(RSMB). Returns BIOS, system, baseboard, chassis, processor, cache and memory-device structures with typed fields and string tables. Windows-only, user-mode, read-only.",
+        "operationId": "hardware_smbios",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_smbios"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read and decode the SMBIOS/DMI firmware tables through GetSystemFirmwareTable(RSMB).",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/hardware_usb_tree": {
+      "post": {
+        "description": "Enumerate USB devices (SetupAPI Enumerator=USB) with VID/PID, parent port path, class, service, location and problem code. Read-only; no control transfers are issued.",
+        "operationId": "hardware_usb_tree",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_hardware_usb_tree"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate USB devices (SetupAPI Enumerator=USB) with VID/PID, parent port path, class, service, location and problem ...",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/kernel_page_table_walk": {
+      "post": {
+        "description": "Walk the x64 page table for one virtual address and return each level (PML4/PDPT/PD/PT) with present, writable, user, NX, large-page and PFN fields. With dirBase, walks an arbitrary process/guest CR3; without it, auto-resolves the kernel PML4. This is the inspection form of kernel_va_to_pa. Requires BYOVD physical access.",
+        "operationId": "kernel_page_table_walk",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_kernel_page_table_walk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Walk the x64 page table for one virtual address and return each level (PML4/PDPT/PD/PT) with present, writable, user,...",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/kernel_phys_read": {
+      "post": {
+        "description": "Read physical memory through the active BYOVD physical-memory driver. Returns hex/base64 data and byte count. Requires Windows, JSHOOK_BYOVD_ENABLE=1, administrator and a loaded driver (hardware_byovd action=load). This is a privileged primitive; use kernel_va_to_pa or kernel_page_table_walk to validate addresses first.",
+        "operationId": "kernel_phys_read",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_kernel_phys_read"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read physical memory through the active BYOVD physical-memory driver.",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
+      }
+    },
+    "/hardware/kernel_va_to_pa": {
+      "post": {
+        "description": "Translate a kernel virtual address to a physical address by walking the kernel x64 page tables read through the active BYOVD driver. Resolves the kernel PML4 via the self-reference entry when dirBase is omitted. Returns every page-table level plus the physical address and page size.",
+        "operationId": "kernel_va_to_pa",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/hardware_kernel_va_to_pa"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Translate a kernel virtual address to a physical address by walking the kernel x64 page tables read through the activ...",
+        "tags": ["hardware"],
+        "x-domain": "hardware"
       }
     },
     "/instrumentation/ai_hook": {
@@ -36212,7 +36998,7 @@
     },
     "/meta/activate_domain": {
       "post": {
-        "description": "Register every tool in a single domain at once. Use this when a task needs a whole capability area; prefer search_tools or activate_tools for a few tools, because activating a domain costs far more context. Domains: adb-bridge, core, binary-instrument, browser, canvas, coordination, cross-domain, dart-inspector, debugger, devtools, encoding, exploit-dev, extension-registry, graphql, instrumentation, maintenance, memory, mojo-ipc, native-bridge, native-emulator, network, platform, process, protocol-analysis, proxy, session, sourcemap, streaming, syscall-hook, tasks, tls-inspector, trace, transform, v8-inspector, wasm, webgpu, workflow. Activation draws on the session context budget: when full, least-recently-used tools are evicted. A domain larger than the budget returns status \"partial\" with skipped[] and a recommendedSubset — never a bare success. Use call_tool for the skipped tools; it does not need activation. Pass precheck: true to preview wouldActivate / wouldEvict without changing anything. Activated tools auto-deactivate after ttlMinutes (default 30; pass 0 for no expiry).",
+        "description": "Register every tool in a single domain at once. Use this when a task needs a whole capability area; prefer search_tools or activate_tools for a few tools, because activating a domain costs far more context. Domains: adb-bridge, core, binary-instrument, browser, canvas, coordination, cross-domain, dart-inspector, debugger, devtools, encoding, exploit-dev, extension-registry, graphql, hardware, instrumentation, maintenance, memory, mojo-ipc, native-bridge, native-emulator, network, platform, process, protocol-analysis, proxy, session, sourcemap, streaming, syscall-hook, tasks, tls-inspector, trace, transform, v8-inspector, wasm, webgpu, workflow. Activation draws on the session context budget: when full, least-recently-used tools are evicted. A domain larger than the budget returns status \"partial\" with skipped[] and a recommendedSubset — never a bare success. Use call_tool for the skipped tools; it does not need activation. Pass precheck: true to preview wouldActivate / wouldEvict without changing anything. Activated tools auto-deactivate after ttlMinutes (default 30; pass 0 for no expiry).",
         "operationId": "activate_domain",
         "requestBody": {
           "content": {
@@ -36512,7 +37298,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 813 tools across 37 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 829 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -36536,7 +37322,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 813 tools across 37 capability domains.",
+        "summary": "Search 829 tools across 38 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -47638,6 +48424,9 @@
     },
     {
       "name": "graphql"
+    },
+    {
+      "name": "hardware"
     },
     {
       "name": "instrumentation"

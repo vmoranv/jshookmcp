@@ -19,6 +19,7 @@ export const referenceSidebarItems: DefaultTheme.SidebarItem[] = [
   { text: 'Exploit Development', link: '/en/reference/domains/exploit-dev' },
   { text: 'Extension Registry', link: '/en/reference/domains/extension-registry' },
   { text: 'GraphQL', link: '/en/reference/domains/graphql' },
+  { text: 'Hardware', link: '/en/reference/domains/hardware' },
   { text: 'Instrumentation', link: '/en/reference/domains/instrumentation' },
   { text: 'Maintenance', link: '/en/reference/domains/maintenance' },
   { text: 'Memory', link: '/en/reference/domains/memory' },
