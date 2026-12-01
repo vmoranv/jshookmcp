@@ -309,7 +309,7 @@ Actions:
 - evaluate_all: Evaluate all enabled watches (optional callFrameId)
 - clear_all: Clear all watches
 
-## devtools (50)
+## devtools (52)
 
 - devtools_animation: Inspect and control CSS/Web Animations: seek, pause, play, replay, set playback rate, release, or list running animations. Playback state persists on a dedicated CDP session.
 - devtools_bluetooth: Emulate Web Bluetooth through BluetoothEmulation: enable, central/peripheral simulation, advertisements, GATT services/characteristics and operation responses.
@@ -317,6 +317,7 @@ Actions:
 - devtools_click: Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events.
 - devtools_close_page: Close the active page, or one page target by its 0-based index in Target.getTargets order. Closing the active page ends the current tab and invalidates its snapshot uids.
 - devtools_device_access: Handle DeviceAccess permission prompts: enable/disable the domain, select or cancel a prompted device request. Preference setting is unsupported by this protocol version.
+- devtools_dom_snapshot: Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with whitelisted computed styles, layout boxes, and optional paint order and DOM rects. Heavier than the accessibility-tree devtools_snapshot; use when per-node style/layout truth matters. Large snapshots offload to disk automatically.
 - devtools_drag: Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.
 - devtools_emulate: Replace the active page emulation overrides: color scheme, forced colors, CPU throttling, geolocation, extra HTTP headers, timezone, locale, vision deficiency, touch and script execution. Every call resets all unspecified settings to browser defaults, so one call fully defines the emulated environment. Requires an active page.
 - devtools_emulation_sensors: Override device orientation and hardware sensors (accelerometer, gyroscope, magnetometer, ambient light, proximity) on a persistent emulation session.
@@ -332,6 +333,7 @@ Actions:
 - devtools_fill: Set the value of an input, textarea, or select (option matched by value or text) or replace contenteditable text, addressed by uid. Dispatches input and change events; unsupported elements return ok=false instead of failing.
 - devtools_fill_form: Fill several elements in one call, each addressed by an accessibility uid. Returns per-element results; a failing field does not abort the remaining fields.
 - devtools_get_console_message: Fetch one captured console message by id. Ids come from console_get_logs and are assigned when a message is captured; console monitoring must have been enabled with console_monitor first.
+- devtools_get_event_listeners: Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, handler [[FunctionLocation]] (scriptId + line/column) and optionally the handler source via Runtime evaluation. Address the node by accessibility uid, backendNodeId, or CSS selector.
 - devtools_get_css_styles: Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The computed style is truncated to 200 entries.
 - devtools_hover: Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI. Requires a uid from the latest snapshot.
 - devtools_lighthouse_audit: Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under artifacts/reports. Requires the optional lighthouse and chrome-launcher packages; the audit does not touch the active browser page.
@@ -944,4 +946,4 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 837 tools in 38 domains
+TOTAL: 839 tools in 38 domains

@@ -4,6 +4,7 @@ import { appsToolDefinitions } from '@server/domains/devtools/definitions.apps';
 import { cdpGraphicsToolDefinitions } from '@server/domains/devtools/definitions.cdp-graphics';
 import { cdpPlatformToolDefinitions } from '@server/domains/devtools/definitions.cdp-platform';
 import { consoleToolDefinitions } from '@server/domains/devtools/definitions.console';
+import { domToolDefinitions } from '@server/domains/devtools/definitions.dom';
 import { emulationToolDefinitions } from '@server/domains/devtools/definitions.emulation';
 import { gatewayToolDefinitions } from '@server/domains/devtools/definitions.gateway';
 import { logpointTools } from '@server/domains/devtools/definitions.logpoints';
@@ -18,6 +19,7 @@ export const devtoolsTools: Tool[] = [
   ...emulationToolDefinitions,
   ...appsToolDefinitions,
   ...consoleToolDefinitions,
+  ...domToolDefinitions,
   ...performanceToolDefinitions,
   ...scriptToolDefinitions,
   ...logpointTools,

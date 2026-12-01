@@ -7043,6 +7043,28 @@
         "required": ["action"],
         "type": "object"
       },
+      "devtools_devtools_dom_snapshot": {
+        "properties": {
+          "computedStyles": {
+            "description": "Explicit style-property whitelist to embed per node (e.g. [\"display\", \"position\", \"visibility\"]). Omit for none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "includeDOMRects": {
+            "default": false,
+            "description": "Include client and scroll DOM rects per node.",
+            "type": "boolean"
+          },
+          "includePaintOrder": {
+            "default": false,
+            "description": "Include paint-order indices per node.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "devtools_devtools_drag": {
         "properties": {
           "fromUid": {
@@ -7473,6 +7495,43 @@
           },
           "uid": {
             "description": "Accessibility node uid resolved earlier in this session",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_get_event_listeners": {
+        "properties": {
+          "backendNodeId": {
+            "description": "Backend node id of the target node.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "depth": {
+            "description": "How many levels of subtree listeners to include (DOMDebugger depth).",
+            "type": "number"
+          },
+          "includeHandlerSource": {
+            "default": false,
+            "description": "Evaluate handler.toString() and return the listener source (one round trip per listener).",
+            "type": "boolean"
+          },
+          "includeLocation": {
+            "default": false,
+            "description": "Resolve each handler [[FunctionLocation]] (extra CDP round trip per listener).",
+            "type": "boolean"
+          },
+          "pierce": {
+            "default": false,
+            "description": "Include listeners inside shadow trees / iframes.",
+            "type": "boolean"
+          },
+          "selector": {
+            "description": "CSS selector resolved against the document root.",
+            "type": "string"
+          },
+          "uid": {
+            "description": "Accessibility uid from the latest devtools_snapshot.",
             "type": "string"
           }
         },
@@ -30773,6 +30832,37 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_dom_snapshot": {
+      "post": {
+        "description": "Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with computed styles (whitelist), layout boxes, and paint order. Much heavier than devtools_snapshot (accessibility tree) — use it when you need style/layout truth per node rather than interaction targets. Large snapshots are offloaded to disk by the response pipeline automatically.",
+        "operationId": "devtools_dom_snapshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_dom_snapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with com...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_drag": {
       "post": {
         "description": "Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.",
@@ -31265,6 +31355,37 @@
           }
         },
         "summary": "Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_get_event_listeners": {
+      "post": {
+        "description": "Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, and the handler function object, including [[FunctionLocation]] — scriptId + line/column — under includeLocation. includeHandlerSource additionally evaluates handler.toString() so you can read the listener body without opening DevTools. Address the node by accessibility uid (from devtools_snapshot), backendNodeId, or CSS selector.",
+        "operationId": "devtools_get_event_listeners",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_get_event_listeners"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline...",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -37529,7 +37650,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 837 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 839 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -37553,7 +37674,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 837 tools across 38 capability domains.",
+        "summary": "Search 839 tools across 38 capability domains.",
         "tags": ["meta"]
       }
     },

@@ -20,6 +20,8 @@ const registrations = defineMethodRegistrations<H, (typeof toolDefinitions)[numb
   entries: [
     { tool: 'devtools_cdp_send', method: 'handleDevtoolsCdpSend' },
     { tool: 'devtools_snapshot', method: 'handleDevtoolsSnapshot' },
+    { tool: 'devtools_dom_snapshot', method: 'handleDevtoolsDomSnapshot' },
+    { tool: 'devtools_get_event_listeners', method: 'handleDevtoolsGetEventListeners' },
     { tool: 'devtools_click', method: 'handleDevtoolsClick' },
     { tool: 'devtools_fill', method: 'handleDevtoolsFill' },
     { tool: 'devtools_fill_form', method: 'handleDevtoolsFillForm' },

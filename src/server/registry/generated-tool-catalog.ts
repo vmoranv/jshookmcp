@@ -8501,6 +8501,43 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_dom_snapshot',
+      description:
+        'Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with computed styles (whitelist), layout boxes, and paint order. Much heavier than devtools_snapshot (accessibility tree) — use it when you need style/layout truth per node rather than interaction targets. Large snapshots are offloaded to disk by the response pipeline automatically.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          computedStyles: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description:
+              'Explicit style-property whitelist to embed per node (e.g. ["display", "position", "visibility"]). Omit for none.',
+          },
+          includePaintOrder: {
+            type: 'boolean',
+            description: 'Include paint-order indices per node.',
+            default: false,
+          },
+          includeDOMRects: {
+            type: 'boolean',
+            description: 'Include client and scroll DOM rects per node.',
+            default: false,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_drag',
       description:
         'Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.',
@@ -9158,6 +9195,59 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'boolean',
             description: 'Include rules inherited from ancestor elements',
             default: true,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_get_event_listeners',
+      description:
+        'Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, and the handler function object, including [[FunctionLocation]] — scriptId + line/column — under includeLocation. includeHandlerSource additionally evaluates handler.toString() so you can read the listener body without opening DevTools. Address the node by accessibility uid (from devtools_snapshot), backendNodeId, or CSS selector.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: {
+            type: 'string',
+            description: 'Accessibility uid from the latest devtools_snapshot.',
+          },
+          backendNodeId: {
+            type: 'integer',
+            description: 'Backend node id of the target node.',
+            minimum: 1,
+          },
+          selector: {
+            type: 'string',
+            description: 'CSS selector resolved against the document root.',
+          },
+          depth: {
+            type: 'number',
+            description: 'How many levels of subtree listeners to include (DOMDebugger depth).',
+          },
+          pierce: {
+            type: 'boolean',
+            description: 'Include listeners inside shadow trees / iframes.',
+            default: false,
+          },
+          includeLocation: {
+            type: 'boolean',
+            description:
+              'Resolve each handler [[FunctionLocation]] (extra CDP round trip per listener).',
+            default: false,
+          },
+          includeHandlerSource: {
+            type: 'boolean',
+            description:
+              'Evaluate handler.toString() and return the listener source (one round trip per listener).',
+            default: false,
           },
         },
       },
