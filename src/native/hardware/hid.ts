@@ -41,11 +41,11 @@ function guidBuffer(guid: string): Buffer {
 
 /** Resolve present device paths registered under one interface GUID. */
 function interfaceList(guid: string, limit: number): string[] {
-  const list = cfg().func(
+  const getList = cfg().func(
     'uint32 CM_Get_Device_Interface_ListW(void *, str16, void *, uint32, uint32)',
   );
   const buffer = Buffer.alloc(8192 * 2);
-  const result = list(guidBuffer(guid), null, buffer, buffer.length / 2, 0);
+  const result = getList(guidBuffer(guid), null, buffer, buffer.length / 2, 0);
   if (result !== 0) return [];
   const paths: string[] = [];
   let start = 0;
