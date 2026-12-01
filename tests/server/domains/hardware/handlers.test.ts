@@ -47,6 +47,9 @@ vi.mock('@native/hardware/etw', () => ({
     sessions: [],
   })),
 }));
+vi.mock('@native/hardware/hid', () => ({
+  enumerateHidReportDescriptors: vi.fn(() => []),
+}));
 vi.mock('@native/hardware/kernel', () => ({
   byovdStatus: vi.fn(() => ({ active: false })),
   byovdLoad: vi.fn(async () => ({ success: true })),
@@ -55,6 +58,13 @@ vi.mock('@native/hardware/kernel', () => ({
   readPciBars: vi.fn(),
   readPhysicalMemory: vi.fn(async () => Buffer.from([1, 2, 3])),
   walkVirtualAddress: vi.fn(),
+  readMsr: vi.fn(async () => ({
+    msr: 0xc0000080,
+    value: '1',
+    valueHex: '0x1',
+    driverName: 'RTCore64',
+  })),
+  COMMON_MSR_INDICES: [{ msr: 0xc0000080, name: 'IA32_EFER' }],
 }));
 
 const { HardwareToolHandlers } = await import('@server/domains/hardware/handlers');
@@ -174,5 +184,37 @@ describe('HardwareToolHandlers', () => {
     const body = parse(getResponseText(response));
     expect(body.success).toBe(false);
     expect(body.code).toBe('PERMISSION');
+  });
+  it('lists common MSRs without touching the driver', async () => {
+    const handlers = new HardwareToolHandlers();
+    const response = await handlers.handleKernelMsrRead({ list: true });
+    const body = parse(getResponseText(response));
+    expect(body.success).toBe(true);
+    expect((body.msrs as Array<{ msr: number }>)[0]?.msr).toBe(0xc0000080);
+  });
+
+  it('rejects an MSR read without an index', async () => {
+    const handlers = new HardwareToolHandlers();
+    const response = await handlers.handleKernelMsrRead({});
+    const body = parse(getResponseText(response));
+    expect(body.success).toBe(false);
+    expect(body.code).toBe('VALIDATION');
+  });
+
+  it('rejects HID enumeration off Windows', async () => {
+    vi.mocked(isWindows).mockReturnValue(false);
+    const handlers = new HardwareToolHandlers();
+    const response = await handlers.handleHidReport({});
+    const body = parse(getResponseText(response));
+    expect(body.success).toBe(false);
+    expect(body.code).toBe('PREREQUISITE');
+  });
+
+  it('rejects USB descriptor reads for non-USB instance ids', async () => {
+    const handlers = new HardwareToolHandlers();
+    const response = await handlers.handleUsbDescriptors({ instanceId: 'PCI\\VEN_8086' });
+    const body = parse(getResponseText(response));
+    expect(body.success).toBe(false);
+    expect(body.code).toBe('VALIDATION');
   });
 });

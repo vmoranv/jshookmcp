@@ -21,7 +21,7 @@ Windows firmware, PCI/USB devices, drivers, GPUs, disks, and kernel page-table/p
 - hardware + debugger
 - hardware + trace
 
-## Full tool list (16)
+## Full tool list (19)
 
 | Tool | Description |
 | --- | --- |
@@ -41,3 +41,6 @@ Windows firmware, PCI/USB devices, drivers, GPUs, disks, and kernel page-table/p
 | `kernel_phys_read` | Read physical memory through the active BYOVD physical-memory driver. Returns hex/base64 data and byte count. Requires Windows, JSHOOK_BYOVD_ENABLE=1, administrator and a loaded driver (hardware_byovd action=load). This is a privileged primitive; use kernel_va_to_pa or kernel_page_table_walk to validate addresses first. |
 | `kernel_va_to_pa` | Translate a kernel virtual address to a physical address by walking the kernel x64 page tables read through the active BYOVD driver. Resolves the kernel PML4 via the self-reference entry when dirBase is omitted. Returns every page-table level plus the physical address and page size. |
 | `kernel_page_table_walk` | Walk the x64 page table for one virtual address and return each level (PML4/PDPT/PD/PT) with present, writable, user, NX, large-page and PFN fields. With dirBase, walks an arbitrary process/guest CR3; without it, auto-resolves the kernel PML4. This is the inspection form of kernel_va_to_pa. Requires BYOVD physical access. |
+| `hardware_usb_descriptors` | Inspect one USB device and its HID children: VID/PID, HID attributes (vendor id, product id, version from HIDD_ATTRIBUTES), HID caps (usage page, report lengths, button/value caps) via HidD_GetAttributes + HidD_GetPreparsedData. Raw USB descriptors need the kernel bus driver route, which is not reachable on hosts where the USB bus interface GUID is unregistered — non-HID devices return an explicit limitation. instanceId comes from hardware_usb_tree. |
+| `hardware_hid_report` | Enumerate HID device interfaces (GUID_DEVINTERFACE_HID via CM_Get_Device_Interface_ListW) and read each device's HID attributes (VID/PID/version), HIDP_CAPS (usage page, usage, report byte lengths) and parsed input button/value caps through hid.dll. With decode=true and a raw descriptor, the binary descriptor is parsed into main/global/local items. The standard way to see what a keyboard/mouse/digitizer reports. |
+| `kernel_msr_read` | Read a model-specific register (MSR) by index through the active BYOVD driver's dedicated MSR IOCTL (RTCore64 0x80002050, ThrottleStop 0x80006448). list=true returns the common inspection MSRs (EFER, PAT, SYSENTER_*, TSC, energy counters). MSRs cannot be read via physical-memory IOCTLs; drivers without ioctlReadMsr return a PREREQUISITE error. |

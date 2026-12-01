@@ -234,4 +234,47 @@ export const hardwareTools: Tool[] = [
       .required('virtualAddress')
       .readOnly(),
   ),
+  tool('hardware_usb_descriptors', (t) =>
+    t
+      .desc(
+        'Inspect one USB device and its HID children: VID/PID, HID attributes (vendor id, product id, version ' +
+          'from HIDD_ATTRIBUTES), HID caps (usage page, report lengths, button/value caps) via HidD_GetAttributes ' +
+          '+ HidD_GetPreparsedData. Raw USB descriptors need the kernel bus driver route, which is not reachable on ' +
+          'hosts where the USB bus interface GUID is unregistered — non-HID devices return an explicit limitation. ' +
+          'instanceId comes from hardware_usb_tree.',
+      )
+      .string(
+        'instanceId',
+        'USB device instance id (USB\\VID_xxxx&PID_yyyy&...) from hardware_usb_tree',
+      )
+      .required('instanceId')
+      .query(),
+  ),
+  tool('hardware_hid_report', (t) =>
+    t
+      .desc(
+        'Enumerate HID device interfaces (GUID_DEVINTERFACE_HID via CM_Get_Device_Interface_ListW) and read each ' +
+          "device's HID attributes (VID/PID/version), HIDP_CAPS (usage page, usage, report byte lengths) and parsed " +
+          'input button/value caps through hid.dll. With decode=true and a raw descriptor, the binary descriptor is ' +
+          'parsed into main/global/local items. The standard way to see what a keyboard/mouse/digitizer reports.',
+      )
+      .number('limit', 'Maximum HID devices to return (default: 50, max: 200)', {
+        minimum: 1,
+        maximum: 200,
+      })
+      .boolean('decode', 'Decode raw report descriptors into item lists (default: false)')
+      .query(),
+  ),
+  tool('kernel_msr_read', (t) =>
+    t
+      .desc(
+        "Read a model-specific register (MSR) by index through the active BYOVD driver's dedicated MSR IOCTL " +
+          '(RTCore64 0x80002050, ThrottleStop 0x80006448). list=true returns the common inspection MSRs ' +
+          '(EFER, PAT, SYSENTER_*, TSC, energy counters). MSRs cannot be read via physical-memory IOCTLs; ' +
+          'drivers without ioctlReadMsr return a PREREQUISITE error.',
+      )
+      .string('index', 'MSR index as hex or decimal (e.g. "0xC0000080" for EFER)')
+      .boolean('list', 'List common MSR indices instead of reading one (default: false)')
+      .readOnly(),
+  ),
 ];

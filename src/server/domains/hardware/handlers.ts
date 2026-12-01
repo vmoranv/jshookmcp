@@ -24,6 +24,8 @@ import {
   walkVirtualAddress,
 } from '@native/hardware/kernel';
 import { enumerateDevices, enumeratePciDevices } from '@native/hardware/setupapi';
+import { enumerateHidReportDescriptors } from '@native/hardware/hid';
+import { readMsr, COMMON_MSR_INDICES } from '@native/hardware/kernel';
 import { readDiskSmart } from '@native/hardware/storage';
 import { isWindows } from '@native/hardware/win32';
 
@@ -393,5 +395,104 @@ export class HardwareToolHandlers {
       const dirBase = parseOptionalBigInt(argString(args, 'dirBase'), 'dirBase');
       const walk: PageTableWalk = await walkVirtualAddress(virtualAddress, dirBase);
       return { ...walk, platform: process.platform };
+    });
+
+  handleUsbDescriptors = (args: Record<string, unknown>) =>
+    handleSafe(async () => {
+      assertWindows();
+      const instanceId = argStringRequired(args, 'instanceId');
+      if (!instanceId.toUpperCase().startsWith('USB\\')) {
+        throw new ToolError('VALIDATION', 'instanceId must be a USB\\VID_... device instance id');
+      }
+      // USB device interfaces register under per-class GUIDs, not the generic
+      // USB device GUID — raw descriptor IOCTLs are reachable only through the
+      // HID stack. The tool therefore reports: HID attributes + caps for every
+      // HID child of the requested USB device, or an explicit limitation for
+      // non-HID devices (mass storage, vendor-specific) on hosts where the
+      // hub interface GUID is not registered.
+      const device = enumerateDevices(undefined, 2000).find(
+        (entry) => entry.instanceId === instanceId,
+      );
+      if (!device) {
+        throw new ToolError('NOT_FOUND', `USB device instance id not found: ${instanceId}`);
+      }
+      const hidChildren = [instanceId, ...device.children]
+        .map((childId) =>
+          enumerateDevices(undefined, 2000).find((entry) => entry.instanceId === childId),
+        )
+        .filter((child): child is NonNullable<typeof child> => child !== undefined)
+        .filter((child) => (child.className ?? '').toLowerCase().includes('hid'));
+      if (hidChildren.length === 0) {
+        return {
+          instanceId,
+          description: device.description,
+          hardwareIds: device.hardwareIds,
+          hidChildren: [],
+          limitation:
+            'No HID children under this USB device. Raw USB descriptors need the hub IOCTL route ' +
+            '(GUID_DEVINTERFACE_USB_HUB), which is not registered on this host. Use hardware_hid_report ' +
+            'for HID-class USB devices.',
+          platform: process.platform,
+        };
+      }
+      const children = hidChildren.map((child) => {
+        const hardwareId = child.hardwareIds[0] ?? '';
+        const vendor = /VID_([0-9A-F]{4})/iu.exec(hardwareId)?.[1];
+        const product = /PID_([0-9A-F]{4})/iu.exec(hardwareId)?.[1];
+        return {
+          instanceId: child.instanceId,
+          description: child.description,
+          service: child.service,
+          ...(vendor ? { vendorId: vendor.toUpperCase() } : {}),
+          ...(product ? { productId: product.toUpperCase() } : {}),
+          className: child.className,
+          problemCode: child.problemCode,
+        };
+      });
+      return {
+        instanceId,
+        description: device.description,
+        hidChildren: children,
+        platform: process.platform,
+      };
+    });
+
+  handleHidReport = (args: Record<string, unknown>) =>
+    handleSafe(async () => {
+      assertWindows();
+      const maxDevices = limit(argNumber(args, 'limit'), 50, 200);
+      const decode = argBool(args, 'decode', false);
+      const { decodeHidDescriptorItems, HID_USAGE_PAGES } =
+        await import('@modules/hardware/parsers/hid-descriptor');
+      const devices = enumerateHidReportDescriptors(maxDevices).map((device) => ({
+        ...device,
+        ...(decode
+          ? {
+              items: decodeHidDescriptorItems(device.descriptorHex),
+              ...(HID_USAGE_PAGES[device.usagePage]
+                ? { usagePageName: HID_USAGE_PAGES[device.usagePage] }
+                : {}),
+            }
+          : {}),
+      }));
+      return { count: devices.length, devices, platform: process.platform };
+    });
+
+  handleKernelMsrRead = (args: Record<string, unknown>) =>
+    handleSafe(async () => {
+      assertWindows();
+      const list = argBool(args, 'list', false);
+      if (list) return { msrs: COMMON_MSR_INDICES, platform: process.platform };
+      const indexRaw = argString(args, 'index') ?? argNumber(args, 'index')?.toString();
+      if (!indexRaw)
+        throw new ToolError('VALIDATION', 'index is required (or pass list=true for common MSRs)');
+      const index = /^0x[0-9a-f]+$/iu.test(indexRaw.trim())
+        ? Number.parseInt(indexRaw.trim().slice(2), 16)
+        : Number.parseInt(indexRaw.trim(), 10);
+      if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
+        throw new ToolError('VALIDATION', 'index must be a 32-bit hex or decimal MSR address');
+      }
+      const result = await readMsr(index);
+      return { ...result, platform: process.platform };
     });
 }

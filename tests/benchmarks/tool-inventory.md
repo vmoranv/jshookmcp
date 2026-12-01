@@ -410,7 +410,7 @@ Actions:
 - graphql_subscribe: Open a GraphQL subscription WebSocket, perform the graphql-transport-ws (or legacy graphql-ws) handshake, send a subscribe frame, and collect frames for collectMs. Runs in-page so the browser-session auth (cookies + connectionPayload) is preserved. Pairs with graphql_replay for targets that expose queries/mutations only via the authed WebSocket session.
 - script_replace_persist: Persistently replace matching script responses.
 
-## hardware (16)
+## hardware (19)
 - hardware_smbios: Read and decode the SMBIOS/DMI firmware tables through GetSystemFirmwareTable(RSMB). Returns BIOS, system, baseboard, chassis, processor, cache and memory-device structures with typed fields and string tables. Windows-only, user-mode, read-only.
 - hardware_acpi_tables: Enumerate and decode ACPI firmware tables (FACP, DSDT, SSDT, APIC, MCFG, ...) using EnumSystemFirmwareTables + GetSystemFirmwareTable. MCFG tables are parsed into PCIe ECAM segments. Raw bytes are opt-in because DSDT/SSDT tables are large. Windows-only, read-only.
 - hardware_pci_enum: Enumerate PCI/PCIe devices through SetupAPI (Enumerator=PCI). Returns instance id, vendor/device/subsystem ids, class, service, bus/device/function and location. User-mode, read-only.
@@ -427,6 +427,9 @@ Actions:
 - kernel_phys_read: Read physical memory through the active BYOVD physical-memory driver. Returns hex/base64 data and byte count. Requires Windows, JSHOOK_BYOVD_ENABLE=1, administrator and a loaded driver (hardware_byovd action=load). This is a privileged primitive; use kernel_va_to_pa or kernel_page_table_walk to validate addresses first.
 - kernel_va_to_pa: Translate a kernel virtual address to a physical address by walking the kernel x64 page tables read through the active BYOVD driver. Resolves the kernel PML4 via the self-reference entry when dirBase is omitted. Returns every page-table level plus the physical address and page size.
 - kernel_page_table_walk: Walk the x64 page table for one virtual address and return each level (PML4/PDPT/PD/PT) with present, writable, user, NX, large-page and PFN fields. With dirBase, walks an arbitrary process/guest CR3; without it, auto-resolves the kernel PML4. This is the inspection form of kernel_va_to_pa. Requires BYOVD physical access.
+- hardware_usb_descriptors: Inspect one USB device and its HID children: VID/PID, HID attributes (vendor id, product id, version from HIDD_ATTRIBUTES), HID caps (usage page, report lengths, button/value caps) via HidD_GetAttributes + HidD_GetPreparsedData. Raw USB descriptors need the kernel bus driver route, which is not reachable on hosts where the USB bus interface GUID is unregistered — non-HID devices return an explicit limitation. instanceId comes from hardware_usb_tree.
+- hardware_hid_report: Enumerate HID device interfaces (GUID_DEVINTERFACE_HID via CM_Get_Device_Interface_ListW) and read each device's HID attributes (VID/PID/version), HIDP_CAPS (usage page, usage, report byte lengths) and parsed input button/value caps through hid.dll. With decode=true and a raw descriptor, the binary descriptor is parsed into main/global/local items. The standard way to see what a keyboard/mouse/digitizer reports.
+- kernel_msr_read: Read a model-specific register (MSR) by index through the active BYOVD driver's dedicated MSR IOCTL (RTCore64 0x80002050, ThrottleStop 0x80006448). list=true returns the common inspection MSRs (EFER, PAT, SYSENTER_*, TSC, energy counters). MSRs cannot be read via physical-memory IOCTLs; drivers without ioctlReadMsr return a PREREQUISITE error.
 
 ## instrumentation (13)
 - ai_hook: Manage AI hooks. Actions: inject (inject code into page), get_data (retrieve captured hook data), list (all active hooks), clear (remove hook data by id or all), toggle (enable/disable a hook), export (export data as JSON/CSV).
@@ -935,4 +938,4 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 829 tools in 38 domains
+TOTAL: 832 tools in 38 domains

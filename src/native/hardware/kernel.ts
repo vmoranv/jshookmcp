@@ -119,3 +119,112 @@ export async function byovdUnload(): Promise<unknown> {
   const result = await byovdManager.unloadDriver();
   return { ...result, status: byovdManager.getStatus() };
 }
+
+const IA32_EFER = 0xc0000080;
+const IA32_APIC_BASE = 0x1b;
+const IA32_FEATURE_CONTROL = 0x3a;
+
+const COMMON_MSR_DOCS: Readonly<Record<number, string>> = {
+  [IA32_APIC_BASE]: 'APIC base (IA32_APIC_BASE): enable bit 11, BSP bit 8, base bits 12-51',
+  [IA32_FEATURE_CONTROL]: 'IA32_FEATURE_CONTROL: bit 0 lock, bit 2 SMX, bit 4 VMX outside SMX',
+  [IA32_EFER]: 'IA32_EFER: SCE(0) LME(8) LMA(10) NXE(11) SVME(12) LMSLE(13) FFXE(14) TCE(15)',
+  [0x174]: 'IA32_SYSENTER_CS',
+  [0x175]: 'IA32_SYSENTER_ESP',
+  [0x176]: 'IA32_SYSENTER_EIP',
+  [0x277]: 'IA32_PAT (page attribute table, 8 PAT entries)',
+  [0x383]: 'IA32_MCG_CAP (machine check capability count in bits 0-7)',
+  [0x345]: 'IA32_PERF_CAPABILITIES',
+  [0x186]: 'IA32_PERFEVTSEL0',
+  [0x309]: 'IA32_FIXED_CTR0 (instructions retired)',
+  [0x30a]: 'IA32_FIXED_CTR1 (CPU_CLK_UNHALTED.CORE)',
+  [0x30b]: 'IA32_FIXED_CTR2 (CPU_CLK_UNHALTED.REF)',
+  [0x611]: 'IA32_RAPL_POWER_UNIT',
+  [0x614]: 'IA32_PKG_ENERGY_STATUS',
+  [0x606]: 'IA32_RAPL_PKG_POWER_LIMIT',
+  [0x10]: 'IA32_TIME_STAMP_COUNTER',
+};
+
+/**
+ * Read one MSR through the active BYOVD driver's ioctlReadMsr.
+ *
+ * Only physical-memory drivers with a dedicated MSR IOCTL (RTCore64 0x80002050,
+ * ThrottleStop 0x80006448) are usable — MSRs cannot be reached through
+ * MmMapIoSpace reads because they are not memory-mapped in the physical
+ * address space visible to those drivers.
+ */
+export async function readMsr(msrIndex: number): Promise<{
+  msr: number;
+  value: string;
+  valueHex: string;
+  driverName: string;
+  description?: string;
+}> {
+  if (!Number.isInteger(msrIndex) || msrIndex < 0 || msrIndex > 0xffffffff) {
+    throw new Error('MSR index must be a 32-bit unsigned integer');
+  }
+  const { byovdManager } = await import('@native/byovd');
+  if (process.platform !== 'win32') {
+    throw new PrerequisiteError('MSR reads require Windows');
+  }
+  const active = byovdManager.getActiveDriver();
+  if (!active) {
+    throw new PrerequisiteError(
+      'No BYOVD driver is active. Load one with hardware_byovd action=load first.',
+    );
+  }
+  if (!active.driver.ioctlReadMsr) {
+    throw new PrerequisiteError(
+      `Driver "${active.driver.name}" has no MSR read IOCTL (ioctlReadMsr unset). ` +
+        'Use RTCore64 or ThrottleStop, which expose dedicated MSR IOCTLs.',
+    );
+  }
+  const koffi = (await import('koffi')).default ?? (await import('koffi'));
+  const kernel32 = koffi.load('kernel32.dll');
+  const deviceIoControl = kernel32.func(
+    'int DeviceIoControl(void *, uint32, void *, uint32, void *, uint32, _Out_ uint32 *, void *)',
+  );
+
+  const inputBuf = Buffer.alloc(8);
+  inputBuf.writeUInt32LE(msrIndex, 0);
+  const outputBuf = Buffer.alloc(8);
+  const bytesReturnedBuf = Buffer.alloc(4);
+
+  const result = deviceIoControl(
+    active.deviceHandle,
+    active.driver.ioctlReadMsr,
+    koffi.address(inputBuf),
+    inputBuf.length,
+    koffi.address(outputBuf),
+    outputBuf.length,
+    koffi.address(bytesReturnedBuf),
+    null,
+  );
+  if (result === 0) {
+    throw new Error(
+      `MSR read IOCTL 0x${active.driver.ioctlReadMsr.toString(16)} failed for MSR 0x${msrIndex.toString(16)} ` +
+        `(GetLastError=${kernel32.func('uint32 GetLastError()')()})`,
+    );
+  }
+  const value = outputBuf.readBigUInt64LE(0);
+  return {
+    msr: msrIndex,
+    value: value.toString(),
+    valueHex: `0x${value.toString(16)}`,
+    driverName: active.driver.name,
+    ...(COMMON_MSR_DOCS[msrIndex] ? { description: COMMON_MSR_DOCS[msrIndex] } : {}),
+  };
+}
+
+/** MSR indices commonly used when inspecting a running system. */
+export const COMMON_MSR_INDICES: ReadonlyArray<{ msr: number; name: string }> = [
+  { msr: IA32_APIC_BASE, name: 'IA32_APIC_BASE' },
+  { msr: IA32_FEATURE_CONTROL, name: 'IA32_FEATURE_CONTROL' },
+  { msr: IA32_EFER, name: 'IA32_EFER' },
+  { msr: 0x174, name: 'IA32_SYSENTER_CS' },
+  { msr: 0x175, name: 'IA32_SYSENTER_ESP' },
+  { msr: 0x176, name: 'IA32_SYSENTER_EIP' },
+  { msr: 0x277, name: 'IA32_PAT' },
+  { msr: 0x10, name: 'IA32_TIME_STAMP_COUNTER' },
+  { msr: 0x30b, name: 'IA32_FIXED_CTR2 (CPU_CLK_UNHALTED.REF)' },
+  { msr: 0x614, name: 'IA32_PKG_ENERGY_STATUS' },
+];

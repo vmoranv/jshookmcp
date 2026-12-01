@@ -328,7 +328,7 @@ export const DOMAIN_TOOL_COUNT_MAP: Readonly<Record<string, number>> = {
   'exploit-dev': 21,
   'extension-registry': 7,
   graphql: 7,
-  hardware: 16,
+  hardware: 19,
   instrumentation: 13,
   maintenance: 17,
   memory: 75,

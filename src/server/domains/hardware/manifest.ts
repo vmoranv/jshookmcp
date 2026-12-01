@@ -1,6 +1,5 @@
 import type { DomainManifest, MCPServerContext } from '@server/domains/shared/registry';
 import { defineMethodRegistrations, toolLookup } from '@server/domains/shared/registry';
-import { readEnvString } from '@src/config/environment';
 import { hardwareTools } from './definitions';
 import type { HardwareToolHandlers } from './handlers';
 
@@ -8,15 +7,10 @@ const DOMAIN = 'hardware' as const;
 const DEP_KEY = 'hardwareHandlers' as const;
 type H = HardwareToolHandlers;
 const t = toolLookup(hardwareTools);
-const configuredPlatform = readEnvString('JSHOOK_REGISTRY_PLATFORM', '', { trim: true });
-const EFFECTIVE_PLATFORM =
-  configuredPlatform === 'win32' ||
-  configuredPlatform === 'linux' ||
-  configuredPlatform === 'darwin'
-    ? configuredPlatform
-    : process.platform;
-const IS_WIN32 = EFFECTIVE_PLATFORM === 'win32';
 
+// Registered on every platform (the tool catalog must stay identical across hosts; the
+// generated metadata is built from a single win32 sample). Handlers answer with a
+// PREREQUISITE error on non-Windows instead of hiding the tools.
 const registrations = defineMethodRegistrations<H, (typeof hardwareTools)[number]['name']>({
   domain: DOMAIN,
   depKey: DEP_KEY,
@@ -38,6 +32,9 @@ const registrations = defineMethodRegistrations<H, (typeof hardwareTools)[number
     { tool: 'kernel_phys_read', method: 'handleKernelPhysRead' },
     { tool: 'kernel_va_to_pa', method: 'handleKernelVaToPa' },
     { tool: 'kernel_page_table_walk', method: 'handleKernelPageTableWalk' },
+    { tool: 'hardware_usb_descriptors', method: 'handleUsbDescriptors' },
+    { tool: 'hardware_hid_report', method: 'handleHidReport' },
+    { tool: 'kernel_msr_read', method: 'handleKernelMsrRead' },
   ],
 });
 
@@ -67,6 +64,13 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   kernel_phys_read: ['read physical memory', 'physical address bytes', 'kernel memory dump'],
   kernel_va_to_pa: ['virtual to physical', 'translate kernel address', 'cr3 walk'],
   kernel_page_table_walk: ['page table entries', 'pml4 pml5 walk', 'virtual address mapping'],
+  hardware_usb_descriptors: ['read usb descriptors', 'usb configuration dump', 'usb endpoint list'],
+  hardware_hid_report: [
+    'hid report descriptor',
+    'read input device descriptor',
+    'hid caps usage page',
+  ],
+  kernel_msr_read: ['read model specific register', 'read efer msr', 'msr index read'],
 };
 
 const manifest = {
@@ -76,7 +80,7 @@ const manifest = {
   depKey: DEP_KEY,
   profiles: ['workflow', 'full'],
   ensure,
-  registrations: IS_WIN32 ? registrations : [],
+  registrations,
   sceneKeywords: SCENE_KEYWORDS,
 } satisfies DomainManifest<typeof DEP_KEY, H, typeof DOMAIN>;
 

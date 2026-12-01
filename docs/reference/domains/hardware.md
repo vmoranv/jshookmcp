@@ -21,7 +21,7 @@ Windows 固件、PCI/USB 设备、驱动、GPU、磁盘与内核页表/物理内
 - hardware + debugger
 - hardware + trace
 
-## 工具清单（16）
+## 工具清单（19）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -41,3 +41,6 @@ Windows 固件、PCI/USB 设备、驱动、GPU、磁盘与内核页表/物理内
 | `kernel_phys_read` | 通过已激活的 BYOVD 物理内存驱动读取物理内存，返回十六进制/base64 数据和字节数。需要 Windows、JSHOOK_BYOVD_ENABLE=1、管理员和已加载驱动（hardware_byovd action=load）。这是高权限原语，建议先用 kernel_va_to_pa 或 kernel_page_table_walk 校验地址。 |
 | `kernel_va_to_pa` | 通过 BYOVD 驱动读取内核 x64 页表，将内核虚拟地址翻译为物理地址。省略 dirBase 时通过自引用项解析内核 PML4。返回每一级页表、物理地址和页大小。 |
 | `kernel_page_table_walk` | 遍历一个虚拟地址的 x64 页表，返回 PML4/PDPT/PD/PT 每一级的 present、writable、user、NX、大页和 PFN 字段。提供 dirBase 可遍历任意进程/客户机 CR3；省略时自动解析内核 PML4。需要 BYOVD 物理访问。 |
+| `hardware_usb_descriptors` | 检查一个 USB 设备及其 HID 子设备：VID/PID、HID 属性（HIDD_ATTRIBUTES 的厂商/产品/版本）、HID caps（usage page、报告长度、按钮/数值 caps），通过 HidD_GetAttributes + HidD_GetPreparsedData 读取。原始 USB 描述符需要 Hub IOCTL 通道，在 GUID_DEVINTERFACE_USB_HUB 未注册的主机上不可达——非 HID 设备返回明确的限制说明。instanceId 来自 hardware_usb_tree。 |
+| `hardware_hid_report` | 通过 CM_Get_Device_Interface_ListW 枚举 HID 设备接口（GUID_DEVINTERFACE_HID），用 hid.dll 读取每个设备的 HID 属性（VID/PID/版本）、HIDP_CAPS（usage page、usage、报告字节长度）和解析后的输入按钮/数值 caps。提供原始描述符且 decode=true 时把二进制描述符解析为条目列表。查看键盘/鼠标/数字化仪上报内容的标准方式。 |
+| `kernel_msr_read` | 通过已激活 BYOVD 驱动的专用 MSR IOCTL（RTCore64 0x80002050、ThrottleStop 0x80006448）按索引读取 MSR。list=true 返回常用检查 MSR（EFER、PAT、SYSENTER_*、TSC、能耗计数器）。MSR 无法通过物理内存 IOCTL 读取；没有 ioctlReadMsr 的驱动返回 PREREQUISITE 错误。 |
