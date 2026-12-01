@@ -33,6 +33,10 @@ const networkMonitorHarness = vi.hoisted(() => {
     xhrRequests: any[] = [];
     fetchRequests: any[] = [];
     listenerCount = 2;
+    extraInfoRecords = new Map<string, any>();
+    extraInfoList: Array<{ requestId: string; url?: string; extra: any }> = [];
+    captureExtraInfoOptIn = false;
+    callOrder: string[] = [];
 
     constructor(
       session: unknown,
@@ -51,6 +55,7 @@ const networkMonitorHarness = vi.hoisted(() => {
     async enable(): Promise<void> {
       this.enabled = true;
       this.enableCalls += 1;
+      this.callOrder.push(`enable:${this.options.targetId}:optIn=${this.captureExtraInfoOptIn}`);
     }
 
     async disable(): Promise<void> {
@@ -81,6 +86,27 @@ const networkMonitorHarness = vi.hoisted(() => {
 
     getActivity(requestId: string) {
       return this.activities.get(requestId) ?? {};
+    }
+
+    getExtraInfo(requestId: string) {
+      return this.extraInfoRecords.get(requestId);
+    }
+
+    listExtraInfo(filter?: { url?: string; limit?: number }) {
+      let records = [...this.extraInfoList];
+      if (filter?.url) {
+        const needle = filter.url.toLowerCase();
+        records = records.filter((record) => (record.url ?? '').toLowerCase().includes(needle));
+      }
+      return filter?.limit === undefined ? records : records.slice(0, filter.limit);
+    }
+
+    setCaptureExtraInfo(enabled: boolean): void {
+      this.captureExtraInfoOptIn = enabled;
+    }
+
+    isCaptureExtraInfoEnabled(): boolean {
+      return this.captureExtraInfoOptIn && this.enabled;
     }
 
     async getResponseBody(requestId: string) {
@@ -926,5 +952,176 @@ describe('BrowserTargetSessionManager lifecycle hardening', () => {
     expect(parentSession.send).toHaveBeenCalledWith('Target.detachFromTarget', {
       sessionId: 'temp-session',
     });
+  });
+});
+
+describe('BrowserTargetSessionManager ExtraInfo aggregation', () => {
+  beforeEach(() => {
+    networkMonitorHarness.instances.length = 0;
+  });
+
+  function createManager(parentSession: unknown) {
+    const browser = {
+      target: () => ({
+        createCDPSession: vi.fn(async () => parentSession),
+      }),
+    };
+    return new BrowserTargetSessionManager(() => browser as never);
+  }
+
+  async function enableWithMonitors() {
+    const parentSession = new FakeParentSession();
+    const manager = createManager(parentSession);
+    await manager.enable();
+    const [pageMonitor, frameMonitor] = networkMonitorHarness.instances;
+    return { manager, pageMonitor, frameMonitor };
+  }
+
+  it('aggregates ExtraInfo records across managed targets', async () => {
+    const { manager, pageMonitor, frameMonitor } = await enableWithMonitors();
+
+    const pageExtra = { request: { associatedCookies: [{ cookie: 'a=1' }] }, response: {} };
+    const frameExtra = { request: { associatedCookies: [] }, response: { statusCode: 204 } };
+    pageMonitor.extraInfoRecords.set('page-extra', pageExtra);
+    frameMonitor.extraInfoRecords.set('frame-extra', frameExtra);
+
+    expect(manager.getExtraInfo('page-extra')).toBe(pageExtra);
+    expect(manager.getExtraInfo('frame-extra')).toBe(frameExtra);
+    expect(manager.getExtraInfo('missing')).toBeUndefined();
+  });
+
+  it('merges listExtraInfo newest-first by ExtraInfo timestamp and honours limits', async () => {
+    const { manager, pageMonitor, frameMonitor } = await enableWithMonitors();
+
+    pageMonitor.extraInfoList = [
+      {
+        requestId: 'page-new',
+        url: withPath(TEST_URLS.root, 'a'),
+        extra: { request: { timestamp: 5 } },
+      },
+      {
+        requestId: 'page-old',
+        url: withPath(TEST_URLS.root, 'b'),
+        extra: { request: { timestamp: 1 } },
+      },
+    ];
+    frameMonitor.extraInfoList = [
+      {
+        requestId: 'frame-mid',
+        url: withPath(TEST_URLS.root, 'c'),
+        extra: { request: { timestamp: 3 } },
+      },
+      // Response-side timestamp is the fallback when the request half is absent.
+      { requestId: 'frame-none', url: withPath(TEST_URLS.root, 'd'), extra: {} },
+    ];
+
+    const merged = manager.listExtraInfo();
+    expect(merged.map((record) => record.requestId)).toEqual([
+      'page-new',
+      'frame-mid',
+      'page-old',
+      'frame-none',
+    ]);
+    expect(merged[0]).toEqual(
+      expect.objectContaining({ requestId: 'page-new', url: withPath(TEST_URLS.root, 'a') }),
+    );
+    expect(manager.listExtraInfo({ limit: 2 }).map((record) => record.requestId)).toEqual([
+      'page-new',
+      'frame-mid',
+    ]);
+    // Per-monitor filtering still applies before the cross-monitor merge.
+    expect(
+      manager.listExtraInfo({ url: withPath(TEST_URLS.root, 'b') }).map((r) => r.requestId),
+    ).toEqual(['page-old']);
+    expect(manager.listExtraInfo({ limit: 0 })).toEqual([]);
+  });
+
+  it('broadcasts the capture opt-in to live monitors', async () => {
+    const { manager, pageMonitor, frameMonitor } = await enableWithMonitors();
+
+    expect(manager.isCaptureExtraInfoEnabled()).toBe(false);
+    manager.setCaptureExtraInfo(true);
+
+    expect(pageMonitor.captureExtraInfoOptIn).toBe(true);
+    expect(frameMonitor.captureExtraInfoOptIn).toBe(true);
+    expect(manager.isCaptureExtraInfoEnabled()).toBe(true);
+
+    manager.setCaptureExtraInfo(false);
+    expect(pageMonitor.captureExtraInfoOptIn).toBe(false);
+    expect(manager.isCaptureExtraInfoEnabled()).toBe(false);
+  });
+
+  it('replays a remembered capture opt-in onto monitors created later, before enable()', async () => {
+    const parentSession = new FakeParentSession();
+    const manager = createManager(parentSession);
+
+    // Opt in with zero managed targets: the flag has to survive until enable().
+    manager.setCaptureExtraInfo(true);
+    await manager.enable();
+
+    const monitors = networkMonitorHarness.instances;
+    expect(monitors).toHaveLength(2);
+    for (const monitor of monitors) {
+      expect(monitor.captureExtraInfoOptIn).toBe(true);
+      // enable() ran while the opt-in was already set — not applied afterwards.
+      expect(monitor.callOrder).toEqual([`enable:${monitor.options.targetId}:optIn=true`]);
+    }
+    expect(manager.isCaptureExtraInfoEnabled()).toBe(true);
+  });
+
+  it('finds the capture session for ids only known to the ExtraInfo store', async () => {
+    const { manager, pageMonitor, frameMonitor } = await enableWithMonitors();
+
+    pageMonitor.extraInfoRecords.set('page-extra', { request: {}, response: {} });
+    frameMonitor.activities.set('frame-main', { request: { requestId: 'frame-main' } });
+
+    const registryEntries = [
+      ...(manager as unknown as { registry: { all: () => IterableIterator<any> } }).registry.all(),
+    ];
+    const frameEntry = registryEntries.find((entry) => entry.targetInfo.targetId === 'frame-1');
+    const pageEntry = registryEntries.find((entry) => entry.targetInfo.targetId === 'page-1');
+    expect(pageEntry).toBeDefined();
+    expect(frameEntry).toBeDefined();
+
+    expect(manager.findCaptureSession('frame-main')).toBe(frameEntry.session);
+    expect(manager.findCaptureSession('page-extra')).toBe(pageEntry.session);
+    expect(manager.findCaptureSession('nobody-owns-me')).toBeNull();
+  });
+
+  it('matches request and response URL filters case-insensitively', async () => {
+    const { manager, pageMonitor, frameMonitor } = await enableWithMonitors();
+
+    pageMonitor.requests = [
+      {
+        requestId: 'page-req',
+        url: withPath(TEST_URLS.root, 'API/Page'),
+        method: 'GET',
+        timestamp: 1,
+      },
+    ];
+    frameMonitor.requests = [
+      {
+        requestId: 'frame-req',
+        url: withPath(TEST_URLS.root, 'api/frame'),
+        method: 'POST',
+        timestamp: 2,
+      },
+    ];
+    pageMonitor.responses = [
+      {
+        requestId: 'page-res',
+        url: withPath(TEST_URLS.root, 'Static/App.JS'),
+        status: 200,
+        timestamp: 3,
+      },
+    ];
+
+    expect(manager.getRequests({ url: 'api/' }).map((r) => r.requestId)).toEqual([
+      'page-req',
+      'frame-req',
+    ]);
+    expect(manager.getResponses({ url: 'static/app.js' }).map((r) => r.requestId)).toEqual([
+      'page-res',
+    ]);
   });
 });

@@ -13,36 +13,39 @@
 import { handleSafe, R } from '@server/domains/shared/ResponseBuilder';
 import type { ToolResponse } from '@server/types';
 import { parseNumberArg } from './shared';
-import type {
-  NetworkExtraInfoRecord,
-  NetworkSecurityDetails,
-} from '@modules/monitor/NetworkMonitor.types';
+import type { NetworkMonitorLike } from '@modules/monitor/NetworkMonitor.types';
 
-/** Narrow view of ConsoleMonitor's network-monitor access surface. */
-interface ExtraInfoDeps {
-  getNetworkMonitor(): {
-    getExtraInfo?(requestId: string): NetworkExtraInfoRecord | undefined;
-    listExtraInfo?(filter?: { url?: string; limit?: number }): Array<{
-      requestId: string;
-      url?: string;
-      extra: NetworkExtraInfoRecord;
-    }>;
-    setCaptureExtraInfo?(enabled: boolean): void;
-    isCaptureExtraInfoEnabled?(): boolean;
-  } | null;
-}
-
-/** Narrow view of a page-scoped CDP session (replayXHR target). */
-interface ReplayCdpSession {
+/** Narrow view of a CDP session — only what replayXHR needs. */
+export interface ReplayCdpSession {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
   detach(): Promise<void>;
 }
 
-/** Injectable CDP session factory for replayXHR (wired by the facade). */
-let replayCdpFactory: (() => Promise<ReplayCdpSession>) | null = null;
+/**
+ * A resolved CDP session for replayXHR plus its ownership.
+ *
+ * `borrowed` sessions belong to the monitor/browser — a managed target's
+ * long-lived session or the attached target session — and must stay open after
+ * the replay. Only sessions this handler opened itself are detached.
+ */
+export interface ReplaySessionHandle {
+  session: ReplayCdpSession;
+  borrowed: boolean;
+}
 
-export function setReplayCdpFactory(factory: (() => Promise<ReplayCdpSession>) | null): void {
-  replayCdpFactory = factory;
+/**
+ * Dependencies for the ExtraInfo outlets.
+ *
+ * `createReplaySession` is injected per handler instance (never a module-level
+ * singleton) so two collectors / sessions cannot steal each other's replay
+ * target, and it takes the requestId because `Network.replayXHR` only works on
+ * the CDP session that captured that request.
+ */
+export interface ExtraInfoDeps {
+  getNetworkMonitor(): NetworkMonitorLike | null;
+  /** Remember the opt-in on the monitor owner so rebuilt monitors inherit it. */
+  setCaptureExtraInfo?(enabled: boolean): void;
+  createReplaySession?(requestId: string): Promise<ReplaySessionHandle>;
 }
 
 /** Resolve the ExtraInfo-capable monitor, or a fail response when absent. */
@@ -60,11 +63,17 @@ function resolveMonitor(deps: ExtraInfoDeps) {
 /**
  * Apply the `capture` opt-in arg. When true, flips the live monitor into
  * ExtraInfo capture mode mid-session (listeners attach immediately if the
- * Network domain is already enabled). Returns true when opted in.
+ * Network domain is already enabled). The owner is told as well, so monitors
+ * rebuilt by a later enable() inherit the opt-in instead of silently dropping
+ * back to headers-less capture. Returns true when opted in.
  */
 function applyCaptureArg(deps: ExtraInfoDeps, args: Record<string, unknown>): boolean {
   if (args['capture'] === true) {
-    deps.getNetworkMonitor()?.setCaptureExtraInfo?.(true);
+    if (deps.setCaptureExtraInfo) {
+      deps.setCaptureExtraInfo(true);
+    } else {
+      deps.getNetworkMonitor()?.setCaptureExtraInfo?.(true);
+    }
     return true;
   }
   return false;
@@ -123,6 +132,7 @@ export async function handleNetworkGetCookieDecisions(
         'records',
         records.map((r) => ({
           requestId: r.requestId,
+          url: r.url,
           associatedCookies: r.extra.request?.associatedCookies ?? [],
         })),
       )
@@ -132,8 +142,10 @@ export async function handleNetworkGetCookieDecisions(
 
 /**
  * network_get_raw_headers — wire-level raw headers for captured requests.
- * Detail form: full request+response ExtraInfo headers.
- * List form: requestId + URL only (headers are per-request detail).
+ * Detail form: request- and response-side headers are reported separately
+ * (request headers live on requestWillBeSentExtraInfo, response headers on
+ * responseReceivedExtraInfo), together with the redirect hops.
+ * List form: requestId + URL + presence flags only (headers are per-request detail).
  */
 export async function handleNetworkGetRawHeaders(
   deps: ExtraInfoDeps,
@@ -160,11 +172,14 @@ export async function handleNetworkGetRawHeaders(
       }
       return R.ok()
         .set('requestId', requestId)
-        .set('rawRequestHeaders', extra.request?.rawRequestHeaders ?? null)
-        .set('rawResponseHeaders', extra.response?.rawResponseHeaders ?? null)
-        .set('headersText', extra.response?.headersText)
-        .set('statusCode', extra.response?.statusCode)
-        .set('resourceIPAddressSpace', extra.response?.resourceIPAddressSpace)
+        .set('requestRawHeaders', extra.request?.rawRequestHeaders ?? null)
+        .set('requestHeadersText', extra.request?.headersText ?? null)
+        .set('responseRawHeaders', extra.response?.rawResponseHeaders ?? null)
+        .set('responseHeadersText', extra.response?.headersText ?? null)
+        .set('requestHops', extra.requestHops ?? [])
+        .set('responseHops', extra.responseHops ?? [])
+        .set('statusCode', extra.response?.statusCode ?? null)
+        .set('resourceIPAddressSpace', extra.response?.resourceIPAddressSpace ?? null)
         .json();
     }
 
@@ -184,7 +199,9 @@ export async function handleNetworkGetRawHeaders(
           requestId: r.requestId,
           url: r.url,
           hasRawRequestHeaders: !!r.extra.request?.rawRequestHeaders,
+          hasRequestHeadersText: !!r.extra.request?.headersText,
           hasRawResponseHeaders: !!r.extra.response?.rawResponseHeaders,
+          hasResponseHeadersText: !!r.extra.response?.headersText,
         })),
       )
       .json();
@@ -193,22 +210,16 @@ export async function handleNetworkGetRawHeaders(
 
 /**
  * network_get_timing_details — ResourceTiming breakdown per captured response.
- * Timing comes from responseReceived.response.timing (already captured).
+ *
+ * Timing lives on the response half of the record (`responseReceived`), never on
+ * the request, so the detail form reads it from `getActivity().response`.
  */
 export async function handleNetworkGetTimingDetails(
   deps: ExtraInfoDeps,
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    const monitor = deps.getNetworkMonitor() as {
-      getResponses?: (filter?: { url?: string; limit?: number }) => Array<{
-        requestId: string;
-        url: string;
-        status: number;
-        timing?: unknown;
-      }>;
-      getRequest?: (requestId: string) => { url: string; timing?: unknown } | undefined;
-    } | null;
+    const monitor = deps.getNetworkMonitor();
     if (!monitor) {
       return R.fail(
         'Network monitoring is not active. Call network_monitor(action="enable") first.',
@@ -217,13 +228,16 @@ export async function handleNetworkGetTimingDetails(
 
     const requestId = typeof args['requestId'] === 'string' ? args['requestId'] : undefined;
     if (requestId) {
-      const req = monitor.getRequest?.(requestId);
-      if (!req) {
+      const activity = monitor.getActivity(requestId);
+      if (!activity.request && !activity.response) {
         return R.fail(`No captured request found for requestId: ${requestId}`).json();
       }
       return R.ok()
         .set('requestId', requestId)
-        .set('timing', req.timing ?? null)
+        .set('url', activity.response?.url ?? activity.request?.url ?? null)
+        .set('status', activity.response?.status ?? null)
+        .set('timing', activity.response?.timing ?? null)
+        .set('hasTiming', !!activity.response?.timing)
         .json();
     }
 
@@ -234,7 +248,7 @@ export async function handleNetworkGetTimingDetails(
       max: 500,
       integer: true,
     });
-    const responses = monitor.getResponses?.({ url, limit }) ?? [];
+    const responses = monitor.getResponses({ url, limit });
     return R.ok()
       .set('recordCount', responses.length)
       .set(
@@ -252,8 +266,14 @@ export async function handleNetworkGetTimingDetails(
 
 /**
  * network_replay_xhr — replay a captured XHR inside the browser via CDP
- * Network.replayXHR (page cookies/origin context). Requires a raw CDP session;
- * uses the collector's active page createCDPSession convention.
+ * Network.replayXHR (page cookies/origin context).
+ *
+ * Two protocol details drive this implementation:
+ *  1. `Network.replayXHR` must be sent on the CDP session that captured the
+ *     request — the session is resolved per call from the requestId.
+ *  2. The requestId must be the RAW CDP id. Our records key by a scoped id
+ *     (`<prefix>:<raw>`) when the monitor runs with a requestIdPrefix, so the
+ *     raw id is read back off the captured request.
  */
 export async function handleNetworkReplayXhr(
   deps: ExtraInfoDeps,
@@ -270,27 +290,35 @@ export async function handleNetworkReplayXhr(
         'Network monitoring is not active. Call network_monitor(action="enable") and capture the request first.',
       ).json();
     }
-
-    // replayXHR is fired on a page-scoped CDP session created by the
-    // caller-provided factory (the facade wires it to the active page).
-    if (!replayCdpFactory) {
+    if (!deps.createReplaySession) {
       return R.fail(
         'CDP session unavailable for replayXHR. Launch a browser and enable network monitoring first.',
       ).json();
     }
-    const cdp = await replayCdpFactory();
+
+    const activity = monitor.getActivity(requestId);
+    const rawRequestId =
+      activity.request?.rawRequestId ?? monitor.getRequest?.(requestId)?.rawRequestId ?? requestId;
+
+    const { session, borrowed } = await deps.createReplaySession(requestId);
     try {
-      await cdp.send('Network.replayXHR', { requestId });
+      await session.send('Network.replayXHR', { requestId: rawRequestId });
       return R.ok()
         .set('replayed', true)
         .set('sourceRequestId', requestId)
+        .set('requestId', rawRequestId)
+        .set('cdpSessionBorrowed', borrowed)
         .set(
           'hint',
           'Replay fired in-page. The replay appears as a new requestId in network_get_requests.',
         )
         .json();
     } finally {
-      await cdp.detach().catch(() => undefined);
+      // Borrowed sessions (managed target / attached target) are long-lived and
+      // owned elsewhere — detaching them would tear down live capture.
+      if (!borrowed) {
+        await session.detach().catch(() => undefined);
+      }
     }
   });
 }
@@ -298,24 +326,37 @@ export async function handleNetworkReplayXhr(
 /**
  * network_get_cert_status — TLS security details outlet (already captured in
  * responseReceived.securityDetails). Read-only, no new connection.
+ * Detail form (requestId given): the single response's security details.
  */
 export async function handleNetworkGetCertStatus(
   deps: ExtraInfoDeps,
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    const monitor = deps.getNetworkMonitor() as {
-      getResponses?: (filter?: { url?: string; limit?: number }) => Array<{
-        requestId: string;
-        url: string;
-        status: number;
-        securityDetails?: NetworkSecurityDetails;
-      }>;
-    } | null;
+    const monitor = deps.getNetworkMonitor();
     if (!monitor) {
       return R.fail(
         'Network monitoring is not active. Call network_monitor(action="enable") first.',
       ).json();
+    }
+
+    const requestId = typeof args['requestId'] === 'string' ? args['requestId'] : undefined;
+    if (requestId) {
+      const activity = monitor.getActivity(requestId);
+      if (!activity.response) {
+        return R.fail(
+          `No captured response found for requestId: ${requestId}. TLS details ride ` +
+            'Network.responseReceived — the request may still be in flight or never completed.',
+        ).json();
+      }
+      return R.ok()
+        .set('requestId', requestId)
+        .set('url', activity.response.url)
+        .set('status', activity.response.status)
+        .set('protocol', activity.response.protocol ?? null)
+        .set('securityDetails', activity.response.securityDetails ?? null)
+        .set('hasSecurityDetails', !!activity.response.securityDetails)
+        .json();
     }
 
     const url = typeof args['url'] === 'string' ? args['url'] : undefined;
@@ -325,7 +366,7 @@ export async function handleNetworkGetCertStatus(
       max: 100,
       integer: true,
     });
-    const responses = monitor.getResponses?.({ url, limit }) ?? [];
+    const responses = monitor.getResponses({ url, limit });
     const withSecurity = responses.filter((r) => r.securityDetails);
     return R.ok()
       .set('recordCount', withSecurity.length)
@@ -335,6 +376,7 @@ export async function handleNetworkGetCertStatus(
           requestId: r.requestId,
           url: r.url,
           status: r.status,
+          protocol: r.protocol ?? null,
           securityDetails: r.securityDetails,
         })),
       )

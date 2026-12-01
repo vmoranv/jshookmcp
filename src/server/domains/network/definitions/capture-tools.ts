@@ -220,11 +220,13 @@ export const captureTools: Tool[] = [
         'Read wire-level raw request/response headers for a captured request via the CDP ' +
           'Network ExtraInfo events. Unlike network_get_requests (normalized header maps), ' +
           'this returns the headers as the network stack saw them: original capitalization ' +
-          'and order preserved, duplicate response headers joined with \\n. headersText ' +
-          '(raw h1 message head) is only available on HTTP/1.x — CDP does not synthesize ' +
-          'it for HTTP/2 or QUIC. Also exposes statusCode as seen by the network stack, ' +
-          'which is authoritative when CORS failures or cache hits make the regular ' +
-          'response status misleading.',
+          'and order preserved, duplicate response headers joined with \\n. Request and ' +
+          'response sides are reported separately (requestRawHeaders / responseRawHeaders, ' +
+          'plus the raw h1 message heads requestHeadersText / responseHeadersText, which ' +
+          'CDP only provides for HTTP/1.x — not HTTP/2 or QUIC), together with the redirect ' +
+          'hops (requestHops / responseHops). Also exposes statusCode as seen by the ' +
+          'network stack, which is authoritative when CORS failures or cache hits make the ' +
+          'regular response status misleading.',
       )
       .string('requestId', 'Request ID (from network_get_requests). Omit to list recent records.')
       .string('url', 'Case-insensitive URL substring filter for the list form')

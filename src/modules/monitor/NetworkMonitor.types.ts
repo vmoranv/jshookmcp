@@ -43,6 +43,8 @@ export interface NetworkSecurityDetails {
   validTo?: number;
   signedCertificateTimestampList?: unknown[];
   certificateTransparencyCompliance?: string;
+  /** Whether the connection negotiated Encrypted Client Hello (CDP boolean). */
+  encryptedClientHello?: boolean;
 }
 
 export interface NetworkRemoteAddress {
@@ -108,6 +110,16 @@ export interface NetworkStats extends Record<string, unknown> {
 // - CHIPS partition keys and 3PCD exemption reasons
 // - the真实 response status when CORS/cache paths hide it from responseReceived
 
+/**
+ * CHIPS partition key. CDP models it as an object
+ * (`{ topLevelSite, hasCrossSiteAncestor }`), while a few older protocol
+ * surfaces hand back the bare top-level site string — both shapes are kept so
+ * neither form is silently dropped.
+ */
+export type NetworkCookiePartitionKey =
+  | string
+  | { topLevelSite?: string; hasCrossSiteAncestor?: boolean };
+
 export interface NetworkAssociatedCookie {
   cookie?: {
     name: string;
@@ -118,7 +130,7 @@ export interface NetworkAssociatedCookie {
     httpOnly?: boolean;
     secure?: boolean;
     sameSite?: string;
-    partitionKey?: string;
+    partitionKey?: NetworkCookiePartitionKey;
   };
   blockedReasons: string[];
   exemptionReason?: string;
@@ -136,9 +148,12 @@ export interface NetworkRequestExtraInfo {
   associatedCookies?: NetworkAssociatedCookie[];
   /** Wire-ordered raw request headers (capitalization preserved). */
   rawRequestHeaders?: Record<string, string>;
+  /** Raw h1 request header text (wire order, duplicate headers preserved).
+   *  Absent on HTTP/2+ — CDP does not synthesize it there. */
+  headersText?: string;
   connectTimingRequestTime?: number;
   clientSecurityState?: Record<string, unknown>;
-  cookiePartitionKey?: string;
+  cookiePartitionKey?: NetworkCookiePartitionKey;
   cookiePartitionKeyOpaque?: boolean;
 }
 
@@ -158,8 +173,18 @@ export interface NetworkResponseExtraInfo {
 }
 
 export interface NetworkExtraInfoRecord {
+  /**
+   * ExtraInfo for the request currently in flight. Chrome reuses one
+   * requestId for an entire redirect chain, so requestWillBeSentExtraInfo
+   * fires once per hop — the earlier hops live in `requestHops`.
+   */
   request?: NetworkRequestExtraInfo;
+  /** Earlier request-side hops of the same redirect chain, oldest first. */
+  requestHops?: NetworkRequestExtraInfo[];
+  /** ExtraInfo for the final response of the record. */
   response?: NetworkResponseExtraInfo;
+  /** Response-side hops (one per redirect), oldest first. */
+  responseHops?: NetworkResponseExtraInfo[];
 }
 
 export interface NetworkMonitorLike {
