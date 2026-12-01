@@ -7513,7 +7513,7 @@
           },
           "includeHandlerSource": {
             "default": false,
-            "description": "Evaluate handler.toString() and return the listener source (one round trip per listener).",
+            "description": "Evaluate the handler function source and return the listener body (one round trip per listener).",
             "type": "boolean"
           },
           "includeLocation": {
@@ -31361,7 +31361,7 @@
     },
     "/devtools/devtools_get_event_listeners": {
       "post": {
-        "description": "Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, and the handler function object, including [[FunctionLocation]] — scriptId + line/column — under includeLocation. includeHandlerSource additionally evaluates handler.toString() so you can read the listener body without opening DevTools. Address the node by accessibility uid (from devtools_snapshot), backendNodeId, or CSS selector.",
+        "description": "Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, and the handler function object, including [[FunctionLocation]] — scriptId + line/column — under includeLocation. includeHandlerSource additionally evaluates the handler function source so you can read the listener body without opening DevTools. Address the node by accessibility uid (from devtools_snapshot), backendNodeId, or CSS selector.",
         "operationId": "devtools_get_event_listeners",
         "requestBody": {
           "content": {
@@ -40625,7 +40625,7 @@
     },
     "/network/network_get_raw_headers": {
       "post": {
-        "description": "Read wire-level raw request/response headers for a captured request via the CDP Network ExtraInfo events. Unlike network_get_requests (normalized header maps), this returns the headers as the network stack saw them: original capitalization and order preserved, duplicate response headers joined with \\n. headersText (raw h1 message head) is only available on HTTP/1.x — CDP does not synthesize it for HTTP/2 or QUIC. Also exposes statusCode as seen by the network stack, which is authoritative when CORS failures or cache hits make the regular response status misleading.",
+        "description": "Read wire-level raw request/response headers for a captured request via the CDP Network ExtraInfo events. Unlike network_get_requests (normalized header maps), this returns the headers as the network stack saw them: original capitalization and order preserved, duplicate response headers joined with \\n. Request and response sides are reported separately (requestRawHeaders / responseRawHeaders, plus the raw h1 message heads requestHeadersText / responseHeadersText, which CDP only provides for HTTP/1.x — not HTTP/2 or QUIC), together with the redirect hops (requestHops / responseHops). Also exposes statusCode as seen by the network stack, which is authoritative when CORS failures or cache hits make the regular response status misleading.",
         "operationId": "network_get_raw_headers",
         "requestBody": {
           "content": {
