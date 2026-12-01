@@ -71,13 +71,16 @@ interface SnapshotPayload extends BasePayload {
 
 interface ListenersPayload extends BasePayload {
   nodeId?: number;
+  objectId?: string;
   count?: number;
   listeners?: Array<{
     type: string;
     useCapture: boolean;
+    handler?: { type?: string; objectId?: string };
+    originalHandler?: { type?: string; objectId?: string };
     handlerSource?: string;
+    handlerSourceError?: string;
     functionLocation?: { scriptId: string; lineNumber: number; columnNumber: number } | null;
-    removeReason?: string;
   }>;
 }
 
@@ -95,9 +98,16 @@ describe('devtools_dom_snapshot', () => {
       expect(asParams(params).computedStyles).toEqual(['display', 'position']);
       expect(asParams(params).includePaintOrder).toBe(true);
       return {
+        // Real DOMSnapshot documents carry parallel arrays per document
+        // (parentIndex/nodeType/nodeName/...), never a `.values` list.
         documents: [
           {
-            nodes: { values: [1, 2, 3] },
+            nodes: {
+              parentIndex: [-1, 0, 1],
+              nodeType: [9, 1, 3],
+              nodeName: ['#document', 'HTML', '#text'],
+              backendNodeId: [1, 2, 3],
+            },
             layout: { nodes: [{}, {}] },
           },
         ],
@@ -134,6 +144,22 @@ describe('devtools_dom_snapshot', () => {
     expect(payload.success).toBe(true);
     expect(payload.nodeCount).toBe(0);
   });
+
+  it('counts nodes from the parallel arrays of each document', async () => {
+    const fake = createFakeSession(async () => ({
+      documents: [
+        { nodes: { parentIndex: [-1, 0], nodeType: [9, 1] }, layout: { nodes: [] } },
+        { nodes: { parentIndex: [-1], nodeType: [9] }, layout: { nodes: [] } },
+      ],
+      strings: [],
+    }));
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<SnapshotPayload>(handleDevtoolsDomSnapshot, ctx, {});
+    expect(payload.success).toBe(true);
+    expect(payload.documentCount).toBe(2);
+    expect(payload.nodeCount).toBe(3);
+  });
 });
 
 describe('devtools_get_event_listeners', () => {
@@ -147,7 +173,7 @@ describe('devtools_get_event_listeners', () => {
     expect(fake.send).not.toHaveBeenCalled();
   });
 
-  it('resolves a selector and returns shaped listeners', async () => {
+  it('resolves a selector to an objectId and returns shaped listeners', async () => {
     const fake = createFakeSession(async (method) => {
       if (method === 'DOM.getDocument') {
         return { root: { nodeId: 1 } };
@@ -155,21 +181,35 @@ describe('devtools_get_event_listeners', () => {
       if (method === 'DOM.querySelector') {
         return { nodeId: 7 };
       }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'node-7' } };
+      }
       if (method === 'DOMDebugger.getEventListeners') {
         return {
           listeners: [
             {
               type: 'click',
               useCapture: true,
-              originalHandler: { type: 'function', objectId: 'h1' },
+              handler: { type: 'function', objectId: 'h1' },
+              originalHandler: { type: 'function', objectId: 'o1' },
             },
             { type: 'mouseover', useCapture: false },
           ],
         };
       }
       if (method === 'Runtime.getProperties') {
+        // [[FunctionLocation]] lives in internalProperties, not top level.
         return {
-          '[[FunctionLocation]]': { scriptId: '9', lineNumber: 10, columnNumber: 20 },
+          result: [],
+          internalProperties: [
+            {
+              name: '[[FunctionLocation]]',
+              value: {
+                type: 'object',
+                value: { scriptId: '9', lineNumber: 10, columnNumber: 20 },
+              },
+            },
+          ],
         };
       }
       return {};
@@ -183,8 +223,17 @@ describe('devtools_get_event_listeners', () => {
 
     expect(payload.success).toBe(true);
     expect(payload.nodeId).toBe(7);
+    expect(payload.objectId).toBe('node-7');
     expect(payload.count).toBe(2);
+    // getEventListeners must receive objectId — nodeId is not a valid param.
+    const listenersCall = fake.send.mock.calls.find(
+      (invocation) => invocation[0] === 'DOMDebugger.getEventListeners',
+    );
+    expect(asParams(listenersCall?.[1]).objectId).toBe('node-7');
+    expect(asParams(listenersCall?.[1]).nodeId).toBeUndefined();
     expect(payload.listeners?.[0]?.type).toBe('click');
+    expect(payload.listeners?.[0]?.handler?.objectId).toBe('h1');
+    expect(payload.listeners?.[0]?.originalHandler?.objectId).toBe('o1');
     expect(payload.listeners?.[0]?.functionLocation).toEqual({
       scriptId: '9',
       lineNumber: 10,
@@ -195,10 +244,34 @@ describe('devtools_get_event_listeners', () => {
     expect(fake.detach).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the handler summary when only handler (no originalHandler) is returned', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') return { nodeId: 7 };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'node-7' } };
+      if (method === 'DOMDebugger.getEventListeners') {
+        return { listeners: [{ type: 'input', useCapture: false, handler: { objectId: 'h9' } }] };
+      }
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(handleDevtoolsGetEventListeners, ctx, {
+      selector: '#input',
+    });
+
+    expect(payload.success).toBe(true);
+    expect(payload.listeners?.[0]?.handler?.objectId).toBe('h9');
+    expect(payload.listeners?.[0]?.originalHandler).toBeUndefined();
+  });
+
   it('resolves an accessibility uid through the backend-node bridge', async () => {
     const fake = createFakeSession(async (method) => {
       if (method === 'DOM.pushNodesByBackendIdsToFrontend') {
         return { nodeIds: [42] };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'node-42' } };
       }
       if (method === 'DOMDebugger.getEventListeners') {
         return { listeners: [] };
@@ -215,7 +288,25 @@ describe('devtools_get_event_listeners', () => {
 
     expect(payload.success).toBe(true);
     expect(payload.nodeId).toBe(42);
+    expect(payload.objectId).toBe('node-42');
     expect(payload.count).toBe(0);
+  });
+
+  it('fails when the node cannot be resolved to a runtime object', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') return { nodeId: 7 };
+      if (method === 'DOM.resolveNode') return { object: {} };
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(handleDevtoolsGetEventListeners, ctx, {
+      selector: '#gone',
+    });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('NOT_FOUND');
   });
 
   it('rejects an unknown uid without touching CDP', async () => {
@@ -234,37 +325,25 @@ describe('devtools_get_event_listeners', () => {
   });
 
   it('fetches handler source when includeHandlerSource is set and degrades softly', async () => {
-    const fake = createFakeSession(async (method) => {
-      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
-      if (method === 'DOM.querySelector') return { nodeId: 7 };
-      if (method === 'DOMDebugger.getEventListeners') {
-        return {
-          listeners: [
-            { type: 'click', useCapture: false, originalHandler: { objectId: 'h1' } },
-            { type: 'keydown', useCapture: false, originalHandler: { objectId: 'h2' } },
-          ],
-        };
-      }
-      if (method === 'Runtime.callFunctionOn') {
-        return { result: { type: 'string', value: 'function (e) { return e; }' } };
-      }
-      return {};
-    });
-    // Second call fails to simulate a runtime evaluation failure.
     let callFunctionOnCount = 0;
-    fake.send.mockImplementation(async (method: string) => {
+    let sourceFunctionDeclaration: unknown;
+    const fake = createFakeSession(async (method, params) => {
       if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
       if (method === 'DOM.querySelector') return { nodeId: 7 };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'node-7' } };
       if (method === 'DOMDebugger.getEventListeners') {
         return {
           listeners: [
-            { type: 'click', useCapture: false, originalHandler: { objectId: 'h1' } },
-            { type: 'keydown', useCapture: false, originalHandler: { objectId: 'h2' } },
+            { type: 'click', useCapture: false, handler: { objectId: 'h1' } },
+            { type: 'keydown', useCapture: false, handler: { objectId: 'h2' } },
           ],
         };
       }
       if (method === 'Runtime.callFunctionOn') {
         callFunctionOnCount += 1;
+        if (callFunctionOnCount === 1) {
+          sourceFunctionDeclaration = asParams(params).functionDeclaration;
+        }
         if (callFunctionOnCount >= 2) throw new Error('evaluate failed');
         return { result: { type: 'string', value: 'function (e) { return e; }' } };
       }
@@ -279,7 +358,10 @@ describe('devtools_get_event_listeners', () => {
 
     expect(payload.success).toBe(true);
     expect(payload.listeners?.[0]?.handlerSource).toBe('function (e) { return e; }');
-    expect(payload.listeners?.[1]?.removeReason).toContain('handler source unavailable');
+    expect(payload.listeners?.[1]?.handlerSourceError).toContain('evaluate failed');
+    // Page-controlled toString() must not be invoked from a read-only tool.
+    expect(String(sourceFunctionDeclaration)).not.toContain('this.toString()');
+    expect(String(sourceFunctionDeclaration)).toContain('Function.prototype.toString.call');
   });
 });
 

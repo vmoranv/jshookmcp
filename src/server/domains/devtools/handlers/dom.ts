@@ -12,20 +12,30 @@ import type { ToolArgs, ToolResponse } from '@server/types';
 import type { DevtoolsCdpSession, DevtoolsContext, DevtoolsPage } from '../cdp';
 import { asArray, asRecord, cdpError, readNumber, readString, withSession } from '../cdp';
 
+interface HandlerSummary {
+  type?: string;
+  description?: string;
+  className?: string;
+  objectId?: string;
+}
+
 interface ListenerEntry {
   type: string;
   useCapture: boolean;
   passive?: boolean;
   once?: boolean;
   inline?: boolean;
-  originalHandler?: Record<string, unknown>;
+  /** RemoteObject summary of the listener the page actually installed. */
+  handler?: HandlerSummary;
+  /** RemoteObject summary of the unbound original (wrappers only). */
+  originalHandler?: HandlerSummary;
   handlerSource?: string;
+  handlerSourceError?: string;
   functionLocation?: {
     scriptId: string;
     lineNumber: number;
     columnNumber: number;
   } | null;
-  removeReason?: string;
 }
 
 async function sendCdp(
@@ -117,6 +127,18 @@ async function resolveTargetNodeId(
   return nodeId;
 }
 
+/**
+ * DOMSnapshot.CaptureSnapshot nodes are parallel arrays (`nodeType`,
+ * `parentIndex`, `nodeName`, `nodeValue`, `backendNodeId`, ...) — there is no
+ * `.values` list. Each document contributes one entry per parallel-array slot.
+ */
+function snapshotNodeCount(doc: Record<string, unknown>): number {
+  const nodes = asRecord(doc.nodes ?? {});
+  const parentIndex = asArray(nodes.parentIndex).length;
+  if (parentIndex > 0) return parentIndex;
+  return asArray(nodes.nodeType).length;
+}
+
 /* ── devtools_dom_snapshot ──────────────────────────────────────────────── */
 
 export async function handleDevtoolsDomSnapshot(
@@ -141,11 +163,7 @@ export async function handleDevtoolsDomSnapshot(
       const strings = asArray(snapshot.strings);
 
       return {
-        nodeCount: documents.reduce(
-          (sum: number, doc) =>
-            sum + asArray(asRecord(asRecord(doc.nodes ?? {}).values ?? [])).length,
-          0,
-        ),
+        nodeCount: documents.reduce((sum: number, doc) => sum + snapshotNodeCount(doc), 0),
         documentCount: documents.length,
         stringTableSize: strings.length,
         layoutTreeNodeCount: documents.reduce(
@@ -161,6 +179,23 @@ export async function handleDevtoolsDomSnapshot(
 
 /* ── devtools_get_event_listeners ───────────────────────────────────────── */
 
+function summarizeHandler(value: unknown): HandlerSummary | undefined {
+  const record = asRecord(value);
+  const type = readString(record, 'type');
+  const className = readString(record, 'className');
+  const objectId = readString(record, 'objectId');
+  const description = readString(record, 'description');
+  if (type === undefined && className === undefined && objectId === undefined) {
+    return undefined;
+  }
+  return {
+    ...(type !== undefined ? { type } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(className !== undefined ? { className } : {}),
+    ...(objectId !== undefined ? { objectId } : {}),
+  };
+}
+
 function toListenerEntry(raw: unknown): ListenerEntry {
   const record = asRecord(raw);
   const entry: ListenerEntry = {
@@ -174,29 +209,51 @@ function toListenerEntry(raw: unknown): ListenerEntry {
   const inline = record['inline'];
   if (inline === true) entry.inline = true;
 
-  const originalHandler = asRecord(record.originalHandler);
-  if (Object.keys(originalHandler).length > 0) {
-    entry.originalHandler = {
-      type: readString(originalHandler, 'type'),
-      description: readString(originalHandler, 'description'),
-      className: readString(originalHandler, 'className'),
-      objectId: readString(originalHandler, 'objectId'),
-    };
-  }
+  // CDP returns both. `handler` is the listener the page installed (the bound
+  // wrapper most event APIs create); `originalHandler` is the unbound original
+  // and is only present when a wrapper exists. Reading only one of them loses
+  // either the callable object id or the author's function.
+  const handler = summarizeHandler(record['handler']);
+  if (handler !== undefined) entry.handler = handler;
+  const originalHandler = summarizeHandler(record['originalHandler']);
+  if (originalHandler !== undefined) entry.originalHandler = originalHandler;
   return entry;
 }
 
+/**
+ * [[FunctionLocation]] lives in Runtime.getProperties' `internalProperties`
+ * array (`{name: '[[FunctionLocation]]', value: {value: {scriptId, ...}}}`),
+ * never on the property description itself.
+ */
 function functionLocationFrom(
-  record: Record<string, unknown>,
+  described: Record<string, unknown>,
 ): { scriptId: string; lineNumber: number; columnNumber: number } | undefined {
-  const location = asRecord(record['[[FunctionLocation]]']);
-  const scriptId = readString(location, 'scriptId');
-  const lineNumber = readNumber(location, 'lineNumber');
-  const columnNumber = readNumber(location, 'columnNumber');
-  if (scriptId === undefined || lineNumber === undefined || columnNumber === undefined) {
-    return undefined;
+  for (const entry of asArray(described.internalProperties)) {
+    const internal = asRecord(entry);
+    if (readString(internal, 'name') !== '[[FunctionLocation]]') continue;
+    const location = asRecord(asRecord(internal.value).value);
+    const scriptId = readString(location, 'scriptId');
+    const lineNumber = readNumber(location, 'lineNumber');
+    const columnNumber = readNumber(location, 'columnNumber');
+    if (scriptId === undefined || lineNumber === undefined || columnNumber === undefined) {
+      return undefined;
+    }
+    return { scriptId, lineNumber, columnNumber };
   }
-  return { scriptId, lineNumber, columnNumber };
+  return undefined;
+}
+
+/**
+ * Node address -> objectId. DOMDebugger.getEventListeners only accepts
+ * `objectId` (Runtime.RemoteObjectId); the node ids resolved above are
+ * DOM.NodeId values and must be bridged through DOM.resolveNode first.
+ */
+async function resolveObjectId(
+  session: DevtoolsCdpSession,
+  nodeId: number,
+): Promise<string | undefined> {
+  const resolved = asRecord(await sendCdp(session, 'DOM.resolveNode', { nodeId }));
+  return readString(asRecord(resolved.object), 'objectId');
 }
 
 export async function handleDevtoolsGetEventListeners(
@@ -211,9 +268,15 @@ export async function handleDevtoolsGetEventListeners(
 
     return withSession(ctx.deps, async (session, page) => {
       const nodeId = await resolveTargetNodeId(ctx, session, page, args);
+      const objectId = await resolveObjectId(session, nodeId);
+      if (objectId === undefined) {
+        throw new ToolError('NOT_FOUND', `CDP could not resolve nodeId ${nodeId} to an object.`, {
+          details: { nodeId },
+        });
+      }
 
-      const params: Record<string, unknown> = { nodeId, depth: depth ?? 0, pierce };
-      if (depth === undefined) delete params['depth'];
+      const params: Record<string, unknown> = { objectId, pierce };
+      if (depth !== undefined) params['depth'] = depth;
 
       const result = asRecord(await sendCdp(session, 'DOMDebugger.getEventListeners', params));
       const rawListeners = asArray(result.listeners);
@@ -221,43 +284,46 @@ export async function handleDevtoolsGetEventListeners(
       const listeners: ListenerEntry[] = [];
       for (const raw of rawListeners) {
         const entry = toListenerEntry(raw);
-        const objectId = entry.originalHandler?.objectId;
-        if (objectId === undefined) {
+        const handlerObjectId = entry.handler?.objectId ?? entry.originalHandler?.objectId;
+        if (handlerObjectId === undefined || (!includeLocation && !includeHandlerSource)) {
           listeners.push(entry);
           continue;
         }
 
-        // Describe the handler to expose its [[FunctionLocation]] (and to get
-        // a stable object id we can evaluate the source from). One round trip
-        // per listener only when asked for.
-        const described = asRecord(
-          await sendCdp(session, 'Runtime.getProperties', {
-            objectId,
-            generatePreview: false,
-            ownProperties: false,
-          }),
-        );
-        const location = functionLocationFrom(described);
-        if (includeLocation) entry.functionLocation = location ?? null;
+        // One round trip per listener, only when a detail field was asked for.
+        if (includeLocation) {
+          const described = asRecord(
+            await sendCdp(session, 'Runtime.getProperties', {
+              objectId: handlerObjectId,
+              generatePreview: false,
+              ownProperties: false,
+            }),
+          );
+          entry.functionLocation = functionLocationFrom(described) ?? null;
+        }
 
         if (includeHandlerSource) {
           try {
             const source = await sendCdp(session, 'Runtime.callFunctionOn', {
-              objectId,
-              functionDeclaration: 'function() { return this.toString(); }',
+              objectId: handlerObjectId,
+              // Function.prototype.toString.call(this), not this.toString(): the
+              // page can override a listener's own toString and we must not run
+              // page-controlled code from a read-only inspection tool.
+              functionDeclaration: 'function() { return Function.prototype.toString.call(this); }',
               returnByValue: true,
             });
             const value = asRecord(source).result;
             const text = readString(asRecord(value), 'value');
             if (text !== undefined) entry.handlerSource = text;
-          } catch {
-            entry.removeReason = 'handler source unavailable (runtime evaluation failed)';
+          } catch (error) {
+            entry.handlerSourceError =
+              error instanceof Error ? error.message : 'handler source unavailable';
           }
         }
         listeners.push(entry);
       }
 
-      return { nodeId, count: listeners.length, listeners };
+      return { nodeId, objectId, count: listeners.length, listeners };
     });
   });
 }

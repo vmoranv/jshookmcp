@@ -35,8 +35,8 @@ export const domToolDefinitions: Tool[] = [
         'Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: ' +
           'listener type, capture/inline flags, and the handler function object, including ' +
           '[[FunctionLocation]] — scriptId + line/column — under includeLocation. ' +
-          'includeHandlerSource additionally evaluates handler.toString() so you can read the ' +
-          'listener body without opening DevTools. Address the node by accessibility uid (from ' +
+          'includeHandlerSource additionally evaluates the handler function source so you can ' +
+          'read the listener body without opening DevTools. Address the node by accessibility uid (from ' +
           'devtools_snapshot), backendNodeId, or CSS selector.',
       )
       .string('uid', 'Accessibility uid from the latest devtools_snapshot.')
@@ -53,7 +53,7 @@ export const domToolDefinitions: Tool[] = [
       )
       .boolean(
         'includeHandlerSource',
-        'Evaluate handler.toString() and return the listener source (one round trip per listener).',
+        'Evaluate the handler function source and return the listener body (one round trip per listener).',
         { default: false },
       )
       .readOnly()
