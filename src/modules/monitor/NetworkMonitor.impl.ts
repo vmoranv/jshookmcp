@@ -21,6 +21,11 @@ import type {
   NetworkRequest,
   NetworkResponse,
   NetworkStatus,
+  NetworkExtraInfoRecord,
+  NetworkRequestExtraInfo,
+  NetworkResponseExtraInfo,
+  NetworkAssociatedCookie,
+  NetworkBlockedSetCookie,
 } from '@modules/monitor/NetworkMonitor.types';
 import {
   buildFetchInterceptorCode,
@@ -96,6 +101,13 @@ interface CDPFrameNavigatedPayload {
   };
 }
 
+// ── ExtraInfo payload guards ──
+// Minimal structural validation: requestId is the only hard requirement; every
+// other field is copied through with per-field type checks so a partial event
+// still contributes what it carries. (Field shapes documented in
+// NetworkMonitor.types.ts — no CDP payload interfaces needed here because each
+// field is validated and copied individually.)
+
 const isObjectRecord = (value: unknown): value is UnknownRecord =>
   typeof value === 'object' && value !== null;
 
@@ -154,6 +166,67 @@ const isMainFrameNavigatedPayload = (value: unknown): value is CDPFrameNavigated
 
 const asStringRecord = (value: unknown): Record<string, string> =>
   isObjectRecord(value) ? (value as Record<string, string>) : {};
+
+// ── ExtraInfo parsers ──
+
+const toStringArray = (value: unknown): string[] | undefined =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : undefined;
+
+const parseAssociatedCookies = (value: unknown): NetworkAssociatedCookie[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out: NetworkAssociatedCookie[] = [];
+  for (const entry of value) {
+    if (!isObjectRecord(entry)) continue;
+    const cookie = isObjectRecord(entry.cookie) ? entry.cookie : undefined;
+    out.push({
+      ...(cookie
+        ? {
+            cookie: {
+              name: typeof cookie['name'] === 'string' ? cookie['name'] : '',
+              value: typeof cookie['value'] === 'string' ? cookie['value'] : '',
+              ...(typeof cookie['domain'] === 'string' ? { domain: cookie['domain'] } : {}),
+              ...(typeof cookie['path'] === 'string' ? { path: cookie['path'] } : {}),
+              ...(typeof cookie['expires'] === 'number' ? { expires: cookie['expires'] } : {}),
+              ...(typeof cookie['httpOnly'] === 'boolean' ? { httpOnly: cookie['httpOnly'] } : {}),
+              ...(typeof cookie['secure'] === 'boolean' ? { secure: cookie['secure'] } : {}),
+              ...(typeof cookie['sameSite'] === 'string' ? { sameSite: cookie['sameSite'] } : {}),
+              ...(typeof cookie['partitionKey'] === 'string'
+                ? { partitionKey: cookie['partitionKey'] }
+                : {}),
+            },
+          }
+        : {}),
+      blockedReasons: toStringArray(entry.blockedReasons) ?? [],
+      ...(typeof entry.exemptionReason === 'string'
+        ? { exemptionReason: entry.exemptionReason }
+        : {}),
+    });
+  }
+  return out;
+};
+
+const parseBlockedSetCookies = (value: unknown): NetworkBlockedSetCookie[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out: NetworkBlockedSetCookie[] = [];
+  for (const entry of value) {
+    if (!isObjectRecord(entry)) continue;
+    if (typeof entry.cookieLine !== 'string') continue;
+    const cookie = isObjectRecord(entry.cookie) ? entry.cookie : undefined;
+    out.push({
+      cookieLine: entry.cookieLine,
+      blockedReasons: toStringArray(entry.blockedReasons) ?? [],
+      ...(cookie && typeof cookie['name'] === 'string'
+        ? {
+            cookie: {
+              name: cookie['name'],
+              ...(typeof cookie['domain'] === 'string' ? { domain: cookie['domain'] } : {}),
+            },
+          }
+        : {}),
+    });
+  }
+  return out;
+};
 
 /** Case-insensitive header lookup over a CDP headers record. */
 const getHeaderValue = (headers: UnknownRecord | undefined, name: string): string | undefined => {
@@ -254,7 +327,41 @@ export class NetworkMonitor implements NetworkMonitorLike {
     responseReceived?: (params: unknown) => void;
     loadingFinished?: (params: unknown) => void;
     frameNavigated?: (params: unknown) => void;
+    requestWillBeSentExtraInfo?: (params: unknown) => void;
+    responseReceivedExtraInfo?: (params: unknown) => void;
   } = {};
+
+  /**
+   * Wire-level ExtraInfo records keyed by scoped requestId. Populated by the
+   * two ExtraInfo listeners when captureExtraInfo is on. URL is mirrored from
+   * the main requestWillBeSent/responseReceived events so list filters can
+   * work without cross-referencing the main records.
+   */
+  private extraInfoRecords = new Map<string, NetworkExtraInfoRecord>();
+  private extraInfoUrls = new Map<string, string>();
+  private readonly MAX_EXTRA_INFO_RECORDS = 200;
+  private readonly MAX_EXTRA_INFO_URLS = 400;
+  private captureExtraInfo = false;
+
+  /**
+   * Opt in to wire-level ExtraInfo capture. Attachable both before enable()
+   * (flag picked up by the enable() path) and mid-session — no extra CDP
+   * command is involved: the ExtraInfo events ride Network.enable.
+   */
+  setCaptureExtraInfo(enabled: boolean): void {
+    this.captureExtraInfo = enabled;
+    // Mid-session opt-in: attach the listeners right away when the network
+    // domain is already enabled, so callers do not need a disable/enable
+    // cycle just to start capturing ExtraInfo records.
+    if (enabled && this.networkEnabled) {
+      this.attachExtraInfoListeners();
+    }
+  }
+
+  // fallow-ignore-next-line unused-class-member -- read through the NetworkMonitorLike seam
+  isCaptureExtraInfoEnabled(): boolean {
+    return this.captureExtraInfo && this.networkEnabled;
+  }
 
   constructor(
     cdpSession: CDPSessionLike,
@@ -272,6 +379,8 @@ export class NetworkMonitor implements NetworkMonitorLike {
       logger.warn('NetworkMonitor: CDP session disconnected');
       this.networkEnabled = false;
       this.networkListeners = {};
+      this.extraInfoRecords.clear();
+      this.extraInfoUrls.clear();
     });
   }
 
@@ -351,6 +460,10 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
         this.requests.set(scopedRequestId, request);
         this.trimRequestRecords();
+        if (this.captureExtraInfo) {
+          this.extraInfoUrls.set(scopedRequestId, params.request.url);
+          this.trimExtraInfoUrlMap();
+        }
 
         logger.debug(
           `Network request captured: ${params.request.method} ${params.request.url} [${scopedRequestId}]`,
@@ -406,6 +519,10 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
         this.responses.set(scopedRequestId, response);
         this.trimResponseRecords();
+        if (this.captureExtraInfo && !this.extraInfoUrls.has(scopedRequestId)) {
+          this.extraInfoUrls.set(scopedRequestId, params.response.url);
+          this.trimExtraInfoUrlMap();
+        }
 
         logger.debug(
           `Network response captured: ${params.response.status} ${params.response.url} [${scopedRequestId}]`,
@@ -441,12 +558,20 @@ export class NetworkMonitor implements NetworkMonitorLike {
       this.cdpSession.on('Network.loadingFinished', this.networkListeners.loadingFinished);
       this.cdpSession.on('Page.frameNavigated', this.networkListeners.frameNavigated);
 
+      // ── ExtraInfo (wire-level) listeners ──
+      // These only attach when captureExtraInfo was requested before enable().
+      // The ExtraInfo events ride the same Network.enable — no extra CDP call.
+      if (this.captureExtraInfo) {
+        this.attachExtraInfoListeners();
+      }
+
       this.networkEnabled = true;
 
       logger.info(' Network monitoring enabled successfully', {
         requestListeners: !!this.networkListeners.requestWillBeSent,
         responseListeners: !!this.networkListeners.responseReceived,
         loadingListeners: !!this.networkListeners.loadingFinished,
+        extraInfoListeners: this.captureExtraInfo,
       });
     } catch (error) {
       logger.error(' Failed to enable network monitoring:', error);
@@ -554,6 +679,18 @@ export class NetworkMonitor implements NetworkMonitorLike {
     if (this.networkListeners.frameNavigated) {
       this.cdpSession.off('Page.frameNavigated', this.networkListeners.frameNavigated);
     }
+    if (this.networkListeners.requestWillBeSentExtraInfo) {
+      this.cdpSession.off(
+        'Network.requestWillBeSentExtraInfo',
+        this.networkListeners.requestWillBeSentExtraInfo,
+      );
+    }
+    if (this.networkListeners.responseReceivedExtraInfo) {
+      this.cdpSession.off(
+        'Network.responseReceivedExtraInfo',
+        this.networkListeners.responseReceivedExtraInfo,
+      );
+    }
 
     try {
       await this.sendCdp('Network.disable');
@@ -569,6 +706,46 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
   isEnabled(): boolean {
     return this.networkEnabled;
+  }
+
+  /**
+   * Attach the two ExtraInfo listeners to the live CDP session. Idempotent:
+   * existing listeners are left in place. Called from enable() (flag set
+   * beforehand) and from setCaptureExtraInfo(true) on an already-enabled
+   * monitor (mid-session opt-in).
+   */
+  private attachExtraInfoListeners(): void {
+    if (this.networkListeners.requestWillBeSentExtraInfo) return;
+    if (!this.networkEnabled) return;
+
+    this.networkListeners.requestWillBeSentExtraInfo = (params: unknown) => {
+      const request = this.parseRequestExtraInfo(params);
+      if (!request) return;
+      const scoped = this.toScopedRequestId(request.requestId);
+      const record = this.extraInfoRecords.get(scoped) ?? {};
+      record.request = request;
+      this.trimExtraInfoRecords(scoped);
+      this.extraInfoRecords.set(scoped, record);
+    };
+
+    this.networkListeners.responseReceivedExtraInfo = (params: unknown) => {
+      const response = this.parseResponseExtraInfo(params);
+      if (!response) return;
+      const scoped = this.toScopedRequestId(response.requestId);
+      const record = this.extraInfoRecords.get(scoped) ?? {};
+      record.response = response;
+      this.trimExtraInfoRecords(scoped);
+      this.extraInfoRecords.set(scoped, record);
+    };
+
+    this.cdpSession.on(
+      'Network.requestWillBeSentExtraInfo',
+      this.networkListeners.requestWillBeSentExtraInfo,
+    );
+    this.cdpSession.on(
+      'Network.responseReceivedExtraInfo',
+      this.networkListeners.responseReceivedExtraInfo,
+    );
   }
 
   getStatus(): NetworkStatus {
@@ -780,6 +957,94 @@ export class NetworkMonitor implements NetworkMonitorLike {
       request: this.requests.get(requestId) ?? this.findPreservedRequest(requestId),
       response: this.responses.get(requestId) ?? this.findPreservedResponse(requestId),
     };
+  }
+
+  // fallow-ignore-next-line unused-class-member -- read through the NetworkMonitorLike seam
+  getExtraInfo(requestId: string): NetworkExtraInfoRecord | undefined {
+    return this.extraInfoRecords.get(requestId) ?? this.findPreservedExtraInfo(requestId);
+  }
+
+  // fallow-ignore-next-line unused-class-member -- read through the NetworkMonitorLike seam
+  listExtraInfo(filter?: {
+    url?: string;
+    limit?: number;
+  }): Array<{ requestId: string; url?: string; extra: NetworkExtraInfoRecord }> {
+    const out: Array<{ requestId: string; url?: string; extra: NetworkExtraInfoRecord }> = [];
+    const urlFilter = filter?.url?.toLowerCase();
+    const limit = filter?.limit ?? 100;
+    for (const [requestId, extra] of this.extraInfoRecords) {
+      if (out.length >= limit) break;
+      const url = this.extraInfoUrls.get(requestId);
+      if (urlFilter && (!url || !url.toLowerCase().includes(urlFilter))) continue;
+      out.push({ requestId, url, extra });
+    }
+    return out;
+  }
+
+  private findPreservedExtraInfo(requestId: string): NetworkExtraInfoRecord | undefined {
+    return this.extraInfoRecords.get(requestId);
+  }
+
+  private parseRequestExtraInfo(params: unknown): NetworkRequestExtraInfo | undefined {
+    if (!isObjectRecord(params) || typeof params['requestId'] !== 'string') return undefined;
+    const info: NetworkRequestExtraInfo = { requestId: params['requestId'] };
+    if (isObjectRecord(params['headers'])) {
+      info.rawRequestHeaders = asStringRecord(params['headers']);
+    }
+    if (isObjectRecord(params['connectTiming'])) {
+      const ct = params['connectTiming'] as UnknownRecord;
+      if (typeof ct['requestTime'] === 'number') {
+        info.connectTimingRequestTime = ct['requestTime'];
+      }
+    }
+    if (isObjectRecord(params['clientSecurityState'])) {
+      info.clientSecurityState = params['clientSecurityState'];
+    }
+    if (typeof params['cookiePartitionKey'] === 'string') {
+      info.cookiePartitionKey = params['cookiePartitionKey'];
+    }
+    if (typeof params['cookiePartitionKeyOpaque'] === 'boolean') {
+      info.cookiePartitionKeyOpaque = params['cookiePartitionKeyOpaque'];
+    }
+    return info;
+  }
+
+  private parseResponseExtraInfo(params: unknown): NetworkResponseExtraInfo | undefined {
+    if (!isObjectRecord(params) || typeof params['requestId'] !== 'string') return undefined;
+    const info: NetworkResponseExtraInfo = { requestId: params['requestId'] };
+    if (isObjectRecord(params['headers'])) {
+      info.rawResponseHeaders = asStringRecord(params['headers']);
+    }
+    if (typeof params['headersText'] === 'string') {
+      info.headersText = params['headersText'];
+    }
+    if (typeof params['statusCode'] === 'number') {
+      info.statusCode = params['statusCode'];
+    }
+    if (typeof params['resourceIPAddressSpace'] === 'string') {
+      info.resourceIPAddressSpace = params['resourceIPAddressSpace'];
+    }
+    const blocked = parseBlockedSetCookies(params['blockedCookies']);
+    if (blocked?.length) info.blockedCookies = blocked;
+    const exempted = parseAssociatedCookies(params['exemptedCookies']);
+    if (exempted?.length) info.exemptedCookies = exempted;
+    return info;
+  }
+
+  private trimExtraInfoRecords(scoped: string): void {
+    while (this.extraInfoRecords.size >= this.MAX_EXTRA_INFO_RECORDS) {
+      const oldest = this.extraInfoRecords.keys().next().value;
+      if (oldest === undefined || oldest === scoped) break;
+      this.extraInfoRecords.delete(oldest);
+    }
+  }
+
+  private trimExtraInfoUrlMap(): void {
+    while (this.extraInfoUrls.size > this.MAX_EXTRA_INFO_URLS) {
+      const oldest = this.extraInfoUrls.keys().next().value;
+      if (oldest === undefined) break;
+      this.extraInfoUrls.delete(oldest);
+    }
   }
 
   async getResponseBody(requestId: string): Promise<{

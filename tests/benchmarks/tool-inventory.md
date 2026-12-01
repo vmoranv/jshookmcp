@@ -619,7 +619,7 @@ Actions:
 - nemu_write_regions: Write multiple memory regions in a single call. Accepts an array of {address, dataBase64} objects. Essential for atomic code patching: apply all patches in one call to avoid intermediate corrupt states.
 - nemu_xor_region: XOR a region of emulated memory with a single-byte key. Returns the XOR result as base64. Use for quick decryption testing — XOR a buffer with a candidate key byte and inspect the preview without modifying guest state. Set dryRun=false to write the XOR result back into guest memory.
 
-## network (39)
+## network (44)
 - console_buffers: Manage injected interceptor state.
 - console_get_exceptions: Get captured uncaught exceptions from the page
 - console_inject: Inject an in-page script, XHR, fetch, or function monitor.
@@ -646,6 +646,12 @@ Actions:
 - network_get_requests: Get captured network requests.
 - network_get_response_body: Get the response body for a captured request.
 - network_get_stats: Get network statistics.
+- network_get_cert_status: Read TLS security details captured for a response: protocol, cipher, keyExchange(+group), subject/SAN list, issuer, validity window, CT compliance, and the encryptedClientHello (ECH) usage flag. Read-only outlet over responseReceived.securityDetails — no new connection is made.
+- network_get_cookie_decisions: Inspect per-cookie send/block decisions for captured requests via the CDP Network ExtraInfo event pair: associatedCookies with blockedReasons (17-value enum), exemptionReason, CHIPS partition keys, and refused Set-Cookie lines with their SetCookieBlockedReason reasons. The blocking judgement is Chrome's — this tool only surfaces it.
+- network_get_raw_headers: Read wire-level raw request/response headers for a captured request via the CDP Network ExtraInfo events: original capitalization and order preserved, duplicate response headers joined with 
+, headersText on HTTP/1.x, and the network-stack statusCode (authoritative on CORS failures and cache hits).
+- network_get_timing_details: Read the CDP ResourceTiming breakdown (dnsStart/End, connectStart/End, sslStart/End, sendStart/End, receiveHeadersEnd) for captured responses — the read-only outlet for the response.timing field network_get_requests does not surface.
+- network_replay_xhr: Replay a captured XHR/fetch INSIDE the browser via CDP Network.replayXHR, with the page's own cookies, origin, and cache state. The replay appears as a new requestId in network_get_requests output.
 - network_get_status: Get network monitoring status.
 - network_http2_fingerprint: Compute an Akamai-style HTTP/2 fingerprint from one or more captured HTTP/2 frames (the client connection preface: SETTINGS + stream-0 WINDOW_UPDATE + any PRIORITY frames). Returns the canonical "<settings>|<window_update>|<priority>" string, a sha256 hash, and the structured fields (settings entries, window update increment, priorities). Ships NO hardcoded feature library — the structured fields are authoritative; the caller decides what is "bad". Pair with network_tls_fingerprint for full client identity.
 - network_icmp_probe: Run an ICMP echo probe.
@@ -938,4 +944,4 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 832 tools in 38 domains
+TOTAL: 837 tools in 38 domains

@@ -23903,6 +23903,138 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'network_get_cert_status',
+      description:
+        'Read TLS security details captured for a response: protocol (TLS 1.2/1.3/QUIC), cipher, keyExchange(+group), subject/SAN list, issuer, validity window, certificate transparency compliance, and the encryptedClientHello (ECH) usage flag. Data comes from CDP responseReceived.securityDetails already collected by network monitoring — read-only, no new connection is made.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          requestId: {
+            type: 'string',
+            description: 'Request ID (from network_get_requests). Omit to list recent responses.',
+          },
+          url: {
+            type: 'string',
+            description: 'Case-insensitive URL substring filter for the list form',
+          },
+          limit: {
+            type: 'number',
+            description: 'Max records for the list form',
+            default: 20,
+            minimum: 1,
+            maximum: 100,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'network',
+    sceneKeywords: [
+      'tls certificate details of a captured response',
+      'certificate issuer and validity',
+      'encrypted client hello usage',
+      'tls protocol version and cipher',
+    ],
+  },
+  {
+    tool: {
+      name: 'network_get_cookie_decisions',
+      description:
+        'Inspect per-cookie send/block decisions for captured requests via CDP Network.requestWillBeSentExtraInfo / responseReceivedExtraInfo. This is the only protocol surface that answers "why did/didn\'t this request carry that cookie": per-request associatedCookies with blockedReasons (SameSite*, ThirdPartyPhaseout, SecureOnly, DomainMismatch, ... 17-value enum), exemptionReason, CHIPS partition keys, and refused Set-Cookie lines with their SetCookieBlockedReason reasons (19-value enum). Pure protocol data — the blocking judgement is Chrome\'s, this tool only surfaces it. Capture must be active: pass capture=true (or call with requestId after enabling) — the ExtraInfo events ride Network.enable, so cookies sent BEFORE opting in have no decision record.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          requestId: {
+            type: 'string',
+            description: 'Request ID (from network_get_requests). Omit to list recent records.',
+          },
+          url: {
+            type: 'string',
+            description: 'Case-insensitive URL substring filter for the list form',
+          },
+          capture: {
+            type: 'boolean',
+            description: 'Opt in to ExtraInfo capture on the active network monitor',
+            default: false,
+          },
+          limit: {
+            type: 'number',
+            description: 'Max records for the list form',
+            default: 50,
+            minimum: 1,
+            maximum: 200,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'network',
+    sceneKeywords: [
+      'why was my cookie not sent',
+      'cookie blocked reasons',
+      'which cookies attached to a captured call',
+      'set-cookie refused reasons',
+      'cookie sameSite block',
+      'chips partition key',
+    ],
+  },
+  {
+    tool: {
+      name: 'network_get_raw_headers',
+      description:
+        'Read wire-level raw request/response headers for a captured request via the CDP Network ExtraInfo events. Unlike network_get_requests (normalized header maps), this returns the headers as the network stack saw them: original capitalization and order preserved, duplicate response headers joined with \\n. headersText (raw h1 message head) is only available on HTTP/1.x — CDP does not synthesize it for HTTP/2 or QUIC. Also exposes statusCode as seen by the network stack, which is authoritative when CORS failures or cache hits make the regular response status misleading.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          requestId: {
+            type: 'string',
+            description: 'Request ID (from network_get_requests). Omit to list recent records.',
+          },
+          url: {
+            type: 'string',
+            description: 'Case-insensitive URL substring filter for the list form',
+          },
+          capture: {
+            type: 'boolean',
+            description: 'Opt in to ExtraInfo capture on the active network monitor',
+            default: false,
+          },
+          limit: {
+            type: 'number',
+            description: 'Max records for the list form',
+            default: 50,
+            minimum: 1,
+            maximum: 200,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'network',
+    sceneKeywords: [
+      'wire-level raw headers',
+      'original header capitalization and order',
+      'duplicate set-cookie headers',
+      'network stack view of the headers',
+    ],
+  },
+  {
+    tool: {
       name: 'network_get_request',
       description:
         'Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body. When requestId is omitted, returns the latest captured request (there is no DevTools panel-selection concept). Set requestFilePath/responseFilePath to write the request body and response body to files instead of returning the response body inline.',
@@ -24199,6 +24331,46 @@ export const GENERATED_TOOL_CATALOG = [
       'is monitoring on',
       'capture status',
       'capture session state probe',
+    ],
+  },
+  {
+    tool: {
+      name: 'network_get_timing_details',
+      description:
+        'Read the CDP ResourceTiming breakdown (network.requestTime, dnsStart/End, connectStart/End, sslStart/End, sendStart/End, receiveHeadersEnd and friends) for captured responses. Data is already collected by network monitoring — this is the read-only outlet for the response.timing field that network_get_requests does not surface. Useful for phases decomposition: dns vs connect vs tls vs ttfb per request.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          requestId: {
+            type: 'string',
+            description: 'Request ID (from network_get_requests). Omit to list recent responses.',
+          },
+          url: {
+            type: 'string',
+            description: 'Case-insensitive URL substring filter for the list form',
+          },
+          limit: {
+            type: 'number',
+            description: 'Max records for the list form',
+            default: 50,
+            minimum: 1,
+            maximum: 500,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'network',
+    sceneKeywords: [
+      'dns connect tls timing breakdown',
+      'ttfb per captured call',
+      'resource timing phases',
+      'request phase decomposition',
     ],
   },
   {
@@ -24786,6 +24958,35 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'network',
     sceneKeywords: ['resend captured request', 'replay with modifications', 'replay the request'],
+  },
+  {
+    tool: {
+      name: 'network_replay_xhr',
+      description:
+        'Replay a captured XHR/fetch INSIDE the browser via CDP Network.replayXHR. Unlike network_replay_request (Node-side replay with a fresh context), this replays with the page\'s own cookies, origin, and cache state — the right primitive when you need "same context, one more shot" (e.g. re-firing a signed API call after a hook changed one value). The replay appears as a new requestId in subsequent network_get_requests output.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          requestId: {
+            type: 'string',
+            description: 'Request ID of the captured XHR to replay (from network_get_requests)',
+          },
+        },
+        required: ['requestId'],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'network',
+    sceneKeywords: [
+      'replay inside the page',
+      'resend xhr with page cookies',
+      'same context replay of a fetch',
+    ],
   },
   {
     tool: {

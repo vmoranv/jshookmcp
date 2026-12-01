@@ -23,6 +23,40 @@ import { ReplayHandlers } from './handlers/replay-handlers';
 import { InterceptHandlers } from './handlers/intercept-handlers';
 import { RawHandlers } from './handlers/raw-handlers';
 import { TlsBotHandlers } from './handlers/tls-bot-handlers';
+import {
+  handleNetworkGetCookieDecisions,
+  handleNetworkGetRawHeaders,
+  handleNetworkGetTimingDetails,
+  handleNetworkReplayXhr,
+  handleNetworkGetCertStatus,
+  setReplayCdpFactory,
+} from './handlers/extra-info-handlers';
+import type { NetworkExtraInfoRecord } from '@modules/monitor/NetworkMonitor.types';
+
+/** Shared narrow view of the monitor surface the ExtraInfo handlers consume. */
+interface ExtraInfoMonitorView {
+  getExtraInfo?(requestId: string): NetworkExtraInfoRecord | undefined;
+  listExtraInfo?(filter?: {
+    url?: string;
+    limit?: number;
+  }): Array<{ requestId: string; url?: string; extra: NetworkExtraInfoRecord }>;
+  setCaptureExtraInfo?(enabled: boolean): void;
+  isCaptureExtraInfoEnabled?(): boolean;
+}
+
+/** Wire the replayXHR factory to the collector's active page once. */
+let replayFactoryWired = false;
+function ensureReplayFactoryWired(collector: CodeCollector): void {
+  if (replayFactoryWired) return;
+  replayFactoryWired = true;
+  setReplayCdpFactory(async () => {
+    const page = await collector.getActivePage();
+    if (!page || typeof page.createCDPSession !== 'function') {
+      throw new Error('No active page with a CDP session factory');
+    }
+    return page.createCDPSession();
+  });
+}
 
 export class AdvancedToolHandlers {
   protected collector: CodeCollector;
@@ -59,6 +93,9 @@ export class AdvancedToolHandlers {
     this.intercept = new InterceptHandlers({ consoleMonitor, eventBus });
     this.raw = new RawHandlers(eventBus);
     this.tlsBot = new TlsBotHandlers({ consoleMonitor });
+
+    // Wire replayXHR's page-scoped CDP session factory to the active page.
+    ensureReplayFactoryWired(collector);
   }
 
   protected getPerformanceMonitor(): PerformanceMonitor {
@@ -153,6 +190,31 @@ export class AdvancedToolHandlers {
     this.replay.handleNetworkExportHar(args);
   handleNetworkReplayRequest = (args: Record<string, unknown>) =>
     this.replay.handleNetworkReplayRequest(args);
+
+  // ── Wire-level ExtraInfo inspection (Network ExtraInfo event pair outlets) ──
+
+  private get extraInfoDeps() {
+    return {
+      getNetworkMonitor: () =>
+        this.consoleMonitor.getNetworkMonitorForInspection() as ExtraInfoMonitorView | null,
+    };
+  }
+
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetCookieDecisions = (args: Record<string, unknown>) =>
+    handleNetworkGetCookieDecisions(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetRawHeaders = (args: Record<string, unknown>) =>
+    handleNetworkGetRawHeaders(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetTimingDetails = (args: Record<string, unknown>) =>
+    handleNetworkGetTimingDetails(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkReplayXhr = (args: Record<string, unknown>) =>
+    handleNetworkReplayXhr(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetCertStatus = (args: Record<string, unknown>) =>
+    handleNetworkGetCertStatus(this.extraInfoDeps, args);
 
   // ── Intercept ──
 

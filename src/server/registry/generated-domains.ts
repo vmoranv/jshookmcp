@@ -335,7 +335,7 @@ export const DOMAIN_TOOL_COUNT_MAP: Readonly<Record<string, number>> = {
   'mojo-ipc': 8,
   'native-bridge': 6,
   'native-emulator': 57,
-  network: 39,
+  network: 44,
   platform: 18,
   process: 29,
   'protocol-analysis': 20,

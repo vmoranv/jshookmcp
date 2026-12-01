@@ -78,6 +78,25 @@ export class ConsoleMonitor {
   private collector: CodeCollector;
   private cdpSession: CDPSessionLike | null = null;
   private networkMonitor: NetworkMonitorLike | null = null;
+  /** Remembered ExtraInfo opt-in so monitors created by later enable() calls inherit it. */
+  private captureExtraInfoOptIn = false;
+
+  /**
+   * Opt the next (or current) network monitor into wire-level ExtraInfo
+   * capture. Applies to the live CDP monitor when present and is remembered so
+   * monitors created by later enable() calls inherit the opt-in.
+   * No-op on the Playwright path (ExtraInfo events are CDP-only).
+   */
+  // fallow-ignore-next-line unused-class-member -- surface for the network domain's opt-in flow
+  setCaptureExtraInfo(enabled: boolean): void {
+    this.captureExtraInfoOptIn = enabled;
+    const monitor = this.networkMonitor as { setCaptureExtraInfo?: (v: boolean) => void } | null;
+    monitor?.setCaptureExtraInfo?.(enabled);
+  }
+
+  getNetworkMonitorForInspection(): NetworkMonitorLike | null {
+    return this.networkMonitor;
+  }
   private fetchInterceptor: FetchInterceptor | null = null;
   private playwrightNetworkMonitor: PlaywrightNetworkMonitor | null = null;
   private playwrightPage: unknown = null;
@@ -247,6 +266,9 @@ export class ConsoleMonitor {
       if (options?.enableNetwork && !this.networkMonitor) {
         this.networkMonitor =
           this.getManagedTargetNetworkMonitor() ?? new NetworkMonitor(this.cdpSession);
+        if (this.captureExtraInfoOptIn) {
+          this.networkMonitor.setCaptureExtraInfo?.(true);
+        }
         await this.networkMonitor.enable();
         logger.info('Network monitoring added to existing ConsoleMonitor session');
       }
@@ -270,6 +292,9 @@ export class ConsoleMonitor {
     if (this.cdpSession && !this.networkMonitor) {
       this.networkMonitor =
         this.getManagedTargetNetworkMonitor() ?? new NetworkMonitor(this.cdpSession);
+      if (this.captureExtraInfoOptIn) {
+        this.networkMonitor.setCaptureExtraInfo?.(true);
+      }
       await this.networkMonitor.enable();
       logger.info('Network monitoring added to existing ConsoleMonitor session');
     }
