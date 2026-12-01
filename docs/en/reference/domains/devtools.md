@@ -21,12 +21,14 @@ Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emula
 - debugger + devtools
 - network + devtools
 
-## Full tool list (50)
+## Full tool list (52)
 
 | Tool | Description |
 | --- | --- |
 | `devtools_cdp_send` | Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response. |
 | `devtools_snapshot` | Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots. |
+| `devtools_dom_snapshot` | Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with computed styles (whitelist), layout boxes, and paint order. Much heavier than devtools_snapshot (accessibility tree) — use it when you need style/layout truth per node rather than interaction targets. Large snapshots are offloaded to disk by the response pipeline automatically. |
+| `devtools_get_event_listeners` | Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, and the handler function object, including [[FunctionLocation]] — scriptId + line/column — under includeLocation. includeHandlerSource additionally evaluates the handler function source so you can read the listener body without opening DevTools. Address the node by accessibility uid (from devtools_snapshot), backendNodeId, or CSS selector. |
 | `devtools_click` | Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events. |
 | `devtools_fill` | Set the value of an input, textarea, or select (option matched by value or text) or replace contenteditable text, addressed by uid. Dispatches input and change events; unsupported elements return ok=false instead of failing. |
 | `devtools_fill_form` | Fill several elements in one call, each addressed by an accessibility uid. Returns per-element results; a failing field does not abort the remaining fields. |

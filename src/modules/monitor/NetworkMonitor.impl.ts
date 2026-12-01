@@ -21,6 +21,12 @@ import type {
   NetworkRequest,
   NetworkResponse,
   NetworkStatus,
+  NetworkExtraInfoRecord,
+  NetworkRequestExtraInfo,
+  NetworkResponseExtraInfo,
+  NetworkAssociatedCookie,
+  NetworkBlockedSetCookie,
+  NetworkCookiePartitionKey,
 } from '@modules/monitor/NetworkMonitor.types';
 import {
   buildFetchInterceptorCode,
@@ -96,6 +102,13 @@ interface CDPFrameNavigatedPayload {
   };
 }
 
+// ── ExtraInfo payload guards ──
+// Minimal structural validation: requestId is the only hard requirement; every
+// other field is copied through with per-field type checks so a partial event
+// still contributes what it carries. (Field shapes documented in
+// NetworkMonitor.types.ts — no CDP payload interfaces needed here because each
+// field is validated and copied individually.)
+
 const isObjectRecord = (value: unknown): value is UnknownRecord =>
   typeof value === 'object' && value !== null;
 
@@ -155,6 +168,86 @@ const isMainFrameNavigatedPayload = (value: unknown): value is CDPFrameNavigated
 const asStringRecord = (value: unknown): Record<string, string> =>
   isObjectRecord(value) ? (value as Record<string, string>) : {};
 
+// ── ExtraInfo parsers ──
+
+const toStringArray = (value: unknown): string[] | undefined =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : undefined;
+
+/**
+ * CDP sends CHIPS partition keys as `{topLevelSite, hasCrossSiteAncestor}`.
+ * Older surfaces (Network.getAllCookies on some versions) still hand back the
+ * bare site string. Keep both instead of dropping anything that is not a
+ * string — the shape is the whole point of the field.
+ */
+const parseCookiePartitionKey = (value: unknown): NetworkCookiePartitionKey | undefined => {
+  if (typeof value === 'string') return value;
+  if (!isObjectRecord(value)) return undefined;
+  const topLevelSite =
+    typeof value['topLevelSite'] === 'string' ? value['topLevelSite'] : undefined;
+  const hasCrossSiteAncestor =
+    typeof value['hasCrossSiteAncestor'] === 'boolean' ? value['hasCrossSiteAncestor'] : undefined;
+  if (topLevelSite === undefined && hasCrossSiteAncestor === undefined) return undefined;
+  return {
+    ...(topLevelSite !== undefined ? { topLevelSite } : {}),
+    ...(hasCrossSiteAncestor !== undefined ? { hasCrossSiteAncestor } : {}),
+  };
+};
+
+const parseAssociatedCookies = (value: unknown): NetworkAssociatedCookie[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out: NetworkAssociatedCookie[] = [];
+  for (const entry of value) {
+    if (!isObjectRecord(entry)) continue;
+    const cookie = isObjectRecord(entry.cookie) ? entry.cookie : undefined;
+    const partitionKey = cookie ? parseCookiePartitionKey(cookie['partitionKey']) : undefined;
+    out.push({
+      ...(cookie
+        ? {
+            cookie: {
+              name: typeof cookie['name'] === 'string' ? cookie['name'] : '',
+              value: typeof cookie['value'] === 'string' ? cookie['value'] : '',
+              ...(typeof cookie['domain'] === 'string' ? { domain: cookie['domain'] } : {}),
+              ...(typeof cookie['path'] === 'string' ? { path: cookie['path'] } : {}),
+              ...(typeof cookie['expires'] === 'number' ? { expires: cookie['expires'] } : {}),
+              ...(typeof cookie['httpOnly'] === 'boolean' ? { httpOnly: cookie['httpOnly'] } : {}),
+              ...(typeof cookie['secure'] === 'boolean' ? { secure: cookie['secure'] } : {}),
+              ...(typeof cookie['sameSite'] === 'string' ? { sameSite: cookie['sameSite'] } : {}),
+              ...(partitionKey !== undefined ? { partitionKey } : {}),
+            },
+          }
+        : {}),
+      blockedReasons: toStringArray(entry.blockedReasons) ?? [],
+      ...(typeof entry.exemptionReason === 'string'
+        ? { exemptionReason: entry.exemptionReason }
+        : {}),
+    });
+  }
+  return out;
+};
+
+const parseBlockedSetCookies = (value: unknown): NetworkBlockedSetCookie[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const out: NetworkBlockedSetCookie[] = [];
+  for (const entry of value) {
+    if (!isObjectRecord(entry)) continue;
+    if (typeof entry.cookieLine !== 'string') continue;
+    const cookie = isObjectRecord(entry.cookie) ? entry.cookie : undefined;
+    out.push({
+      cookieLine: entry.cookieLine,
+      blockedReasons: toStringArray(entry.blockedReasons) ?? [],
+      ...(cookie && typeof cookie['name'] === 'string'
+        ? {
+            cookie: {
+              name: cookie['name'],
+              ...(typeof cookie['domain'] === 'string' ? { domain: cookie['domain'] } : {}),
+            },
+          }
+        : {}),
+    });
+  }
+  return out;
+};
+
 /** Case-insensitive header lookup over a CDP headers record. */
 const getHeaderValue = (headers: UnknownRecord | undefined, name: string): string | undefined => {
   if (!headers) return undefined;
@@ -188,10 +281,19 @@ const toBoolean = (value: unknown, fallback: boolean): boolean =>
 function normalizeSecurityDetails(value: unknown): Record<string, unknown> | undefined {
   if (!isObjectRecord(value)) return undefined;
   const d = value as Record<string, unknown>;
+  const sctList = Array.isArray(d.signedCertificateTimestampList)
+    ? d.signedCertificateTimestampList
+    : undefined;
   return {
     protocol: typeof d.protocol === 'string' ? d.protocol : undefined,
     keyExchange: typeof d.keyExchange === 'string' ? d.keyExchange : undefined,
+    // keyExchangeGroup / mac / certificateId identify the negotiated cipher
+    // suite beyond the cipher name — dropping them makes two distinct TLS
+    // setups look identical in the report.
+    keyExchangeGroup: typeof d.keyExchangeGroup === 'string' ? d.keyExchangeGroup : undefined,
     cipher: typeof d.cipher === 'string' ? d.cipher : undefined,
+    mac: typeof d.mac === 'string' ? d.mac : undefined,
+    certificateId: typeof d.certificateId === 'number' ? d.certificateId : undefined,
     subjectName: typeof d.subjectName === 'string' ? d.subjectName : undefined,
     sanList: Array.isArray(d.sanList)
       ? d.sanList.filter((s): s is string => typeof s === 'string')
@@ -199,6 +301,13 @@ function normalizeSecurityDetails(value: unknown): Record<string, unknown> | und
     issuer: typeof d.issuer === 'string' ? d.issuer : undefined,
     validFrom: typeof d.validFrom === 'number' ? d.validFrom : undefined,
     validTo: typeof d.validTo === 'number' ? d.validTo : undefined,
+    signedCertificateTimestampList: sctList,
+    certificateTransparencyCompliance:
+      typeof d.certificateTransparencyCompliance === 'string'
+        ? d.certificateTransparencyCompliance
+        : undefined,
+    encryptedClientHello:
+      typeof d.encryptedClientHello === 'boolean' ? d.encryptedClientHello : undefined,
   };
 }
 
@@ -254,7 +363,40 @@ export class NetworkMonitor implements NetworkMonitorLike {
     responseReceived?: (params: unknown) => void;
     loadingFinished?: (params: unknown) => void;
     frameNavigated?: (params: unknown) => void;
+    requestWillBeSentExtraInfo?: (params: unknown) => void;
+    responseReceivedExtraInfo?: (params: unknown) => void;
   } = {};
+
+  /**
+   * Wire-level ExtraInfo records keyed by scoped requestId. Populated by the
+   * two ExtraInfo listeners when captureExtraInfo is on. URL is mirrored from
+   * the main requestWillBeSent/responseReceived events so list filters can
+   * work without cross-referencing the main records.
+   */
+  private extraInfoRecords = new Map<string, NetworkExtraInfoRecord>();
+  private extraInfoUrls = new Map<string, string>();
+  private readonly MAX_EXTRA_INFO_RECORDS = 200;
+  private readonly MAX_EXTRA_INFO_URLS = 400;
+  private captureExtraInfo = false;
+
+  /**
+   * Opt in to wire-level ExtraInfo capture. Attachable both before enable()
+   * (flag picked up by the enable() path) and mid-session — no extra CDP
+   * command is involved: the ExtraInfo events ride Network.enable.
+   */
+  setCaptureExtraInfo(enabled: boolean): void {
+    this.captureExtraInfo = enabled;
+    // Mid-session opt-in: attach the listeners right away when the network
+    // domain is already enabled, so callers do not need a disable/enable
+    // cycle just to start capturing ExtraInfo records.
+    if (enabled && this.networkEnabled) {
+      this.attachExtraInfoListeners();
+    }
+  }
+
+  isCaptureExtraInfoEnabled(): boolean {
+    return this.captureExtraInfo && this.networkEnabled;
+  }
 
   constructor(
     cdpSession: CDPSessionLike,
@@ -272,6 +414,8 @@ export class NetworkMonitor implements NetworkMonitorLike {
       logger.warn('NetworkMonitor: CDP session disconnected');
       this.networkEnabled = false;
       this.networkListeners = {};
+      this.extraInfoRecords.clear();
+      this.extraInfoUrls.clear();
     });
   }
 
@@ -293,6 +437,16 @@ export class NetworkMonitor implements NetworkMonitorLike {
       });
 
       logger.info('Network domain enabled');
+
+      // Network.enable is live from here on, so every event Chrome fires while
+      // the rest of the setup runs would be lost. Mark enabled and attach the
+      // ExtraInfo listeners before the slow Page.enable round trip: the
+      // ExtraInfo handshake is what carries per-cookie decisions and h1 header
+      // text, and it cannot be replayed later.
+      this.networkEnabled = true;
+      if (this.captureExtraInfo) {
+        this.attachExtraInfoListeners();
+      }
 
       try {
         // Page.frameNavigated is only delivered while the Page domain is
@@ -351,6 +505,10 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
         this.requests.set(scopedRequestId, request);
         this.trimRequestRecords();
+        if (this.captureExtraInfo) {
+          this.extraInfoUrls.set(scopedRequestId, params.request.url);
+          this.trimExtraInfoUrlMap();
+        }
 
         logger.debug(
           `Network request captured: ${params.request.method} ${params.request.url} [${scopedRequestId}]`,
@@ -406,6 +564,10 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
         this.responses.set(scopedRequestId, response);
         this.trimResponseRecords();
+        if (this.captureExtraInfo && !this.extraInfoUrls.has(scopedRequestId)) {
+          this.extraInfoUrls.set(scopedRequestId, params.response.url);
+          this.trimExtraInfoUrlMap();
+        }
 
         logger.debug(
           `Network response captured: ${params.response.status} ${params.response.url} [${scopedRequestId}]`,
@@ -441,12 +603,11 @@ export class NetworkMonitor implements NetworkMonitorLike {
       this.cdpSession.on('Network.loadingFinished', this.networkListeners.loadingFinished);
       this.cdpSession.on('Page.frameNavigated', this.networkListeners.frameNavigated);
 
-      this.networkEnabled = true;
-
       logger.info(' Network monitoring enabled successfully', {
         requestListeners: !!this.networkListeners.requestWillBeSent,
         responseListeners: !!this.networkListeners.responseReceived,
         loadingListeners: !!this.networkListeners.loadingFinished,
+        extraInfoListeners: this.captureExtraInfo,
       });
     } catch (error) {
       logger.error(' Failed to enable network monitoring:', error);
@@ -554,6 +715,18 @@ export class NetworkMonitor implements NetworkMonitorLike {
     if (this.networkListeners.frameNavigated) {
       this.cdpSession.off('Page.frameNavigated', this.networkListeners.frameNavigated);
     }
+    if (this.networkListeners.requestWillBeSentExtraInfo) {
+      this.cdpSession.off(
+        'Network.requestWillBeSentExtraInfo',
+        this.networkListeners.requestWillBeSentExtraInfo,
+      );
+    }
+    if (this.networkListeners.responseReceivedExtraInfo) {
+      this.cdpSession.off(
+        'Network.responseReceivedExtraInfo',
+        this.networkListeners.responseReceivedExtraInfo,
+      );
+    }
 
     try {
       await this.sendCdp('Network.disable');
@@ -569,6 +742,64 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
   isEnabled(): boolean {
     return this.networkEnabled;
+  }
+
+  /**
+   * Attach the two ExtraInfo listeners to the live CDP session. Idempotent:
+   * existing listeners are left in place. Called from enable() (flag set
+   * beforehand) and from setCaptureExtraInfo(true) on an already-enabled
+   * monitor (mid-session opt-in).
+   */
+  private attachExtraInfoListeners(): void {
+    if (this.networkListeners.requestWillBeSentExtraInfo) return;
+
+    this.networkListeners.requestWillBeSentExtraInfo = (params: unknown) => {
+      const request = this.parseRequestExtraInfo(params);
+      if (!request) return;
+      const scoped = this.toScopedRequestId(request.requestId);
+      const record = this.extraInfoRecords.get(scoped) ?? {};
+      // Chrome reuses one requestId for an entire redirect chain and fires the
+      // ExtraInfo event once per hop. Overwriting `request` would silently drop
+      // every earlier hop's headersText/associatedCookies, so demote the current
+      // entry into the hop list and make the new hop the live one.
+      if (record.request) {
+        record.requestHops = [...(record.requestHops ?? []), record.request];
+      }
+      record.request = request;
+      this.storeExtraInfoRecord(scoped, record);
+    };
+
+    this.networkListeners.responseReceivedExtraInfo = (params: unknown) => {
+      const response = this.parseResponseExtraInfo(params);
+      if (!response) return;
+      const scoped = this.toScopedRequestId(response.requestId);
+      const record = this.extraInfoRecords.get(scoped) ?? {};
+      if (record.response) {
+        record.responseHops = [...(record.responseHops ?? []), record.response];
+      }
+      record.response = response;
+      this.storeExtraInfoRecord(scoped, record);
+    };
+
+    this.cdpSession.on(
+      'Network.requestWillBeSentExtraInfo',
+      this.networkListeners.requestWillBeSentExtraInfo,
+    );
+    this.cdpSession.on(
+      'Network.responseReceivedExtraInfo',
+      this.networkListeners.responseReceivedExtraInfo,
+    );
+  }
+
+  /**
+   * Insert/refresh an ExtraInfo record and keep the map in least-recently-updated
+   * order, so `listExtraInfo` can hand back the newest entries first and
+   * trimming drops the genuinely coldest record.
+   */
+  private storeExtraInfoRecord(scoped: string, record: NetworkExtraInfoRecord): void {
+    this.extraInfoRecords.delete(scoped);
+    this.trimExtraInfoRecords(scoped);
+    this.extraInfoRecords.set(scoped, record);
   }
 
   getStatus(): NetworkStatus {
@@ -758,7 +989,8 @@ export class NetworkMonitor implements NetworkMonitorLike {
     let responses = Array.from(this.responses.values());
 
     if (filter?.url) {
-      responses = responses.filter((res) => res.url.includes(filter.url!));
+      const needle = filter.url.toLowerCase();
+      responses = responses.filter((res) => res.url.toLowerCase().includes(needle));
     }
 
     if (filter?.status) {
@@ -780,6 +1012,115 @@ export class NetworkMonitor implements NetworkMonitorLike {
       request: this.requests.get(requestId) ?? this.findPreservedRequest(requestId),
       response: this.responses.get(requestId) ?? this.findPreservedResponse(requestId),
     };
+  }
+
+  getExtraInfo(requestId: string): NetworkExtraInfoRecord | undefined {
+    return this.extraInfoRecords.get(requestId) ?? this.findPreservedExtraInfo(requestId);
+  }
+
+  listExtraInfo(filter?: {
+    url?: string;
+    limit?: number;
+  }): Array<{ requestId: string; url?: string; extra: NetworkExtraInfoRecord }> {
+    const out: Array<{ requestId: string; url?: string; extra: NetworkExtraInfoRecord }> = [];
+    const urlFilter = filter?.url?.toLowerCase();
+    const limit = filter?.limit ?? 100;
+    if (limit <= 0) return out;
+    // `extraInfoRecords` is kept in least-recently-updated order (see
+    // storeExtraInfoRecord), so walking it backwards yields the freshest
+    // records first — which is what a "recent ExtraInfo" query wants.
+    const entries = Array.from(this.extraInfoRecords.entries());
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (out.length >= limit) break;
+      const entry = entries[i];
+      if (entry === undefined) continue;
+      const [requestId, extra] = entry;
+      const url = this.extraInfoUrls.get(requestId);
+      if (urlFilter && (!url || !url.toLowerCase().includes(urlFilter))) continue;
+      out.push({ requestId, url, extra });
+    }
+    return out;
+  }
+
+  private findPreservedExtraInfo(requestId: string): NetworkExtraInfoRecord | undefined {
+    return this.extraInfoRecords.get(requestId);
+  }
+
+  private parseRequestExtraInfo(params: unknown): NetworkRequestExtraInfo | undefined {
+    if (!isObjectRecord(params) || typeof params['requestId'] !== 'string') return undefined;
+    const info: NetworkRequestExtraInfo = { requestId: params['requestId'] };
+    if (isObjectRecord(params['headers'])) {
+      info.rawRequestHeaders = asStringRecord(params['headers']);
+    }
+    // h1 wire-ordered request header text. requestWillBeSent's Network.Request
+    // never carries headersText — this event is its only source.
+    if (typeof params['headersText'] === 'string') {
+      info.headersText = params['headersText'];
+    }
+    if (typeof params['timestamp'] === 'number') {
+      info.timestamp = params['timestamp'];
+    }
+    // The ONLY protocol source for "why was this cookie not attached".
+    const associatedCookies = parseAssociatedCookies(params['associatedCookies']);
+    if (associatedCookies?.length) info.associatedCookies = associatedCookies;
+    if (isObjectRecord(params['connectTiming'])) {
+      const ct = params['connectTiming'] as UnknownRecord;
+      if (typeof ct['requestTime'] === 'number') {
+        info.connectTimingRequestTime = ct['requestTime'];
+      }
+    }
+    if (isObjectRecord(params['clientSecurityState'])) {
+      info.clientSecurityState = params['clientSecurityState'];
+    }
+    const partitionKey = parseCookiePartitionKey(params['cookiePartitionKey']);
+    if (partitionKey !== undefined) {
+      info.cookiePartitionKey = partitionKey;
+    }
+    if (typeof params['cookiePartitionKeyOpaque'] === 'boolean') {
+      info.cookiePartitionKeyOpaque = params['cookiePartitionKeyOpaque'];
+    }
+    return info;
+  }
+
+  private parseResponseExtraInfo(params: unknown): NetworkResponseExtraInfo | undefined {
+    if (!isObjectRecord(params) || typeof params['requestId'] !== 'string') return undefined;
+    const info: NetworkResponseExtraInfo = { requestId: params['requestId'] };
+    if (isObjectRecord(params['headers'])) {
+      info.rawResponseHeaders = asStringRecord(params['headers']);
+    }
+    if (typeof params['headersText'] === 'string') {
+      info.headersText = params['headersText'];
+    }
+    if (typeof params['timestamp'] === 'number') {
+      info.timestamp = params['timestamp'];
+    }
+    if (typeof params['statusCode'] === 'number') {
+      info.statusCode = params['statusCode'];
+    }
+    if (typeof params['resourceIPAddressSpace'] === 'string') {
+      info.resourceIPAddressSpace = params['resourceIPAddressSpace'];
+    }
+    const blocked = parseBlockedSetCookies(params['blockedCookies']);
+    if (blocked?.length) info.blockedCookies = blocked;
+    const exempted = parseAssociatedCookies(params['exemptedCookies']);
+    if (exempted?.length) info.exemptedCookies = exempted;
+    return info;
+  }
+
+  private trimExtraInfoRecords(scoped: string): void {
+    while (this.extraInfoRecords.size >= this.MAX_EXTRA_INFO_RECORDS) {
+      const oldest = this.extraInfoRecords.keys().next().value;
+      if (oldest === undefined || oldest === scoped) break;
+      this.extraInfoRecords.delete(oldest);
+    }
+  }
+
+  private trimExtraInfoUrlMap(): void {
+    while (this.extraInfoUrls.size > this.MAX_EXTRA_INFO_URLS) {
+      const oldest = this.extraInfoUrls.keys().next().value;
+      if (oldest === undefined) break;
+      this.extraInfoUrls.delete(oldest);
+    }
   }
 
   async getResponseBody(requestId: string): Promise<{

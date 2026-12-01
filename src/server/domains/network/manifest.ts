@@ -61,6 +61,11 @@ const registrations = defineMethodRegistrations<H, (typeof advancedTools)[number
     { tool: 'network_intercept', method: 'handleNetworkInterceptDispatch' },
     { tool: 'network_tls_fingerprint', method: 'handleNetworkTlsFingerprint' },
     { tool: 'network_bot_detect_analyze', method: 'handleNetworkBotDetectAnalyze' },
+    { tool: 'network_get_cookie_decisions', method: 'handleNetworkGetCookieDecisions' },
+    { tool: 'network_get_raw_headers', method: 'handleNetworkGetRawHeaders' },
+    { tool: 'network_get_timing_details', method: 'handleNetworkGetTimingDetails' },
+    { tool: 'network_replay_xhr', method: 'handleNetworkReplayXhr' },
+    { tool: 'network_get_cert_status', method: 'handleNetworkGetCertStatus' },
   ],
 });
 
@@ -123,7 +128,9 @@ async function ensure(ctx: MCPServerContext): Promise<H> {
 // do NOT share tokens with its name/description (those are already indexed).
 // Folded by scripts/generate/domains-index.mjs into generated-tool-catalog.ts
 // and fed to ToolSearchEngine as sceneKeywords (SEARCH_SCENE_KEYWORD_WEIGHT).
-// Bilingual on purpose — SynonymExpander is bilingual and so are real queries.
+// English-only: agent queries are normalised via CJK-alias expansion to English
+// tokens (2026-11 P0 finding — 520 CJK phrases converted to English), so Chinese
+// phrases here would add single-character noise tokens without retrieval value.
 // Expansion phrases are retrieval metadata, not a security feature library.
 const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   network_enable: [
@@ -286,6 +293,37 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   ],
   network_tls_fingerprint: ['ja3 ja4 hash', 'client hello fingerprint', 'tls fingerprint'],
   network_bot_detect_analyze: ['detect bot signals', 'anti bot scoring', 'bot detection'],
+  network_get_cookie_decisions: [
+    'why was my cookie not sent',
+    'cookie blocked reasons',
+    'which cookies attached to a captured call',
+    'set-cookie refused reasons',
+    'cookie sameSite block',
+    'chips partition key',
+  ],
+  network_get_raw_headers: [
+    'wire-level raw headers',
+    'original header capitalization and order',
+    'duplicate set-cookie headers',
+    'network stack view of the headers',
+  ],
+  network_get_timing_details: [
+    'dns connect tls timing breakdown',
+    'ttfb per captured call',
+    'resource timing phases',
+    'request phase decomposition',
+  ],
+  network_replay_xhr: [
+    'replay inside the page',
+    'resend xhr with page cookies',
+    'same context replay of a fetch',
+  ],
+  network_get_cert_status: [
+    'tls certificate details of a captured response',
+    'certificate issuer and validity',
+    'encrypted client hello usage',
+    'tls protocol version and cipher',
+  ],
 };
 
 const manifest: DomainManifest<typeof DEP_KEY, H, typeof DOMAIN> = {
@@ -338,6 +376,41 @@ const manifest: DomainManifest<typeof DEP_KEY, H, typeof DOMAIN> = {
       },
     ],
     network_extract_auth: [
+      {
+        condition: 'Network monitoring must be enabled',
+        fix: 'Call network_monitor(enable) first',
+      },
+    ],
+    network_get_cookie_decisions: [
+      { condition: 'Browser must be launched', fix: 'Call browser_launch or browser_attach first' },
+      {
+        condition: 'Network monitoring must be enabled',
+        fix: 'Call network_monitor(enable) first',
+      },
+    ],
+    network_get_raw_headers: [
+      { condition: 'Browser must be launched', fix: 'Call browser_launch or browser_attach first' },
+      {
+        condition: 'Network monitoring must be enabled',
+        fix: 'Call network_monitor(enable) first',
+      },
+    ],
+    network_get_timing_details: [
+      { condition: 'Browser must be launched', fix: 'Call browser_launch or browser_attach first' },
+      {
+        condition: 'Network monitoring must be enabled',
+        fix: 'Call network_monitor(enable) first',
+      },
+    ],
+    network_replay_xhr: [
+      { condition: 'Browser must be launched', fix: 'Call browser_launch or browser_attach first' },
+      {
+        condition: 'Network monitoring must be enabled',
+        fix: 'Call network_monitor(enable) first',
+      },
+    ],
+    network_get_cert_status: [
+      { condition: 'Browser must be launched', fix: 'Call browser_launch or browser_attach first' },
       {
         condition: 'Network monitoring must be enabled',
         fix: 'Call network_monitor(enable) first',

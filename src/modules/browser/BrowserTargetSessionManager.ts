@@ -26,6 +26,7 @@ import {
 import { NetworkMonitor } from '@modules/monitor/NetworkMonitor';
 import type {
   NetworkActivity,
+  NetworkExtraInfoRecord,
   NetworkMonitorLike,
   NetworkRequest,
   NetworkResponse,
@@ -44,6 +45,11 @@ import {
   WORKER_SCRIPT_SOURCE_MAX_BYTES,
   WORKER_SCRIPT_COLLECT_WAIT_MS,
 } from '@src/constants/browser';
+
+/** Event timestamp of an ExtraInfo record (request side wins — it arrives first). */
+function extraInfoTimestamp(extra: NetworkExtraInfoRecord): number | undefined {
+  return extra.request?.timestamp ?? extra.response?.timestamp;
+}
 
 export interface DumpedTargetScript {
   scriptId: string;
@@ -80,6 +86,8 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
   private autoAttachEnabled = false;
   private targetListenersBound = false;
   private aggregatedNetworkEnabled = false;
+  /** Remembered ExtraInfo opt-in — replayed onto monitors created later. */
+  private captureExtraInfoOptIn = false;
   private readonly registry = new ManagedSessionRegistry();
   private readonly persistentScripts = new Map<string, PersistentScriptEntry>();
   private persistentScriptCounter = 0;
@@ -599,7 +607,8 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
 
     const url = filter?.url;
     if (typeof url === 'string' && url.length > 0) {
-      requests = requests.filter((req) => req.url.includes(url));
+      const needle = url.toLowerCase();
+      requests = requests.filter((req) => req.url.toLowerCase().includes(needle));
     }
     const method = filter?.method;
     if (typeof method === 'string' && method.length > 0) {
@@ -620,7 +629,8 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
 
     const url = filter?.url;
     if (typeof url === 'string' && url.length > 0) {
-      responses = responses.filter((res) => res.url.includes(url));
+      const needle = url.toLowerCase();
+      responses = responses.filter((res) => res.url.toLowerCase().includes(needle));
     }
     if (typeof filter?.status === 'number') {
       responses = responses.filter((res) => res.status === filter.status);
@@ -643,6 +653,107 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       }
     }
     return {};
+  }
+
+  /**
+   * Find the CDP session that captured `requestId`.
+   *
+   * Each managed target owns one long-lived session and one NetworkMonitor bound
+   * to it; commands that must run on the capturing session (Network.replayXHR)
+   * cannot use a freshly created page session. Matches on record presence — not
+   * `getActivity()` alone — because a scoped id can be known to the entry's
+   * ExtraInfo store before its main-events record lands.
+   */
+  findCaptureSession(requestId: string): CDPSessionLike | null {
+    for (const entry of this.registry.all()) {
+      const monitor = entry.networkMonitor;
+      if (!monitor) {
+        continue;
+      }
+      if (this.entryOwnsRequest(monitor, requestId)) {
+        return entry.session;
+      }
+    }
+    return null;
+  }
+
+  /** True when this entry's monitor has any record (main or ExtraInfo) for the id. */
+  private entryOwnsRequest(monitor: NetworkMonitor, requestId: string): boolean {
+    const activity = monitor.getActivity(requestId);
+    if (activity.request || activity.response) {
+      return true;
+    }
+    return monitor.getExtraInfo?.(requestId) !== undefined;
+  }
+
+  getExtraInfo(requestId: string): NetworkExtraInfoRecord | undefined {
+    for (const entry of this.registry.all()) {
+      const extra = entry.networkMonitor?.getExtraInfo?.(requestId);
+      if (extra) {
+        return extra;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Recent ExtraInfo records across every managed target, newest first.
+   *
+   * Per-monitor lists are already newest-first, but their timestamps are not
+   * directly comparable here (a record's URL map entry is optional), so the
+   * merged list is ordered by each record's ExtraInfo timestamp — the same
+   * clock Chrome stamps on the event. Records without a timestamp keep the
+   * per-monitor order and sort last.
+   */
+  listExtraInfo(filter?: {
+    url?: string;
+    limit?: number;
+  }): Array<{ requestId: string; url?: string; extra: NetworkExtraInfoRecord }> {
+    const limit = filter?.limit ?? 100;
+    if (limit <= 0) return [];
+
+    const merged: Array<{
+      requestId: string;
+      url?: string;
+      extra: NetworkExtraInfoRecord;
+      timestamp: number;
+    }> = [];
+    for (const entry of this.registry.all()) {
+      const records = entry.networkMonitor?.listExtraInfo?.(filter) ?? [];
+      for (const record of records) {
+        merged.push({
+          ...record,
+          timestamp: extraInfoTimestamp(record.extra) ?? 0,
+        });
+      }
+    }
+    merged.sort((left, right) => right.timestamp - left.timestamp);
+    return merged
+      .slice(0, limit)
+      .map((record) => ({ requestId: record.requestId, url: record.url, extra: record.extra }));
+  }
+
+  /**
+   * Opt into wire-level ExtraInfo capture on every managed target, and remember
+   * it so monitors created by later enable()/target-attach cycles inherit it.
+   */
+  setCaptureExtraInfo(enabled: boolean): void {
+    this.captureExtraInfoOptIn = enabled;
+    for (const entry of this.registry.all()) {
+      entry.networkMonitor?.setCaptureExtraInfo?.(enabled);
+    }
+  }
+
+  isCaptureExtraInfoEnabled(): boolean {
+    if (!this.captureExtraInfoOptIn) {
+      return false;
+    }
+    for (const entry of this.registry.all()) {
+      if (entry.networkMonitor?.isCaptureExtraInfoEnabled?.()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   async getResponseBody(requestId: string): Promise<NetworkResponseBody | null> {
@@ -1124,6 +1235,12 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       targetType: entry.targetInfo.type,
       requestIdPrefix: entry.targetInfo.targetId,
     });
+    // Replay the opt-in before enable(): NetworkMonitor attaches the ExtraInfo
+    // listeners during enable, so setting it afterwards would miss the events
+    // fired in between.
+    if (this.captureExtraInfoOptIn) {
+      entry.networkMonitor.setCaptureExtraInfo(true);
+    }
     await entry.networkMonitor.enable();
   }
 

@@ -38,6 +38,14 @@ import { IntentBoostImpl } from './IntentBoost';
 import { mergeIntentToolBonuses } from './IntentBoost';
 import { applyIntentBonusBandToScores, pinIntentRoutedResults } from './SearchIntentBonus';
 import { SearchFusion } from './SearchFusion';
+import {
+  ALWAYS_EXPAND_TOKENS,
+  createFullSearchState,
+  runFullSearchStages,
+  type FullSearchPipelineState,
+  type FullSearchStage,
+  type FullSearchStageResult,
+} from './FullSearchPipeline';
 import { SearchResultProjector } from './SearchResultProjector';
 import { chooseCorrection, correctionBudget } from './TypoCorrector';
 import { SearchResultCache, type CachedSearchEntry } from './SearchResultCache';
@@ -1242,6 +1250,33 @@ export class ToolSearchEngine {
    * -> quality tracking. Extracted from {@link search} so the orchestrator
    * stays under the complexity gate; pure code motion, no behavior change.
    */
+  // ── Full-search pipeline: declarative stage array (see FullSearchPipeline.ts) ──
+  //
+  // Built once per engine instance; each entry closes over `this` and delegates
+  // to a private stage method. The runner (runFullSearchStages) walks it in
+  // order, closes every stage's mark window and centralises gate telemetry.
+  private readonly fullSearchPipeline: readonly FullSearchStage[] = [
+    { name: 'synonyms', mark: 'always', run: (state) => this.stageSynonyms(state) },
+    { name: 'bm25', mark: 'always', run: (state) => this.stageBm25(state) },
+    { name: 'fusion', mark: 'always', run: (state) => this.stageFusion(state) },
+    { name: 'relevance_gate', mark: 'never', run: (state) => this.stageRelevanceGate(state) },
+    { name: 'boosts', mark: 'always', run: (state) => this.stageBoosts(state) },
+    { name: 'expansion', mark: 'always', run: (state) => this.stageExpansion(state) },
+    { name: 'workflow_boost', mark: 'always', run: (state) => this.stageWorkflowBoost(state) },
+    { name: 'project', mark: 'always', run: (state) => this.stageProject(state) },
+    { name: 'weak_match_floor', mark: 'fire', run: (state) => this.stageWeakMatchGate(state) },
+    { name: 'confidence_floor', mark: 'always', run: (state) => this.stageConfidenceGate(state) },
+    { name: 'cache_write', mark: 'always', run: (state) => this.stageCacheWrite(state) },
+    { name: 'quality', mark: 'never', run: (state) => this.stageQuality(state) },
+  ];
+
+  /**
+   * Full retrieval path: synonyms -> bm25 -> fusion -> relevance gate ->
+   * boosts -> graph expansion -> workflow boosts -> projection ->
+   * weak-match / confidence gates -> cache write -> quality tracking.
+   * The stage bodies live in the private `stage*` methods below; this method
+   * only builds the per-search state and runs the declarative stage array.
+   */
   private async runFullSearchPipeline(args: {
     cacheKey: string;
     query: string;
@@ -1259,69 +1294,20 @@ export class ToolSearchEngine {
     searchId: string;
     stages: StageTimings;
   }): Promise<ToolSearchResult[]> {
-    const {
-      cacheKey,
-      query,
-      contentTokens,
-      topK,
-      activeToolNames,
-      visibleDomains,
-      profile,
-      explicitToolMention,
-      intentToolBonuses,
-      searchStartTime,
-      telemetrySpan,
-      searchId,
-      stages,
-    } = args;
-    const queryTokens = args.queryTokens;
-    const correctedTokens = args.correctedTokens;
+    const state = createFullSearchState(args, this.docCount);
+    return runFullSearchStages(this.fullSearchPipeline, state);
+  }
 
-    const RE_SHORTHAND_TOKENS = new Set([
-      'bp',
-      'dbg',
-      'mem',
-      'disasm',
-      'syms',
-      'fn',
-      'dex',
-      'pkt',
-      'pkts',
-      'regs',
-      'rop',
-      'proc',
-      'etw',
-      'apk',
-      'ws',
-      'eval',
-      'sec',
-      'har',
-      'int',
-      'diff',
-    ]);
-
-    // Selective synonym expansion:
-    // If query is verbose (>= 4 content tokens), only expand tokens whose
-    // synonym cloud is unambiguous enough not to pollute BM25 IDF. Shorthands
-    // are one class; launch/verb and browser-brand words are the others that
-    // measurably fix terse intents ("start a headless Chrome") without opening
-    // the broad `emulate -> adb` hole.
-    const ALWAYS_EXPAND_TOKENS = new Set([
-      ...RE_SHORTHAND_TOKENS,
-      'start',
-      'headless',
-      'chrome',
-      'chromium',
-    ]);
+  private stageSynonyms(state: FullSearchPipelineState): FullSearchStageResult {
     let expansionTokens: string[] = [];
     if (this.strategyFlags.enableSynonyms) {
       const tokensToExpand =
-        contentTokens.length >= 4
-          ? queryTokens.filter((t) => ALWAYS_EXPAND_TOKENS.has(t.toLowerCase()))
-          : queryTokens;
+        state.contentTokens.length >= 4
+          ? state.queryTokens.filter((t) => ALWAYS_EXPAND_TOKENS.has(t.toLowerCase()))
+          : state.queryTokens;
 
       if (tokensToExpand.length > 0) {
-        const seen = new Set(queryTokens);
+        const seen = new Set(state.queryTokens);
         expansionTokens = this.bm25Scorer
           .tokenise(tokensToExpand.join(' '), { expandSynonyms: true })
           .filter((t) => {
@@ -1331,71 +1317,83 @@ export class ToolSearchEngine {
           });
       }
     }
-    stages.mark('synonyms');
+    state.expansionTokens = expansionTokens;
+    return null;
+  }
 
+  private stageBm25(state: FullSearchPipelineState): FullSearchStageResult {
     // Corrections are inferred, not typed: they are scored at a discount and
     // stay out of `queryTokens`, which drives the name-coverage bonus.
-    let correctedExpansions: string[] = [];
+    // (Computed inside the bm25 mark window, exactly as in the original layout.)
     if (this.strategyFlags.enableSynonyms) {
-      correctedExpansions = this.inflectTokens(correctedTokens, queryTokens);
+      state.correctedExpansions = this.inflectTokens(state.correctedTokens, state.queryTokens);
     }
 
-    const instrumentation = getGlobalInstrumentation();
-    const scores = new Float64Array(this.docCount);
+    const scores = state.scores;
+    this.scoreLexicalQueryTokens(state.queryTokens, scores);
+    this.scoreLexicalQueryTokens(state.expansionTokens, scores);
+    this.scoreLexicalQueryTokens(state.correctedTokens, scores, SEARCH_TYPO_CORRECTION_WEIGHT);
+    this.scoreLexicalQueryTokens(state.correctedExpansions, scores, SEARCH_TYPO_CORRECTION_WEIGHT);
+    return null;
+  }
 
-    this.scoreLexicalQueryTokens(queryTokens, scores);
-    this.scoreLexicalQueryTokens(expansionTokens, scores);
-    this.scoreLexicalQueryTokens(correctedTokens, scores, SEARCH_TYPO_CORRECTION_WEIGHT);
-    this.scoreLexicalQueryTokens(correctedExpansions, scores, SEARCH_TYPO_CORRECTION_WEIGHT);
-    stages.mark('bm25');
-
+  private stageFusion(state: FullSearchPipelineState): FullSearchStageResult {
     // ── RRF fusion (rank-normalises BM25 onto the boost magnitude scale) ──
-    const { topBm25Score, hasSignal } = this.fusion.apply(scores);
-    stages.mark('fusion');
+    const { topBm25Score, hasSignal } = this.fusion.apply(state.scores);
+    state.topBm25Score = topBm25Score;
+    state.hasSignal = hasSignal;
+    return null;
+  }
 
+  private stageRelevanceGate(state: FullSearchPipelineState): FullSearchStageResult {
     // ── Relevance Confidence Gate ──
-    if (!hasSignal && intentToolBonuses.size === 0 && explicitToolMention === null) {
-      const latencyMs = performance.now() - searchStartTime;
-      telemetrySpan.end({
-        'search.quick_path': false,
-        'search.result_count': 0,
-        'search.latency_ms': Math.round(latencyMs),
-        ...stages.attrs(),
-      });
-      instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
-        outcome: 'no_match_relevance_gate',
-      });
-      return [];
+    if (
+      !state.hasSignal &&
+      state.intentToolBonuses.size === 0 &&
+      state.explicitToolMention === null
+    ) {
+      return 'no_match_relevance_gate';
     }
+    return null;
+  }
 
+  private stageBoosts(state: FullSearchPipelineState): FullSearchStageResult {
     // ── Session workflow transition boost (Industrial Swing/ItemCF inspired) ──
-    const workflowBoosts =
-      this.strategyFlags.enableWorkflowTransitions && activeToolNames && activeToolNames.size > 0
-        ? WorkflowTransitionGraph.getTransitionBoosts(activeToolNames)
+    state.workflowBoosts =
+      this.strategyFlags.enableWorkflowTransitions &&
+      state.activeToolNames &&
+      state.activeToolNames.size > 0
+        ? WorkflowTransitionGraph.getTransitionBoosts(state.activeToolNames)
         : undefined;
 
     // ── Query category adaptive domain weights (§4.1.3 task-type encoding) ──
-    const categoryDomainBoosts = this.bm25Scorer.detectQueryCategoryBoosts(query);
+    const categoryDomainBoosts = this.bm25Scorer.detectQueryCategoryBoosts(state.query);
     this.applyLexicalScoreAdjustments(
-      scores,
-      query,
-      queryTokens,
-      intentToolBonuses,
+      state.scores,
+      state.query,
+      state.queryTokens,
+      state.intentToolBonuses,
       categoryDomainBoosts,
-      workflowBoosts,
+      state.workflowBoosts,
     );
 
     // Applied BEFORE graph expansion so intent-targeted tools contribute
     // to affinity / domain-hub expansion, preventing zero-score dead zone.
-    this.applyIntentBonusBand(scores, intentToolBonuses);
-    stages.mark('boosts');
+    this.applyIntentBonusBand(state.scores, state.intentToolBonuses);
+    return null;
+  }
 
+  private stageExpansion(state: FullSearchPipelineState): FullSearchStageResult {
     // ── Graph expansion: affinity + domain hub (§4.1.4) ──
-    this.applyGraphExpansion(scores);
-    stages.mark('expansion');
+    this.applyGraphExpansion(state.scores);
+    return null;
+  }
 
+  private stageWorkflowBoost(state: FullSearchPipelineState): FullSearchStageResult {
     // ── Apply contextual workflow boosts to scoring vector ──
+    const workflowBoosts = state.workflowBoosts;
     if (workflowBoosts && workflowBoosts.size > 0) {
+      const scores = state.scores;
       for (let i = 0; i < this.docCount; i++) {
         if (scores[i]! > 0) {
           const boost = workflowBoosts.get(this.docs[i]!.name);
@@ -1403,84 +1401,77 @@ export class ToolSearchEngine {
         }
       }
     }
-    stages.mark('workflow_boost');
+    return null;
+  }
 
-    const preAdjust = capturePositiveScores(scores);
+  private stageProject(state: FullSearchPipelineState): FullSearchStageResult {
+    state.preAdjust = capturePositiveScores(state.scores);
     const { results, headRetrievalScore } = this.projectScores(
-      scores,
+      state.scores,
       'full',
-      query,
-      topK,
-      activeToolNames,
-      visibleDomains,
-      profile,
-      explicitToolMention,
-      intentToolBonuses,
+      state.query,
+      state.topK,
+      state.activeToolNames,
+      state.visibleDomains,
+      state.profile,
+      state.explicitToolMention,
+      state.intentToolBonuses,
     );
-    stages.mark('project');
+    state.results = results;
+    state.headRetrievalScore = headRetrievalScore;
+    return null;
+  }
 
+  private stageWeakMatchGate(state: FullSearchPipelineState): FullSearchStageResult {
     // A generic task verb can still match a tool name while the query's object
     // is absent from the catalog. Reject only when the top hit has no
     // capability-name match; see shouldRejectWeakOutOfDomainMatch.
     if (
       this.shouldRejectWeakOutOfDomainMatch(
-        query,
-        contentTokens,
-        results,
-        intentToolBonuses,
-        explicitToolMention,
+        state.query,
+        state.contentTokens,
+        state.results,
+        state.intentToolBonuses,
+        state.explicitToolMention,
       )
     ) {
-      const latencyMs = performance.now() - searchStartTime;
-      stages.mark('weak_match_floor');
-      telemetrySpan.end({
-        'search.result_count': 0,
-        'search.latency_ms': Math.round(latencyMs),
-        ...stages.attrs(),
-      });
-      instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
-        outcome: 'out_of_domain_weak_match',
-      });
-      return [];
+      return 'out_of_domain_weak_match';
     }
+    return null;
+  }
 
+  private stageConfidenceGate(state: FullSearchPipelineState): FullSearchStageResult {
     // Calibrated Relevance Confidence Floor (Platt / Sigmoid calibrated):
     // If no explicit tool was mentioned, no intent rules fired,
     // and the top candidate fails the query-length adaptive confidence floor,
     // treat as out-of-domain noise and reject.
     if (
       this.strategyFlags.enableScoreCalibration &&
-      explicitToolMention === null &&
-      intentToolBonuses.size === 0 &&
-      results.length > 0 &&
-      !ScoreCalibrator.isConfidentMatch(headRetrievalScore, contentTokens.length)
+      state.explicitToolMention === null &&
+      state.intentToolBonuses.size === 0 &&
+      state.results.length > 0 &&
+      !ScoreCalibrator.isConfidentMatch(state.headRetrievalScore, state.contentTokens.length)
     ) {
-      const latencyMs = performance.now() - searchStartTime;
-      stages.mark('confidence_floor');
-      telemetrySpan.end({
-        'search.result_count': 0,
-        'search.latency_ms': Math.round(latencyMs),
-        ...stages.attrs(),
-      });
-      instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
-        outcome: 'below_confidence_floor',
-      });
-      return [];
+      return 'below_confidence_floor';
     }
+    return null;
+  }
 
-    stages.mark('confidence_floor');
+  private stageCacheWrite(state: FullSearchPipelineState): FullSearchStageResult {
+    this.writeCache(state.cacheKey, 'full', state.preAdjust, state.intentToolBonuses);
+    return null;
+  }
 
-    this.writeCache(cacheKey, 'full', preAdjust, intentToolBonuses);
-    stages.mark('cache_write');
-
+  private stageQuality(state: FullSearchPipelineState): FullSearchStageResult {
     // ── Search quality tracking ──
-    const latencyMs = performance.now() - searchStartTime;
-    telemetrySpan.end({
+    const results = state.results;
+    const latencyMs = performance.now() - state.searchStartTime;
+    state.telemetrySpan.end({
       'search.quick_path': false,
       'search.result_count': results.length,
       'search.latency_ms': Math.round(latencyMs),
-      ...(topBm25Score > 0
-        ? { 'search.bm25_top_score': Math.round(topBm25Score * 1000) / 1000 }
+      ...(state.topBm25Score > 0
+        ? { 'search.bm25_top_score': Math.round(state.topBm25Score * 1000) / 1000 }
         : {}),
       ...(results.length > 0
         ? {
@@ -1490,8 +1481,9 @@ export class ToolSearchEngine {
               .join(','),
           }
         : {}),
-      ...stages.attrs(),
+      ...state.stages.attrs(),
     });
+    const instrumentation = getGlobalInstrumentation();
     instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
       outcome: 'full_path_lexical',
     });
@@ -1499,14 +1491,13 @@ export class ToolSearchEngine {
       outcome: 'full_path_lexical',
     });
     this.qualityTracker.recordSearch(
-      query,
+      state.query,
       results.map((r) => r.name),
       results.map((r) => r.score),
       latencyMs,
-      { bm25TopScore: topBm25Score, id: searchId },
+      { bm25TopScore: state.topBm25Score, id: state.searchId },
     );
-
-    return results;
+    return null;
   }
 
   private replayCached(

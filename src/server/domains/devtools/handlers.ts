@@ -35,6 +35,7 @@ import {
 } from './handlers/apps';
 import { handleDevtoolsCdpSend } from './handlers/gateway';
 import { handleDevtoolsGetConsoleMessage } from './handlers/console';
+import { handleDevtoolsDomSnapshot, handleDevtoolsGetEventListeners } from './handlers/dom';
 import { handleDevtoolsScreenshot, handleDevtoolsSetLogpoints } from './handlers/logpoints';
 import { handleDevtoolsEvaluateScript } from './handlers/script';
 import { handleDevtoolsResizePage } from './handlers/window';
@@ -194,4 +195,10 @@ export class DevtoolsToolHandlers {
   handleDevtoolsResizePage = (args: ToolArgs) => handleDevtoolsResizePage(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsServiceWorkers = (args: ToolArgs) => handleDevtoolsServiceWorkers(this.ctx, args);
+
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsDomSnapshot = (args: ToolArgs) => handleDevtoolsDomSnapshot(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsGetEventListeners = (args: ToolArgs) =>
+    handleDevtoolsGetEventListeners(this.ctx, args);
 }

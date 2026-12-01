@@ -191,4 +191,90 @@ export const captureTools: Tool[] = [
       .string('artifactPath', 'Custom output path')
       .required('action'),
   ),
+  // ── Wire-level ExtraInfo inspection (CDP Network ExtraInfo event pair) ──
+  tool('network_get_cookie_decisions', (t) =>
+    t
+      .desc(
+        'Inspect per-cookie send/block decisions for captured requests via CDP ' +
+          'Network.requestWillBeSentExtraInfo / responseReceivedExtraInfo. This is the only ' +
+          'protocol surface that answers "why did/didn\'t this request carry that cookie": ' +
+          'per-request associatedCookies with blockedReasons (SameSite*, ThirdPartyPhaseout, ' +
+          'SecureOnly, DomainMismatch, ... 17-value enum), exemptionReason, CHIPS partition ' +
+          'keys, and refused Set-Cookie lines with their SetCookieBlockedReason reasons ' +
+          "(19-value enum). Pure protocol data — the blocking judgement is Chrome's, this " +
+          'tool only surfaces it. Capture must be active: pass capture=true (or call with ' +
+          'requestId after enabling) — the ExtraInfo events ride Network.enable, so cookies ' +
+          'sent BEFORE opting in have no decision record.',
+      )
+      .string('requestId', 'Request ID (from network_get_requests). Omit to list recent records.')
+      .string('url', 'Case-insensitive URL substring filter for the list form')
+      .boolean('capture', 'Opt in to ExtraInfo capture on the active network monitor', {
+        default: false,
+      })
+      .number('limit', 'Max records for the list form', { default: 50, minimum: 1, maximum: 200 })
+      .query(),
+  ),
+  tool('network_get_raw_headers', (t) =>
+    t
+      .desc(
+        'Read wire-level raw request/response headers for a captured request via the CDP ' +
+          'Network ExtraInfo events. Unlike network_get_requests (normalized header maps), ' +
+          'this returns the headers as the network stack saw them: original capitalization ' +
+          'and order preserved, duplicate response headers joined with \\n. Request and ' +
+          'response sides are reported separately (requestRawHeaders / responseRawHeaders, ' +
+          'plus the raw h1 message heads requestHeadersText / responseHeadersText, which ' +
+          'CDP only provides for HTTP/1.x — not HTTP/2 or QUIC), together with the redirect ' +
+          'hops (requestHops / responseHops). Also exposes statusCode as seen by the ' +
+          'network stack, which is authoritative when CORS failures or cache hits make the ' +
+          'regular response status misleading.',
+      )
+      .string('requestId', 'Request ID (from network_get_requests). Omit to list recent records.')
+      .string('url', 'Case-insensitive URL substring filter for the list form')
+      .boolean('capture', 'Opt in to ExtraInfo capture on the active network monitor', {
+        default: false,
+      })
+      .number('limit', 'Max records for the list form', { default: 50, minimum: 1, maximum: 200 })
+      .query(),
+  ),
+  tool('network_get_timing_details', (t) =>
+    t
+      .desc(
+        'Read the CDP ResourceTiming breakdown (network.requestTime, dnsStart/End, ' +
+          'connectStart/End, sslStart/End, sendStart/End, receiveHeadersEnd and friends) for ' +
+          'captured responses. Data is already collected by network monitoring — this is the ' +
+          'read-only outlet for the response.timing field that network_get_requests does not ' +
+          'surface. Useful for phases decomposition: dns vs connect vs tls vs ttfb per request.',
+      )
+      .string('requestId', 'Request ID (from network_get_requests). Omit to list recent responses.')
+      .string('url', 'Case-insensitive URL substring filter for the list form')
+      .number('limit', 'Max records for the list form', { default: 50, minimum: 1, maximum: 500 })
+      .query(),
+  ),
+  tool('network_replay_xhr', (t) =>
+    t
+      .desc(
+        'Replay a captured XHR/fetch INSIDE the browser via CDP Network.replayXHR. Unlike ' +
+          'network_replay_request (Node-side replay with a fresh context), this replays with ' +
+          "the page's own cookies, origin, and cache state — the right primitive when you " +
+          'need "same context, one more shot" (e.g. re-firing a signed API call after a hook ' +
+          'changed one value). The replay appears as a new requestId in subsequent ' +
+          'network_get_requests output.',
+      )
+      .string('requestId', 'Request ID of the captured XHR to replay (from network_get_requests)')
+      .required('requestId'),
+  ),
+  tool('network_get_cert_status', (t) =>
+    t
+      .desc(
+        'Read TLS security details captured for a response: protocol (TLS 1.2/1.3/QUIC), ' +
+          'cipher, keyExchange(+group), subject/SAN list, issuer, validity window, ' +
+          'certificate transparency compliance, and the encryptedClientHello (ECH) usage ' +
+          'flag. Data comes from CDP responseReceived.securityDetails already collected by ' +
+          'network monitoring — read-only, no new connection is made.',
+      )
+      .string('requestId', 'Request ID (from network_get_requests). Omit to list recent responses.')
+      .string('url', 'Case-insensitive URL substring filter for the list form')
+      .number('limit', 'Max records for the list form', { default: 20, minimum: 1, maximum: 100 })
+      .query(),
+  ),
 ];

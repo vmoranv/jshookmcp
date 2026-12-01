@@ -36,6 +36,8 @@ interface SessionCoreContext {
   MAX_MESSAGES: number;
   MAX_EXCEPTIONS: number;
   lastEnableOptions: { enableNetwork?: boolean; enableExceptions?: boolean };
+  /** Remembered ExtraInfo opt-in so newly created network monitors inherit it. */
+  captureExtraInfoOptIn?: boolean;
   formatRemoteObject(obj: CdpRemoteObject): string;
   extractValue(obj: CdpRemoteObject): unknown;
   // Stored so disableCore() can detach them. Re-enabling the same managed
@@ -323,6 +325,9 @@ export async function doEnableCdpCore(
     };
     state.networkMonitor =
       collectorWithTargets.getManagedTargetNetworkMonitor?.() ?? new NetworkMonitor(session);
+    if (state.captureExtraInfoOptIn) {
+      state.networkMonitor.setCaptureExtraInfo?.(true);
+    }
     await state.networkMonitor.enable();
   }
 

@@ -23,6 +23,15 @@ import { ReplayHandlers } from './handlers/replay-handlers';
 import { InterceptHandlers } from './handlers/intercept-handlers';
 import { RawHandlers } from './handlers/raw-handlers';
 import { TlsBotHandlers } from './handlers/tls-bot-handlers';
+import {
+  handleNetworkGetCookieDecisions,
+  handleNetworkGetRawHeaders,
+  handleNetworkGetTimingDetails,
+  handleNetworkReplayXhr,
+  handleNetworkGetCertStatus,
+  type ExtraInfoDeps,
+  type ReplaySessionHandle,
+} from './handlers/extra-info-handlers';
 
 export class AdvancedToolHandlers {
   protected collector: CodeCollector;
@@ -153,6 +162,71 @@ export class AdvancedToolHandlers {
     this.replay.handleNetworkExportHar(args);
   handleNetworkReplayRequest = (args: Record<string, unknown>) =>
     this.replay.handleNetworkReplayRequest(args);
+
+  // ── Wire-level ExtraInfo inspection (Network ExtraInfo event pair outlets) ──
+
+  /**
+   * Per-instance ExtraInfo dependencies.
+   *
+   * Deliberately built from `this` on every access (never a module-level
+   * singleton): a factory captured at first construction binds the first
+   * collector/session forever, so a second session would replay XHRs into the
+   * wrong page. The replay session is resolved per requestId because
+   * `Network.replayXHR` only works on the CDP session that captured that
+   * request — a fresh page session for a managed target gets "No resource with
+   * given identifier".
+   */
+  private get extraInfoDeps(): ExtraInfoDeps {
+    return {
+      getNetworkMonitor: () => this.consoleMonitor.getNetworkMonitorForInspection(),
+      // The opt-in is remembered by ConsoleMonitor and replayed onto every
+      // monitor it creates later, so the flag survives monitor rebuilds.
+      setCaptureExtraInfo: (enabled: boolean) => this.consoleMonitor.setCaptureExtraInfo(enabled),
+      createReplaySession: (requestId: string) => this.resolveReplaySession(requestId),
+    };
+  }
+
+  /**
+   * Pick the CDP session that captured `requestId`.
+   *
+   * Priority mirrors how the monitors were wired: the managed-target session
+   * that owns the record, then the attached target session, then a page
+   * session opened here. Only the last one is ours to detach.
+   */
+  private async resolveReplaySession(requestId: string): Promise<ReplaySessionHandle> {
+    const manager = this.collector.getBrowserTargetSessionManager();
+    const ownerSession = manager.findCaptureSession?.(requestId) ?? null;
+    if (ownerSession) {
+      return { session: ownerSession, borrowed: true };
+    }
+
+    const attached = this.collector.getAttachedTargetSession();
+    if (attached) {
+      return { session: attached, borrowed: true };
+    }
+
+    const page = await this.collector.getActivePage();
+    if (!page || typeof page.createCDPSession !== 'function') {
+      throw new Error('No active page with a CDP session factory');
+    }
+    return { session: await page.createCDPSession(), borrowed: false };
+  }
+
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetCookieDecisions = (args: Record<string, unknown>) =>
+    handleNetworkGetCookieDecisions(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetRawHeaders = (args: Record<string, unknown>) =>
+    handleNetworkGetRawHeaders(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetTimingDetails = (args: Record<string, unknown>) =>
+    handleNetworkGetTimingDetails(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkReplayXhr = (args: Record<string, unknown>) =>
+    handleNetworkReplayXhr(this.extraInfoDeps, args);
+  // fallow-ignore-next-line unused-class-member -- dispatched by name via manifest registrations
+  handleNetworkGetCertStatus = (args: Record<string, unknown>) =>
+    handleNetworkGetCertStatus(this.extraInfoDeps, args);
 
   // ── Intercept ──
 

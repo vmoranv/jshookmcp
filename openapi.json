@@ -7043,6 +7043,28 @@
         "required": ["action"],
         "type": "object"
       },
+      "devtools_devtools_dom_snapshot": {
+        "properties": {
+          "computedStyles": {
+            "description": "Explicit style-property whitelist to embed per node (e.g. [\"display\", \"position\", \"visibility\"]). Omit for none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "includeDOMRects": {
+            "default": false,
+            "description": "Include client and scroll DOM rects per node.",
+            "type": "boolean"
+          },
+          "includePaintOrder": {
+            "default": false,
+            "description": "Include paint-order indices per node.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "devtools_devtools_drag": {
         "properties": {
           "fromUid": {
@@ -7473,6 +7495,43 @@
           },
           "uid": {
             "description": "Accessibility node uid resolved earlier in this session",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_get_event_listeners": {
+        "properties": {
+          "backendNodeId": {
+            "description": "Backend node id of the target node.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "depth": {
+            "description": "How many levels of subtree listeners to include (DOMDebugger depth).",
+            "type": "number"
+          },
+          "includeHandlerSource": {
+            "default": false,
+            "description": "Evaluate the handler function source and return the listener body (one round trip per listener).",
+            "type": "boolean"
+          },
+          "includeLocation": {
+            "default": false,
+            "description": "Resolve each handler [[FunctionLocation]] (extra CDP round trip per listener).",
+            "type": "boolean"
+          },
+          "pierce": {
+            "default": false,
+            "description": "Include listeners inside shadow trees / iframes.",
+            "type": "boolean"
+          },
+          "selector": {
+            "description": "CSS selector resolved against the document root.",
+            "type": "string"
+          },
+          "uid": {
+            "description": "Accessibility uid from the latest devtools_snapshot.",
             "type": "string"
           }
         },
@@ -15458,6 +15517,76 @@
         },
         "type": "object"
       },
+      "network_network_get_cert_status": {
+        "properties": {
+          "limit": {
+            "default": 20,
+            "description": "Max records for the list form",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+          },
+          "requestId": {
+            "description": "Request ID (from network_get_requests). Omit to list recent responses.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Case-insensitive URL substring filter for the list form",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "network_network_get_cookie_decisions": {
+        "properties": {
+          "capture": {
+            "default": false,
+            "description": "Opt in to ExtraInfo capture on the active network monitor",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Max records for the list form",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "number"
+          },
+          "requestId": {
+            "description": "Request ID (from network_get_requests). Omit to list recent records.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Case-insensitive URL substring filter for the list form",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "network_network_get_raw_headers": {
+        "properties": {
+          "capture": {
+            "default": false,
+            "description": "Opt in to ExtraInfo capture on the active network monitor",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Max records for the list form",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "number"
+          },
+          "requestId": {
+            "description": "Request ID (from network_get_requests). Omit to list recent records.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Case-insensitive URL substring filter for the list form",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "network_network_get_request": {
         "properties": {
           "bodyMaxSize": {
@@ -15635,6 +15764,26 @@
       },
       "network_network_get_status": {
         "properties": {},
+        "type": "object"
+      },
+      "network_network_get_timing_details": {
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "Max records for the list form",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "number"
+          },
+          "requestId": {
+            "description": "Request ID (from network_get_requests). Omit to list recent responses.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Case-insensitive URL substring filter for the list form",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "network_network_http2_fingerprint": {
@@ -16107,6 +16256,16 @@
           },
           "urlOverride": {
             "description": "Override the request URL",
+            "type": "string"
+          }
+        },
+        "required": ["requestId"],
+        "type": "object"
+      },
+      "network_network_replay_xhr": {
+        "properties": {
+          "requestId": {
+            "description": "Request ID of the captured XHR to replay (from network_get_requests)",
             "type": "string"
           }
         },
@@ -30673,6 +30832,37 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_dom_snapshot": {
+      "post": {
+        "description": "Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with computed styles (whitelist), layout boxes, and paint order. Much heavier than devtools_snapshot (accessibility tree) — use it when you need style/layout truth per node rather than interaction targets. Large snapshots are offloaded to disk by the response pipeline automatically.",
+        "operationId": "devtools_dom_snapshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_dom_snapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with com...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_drag": {
       "post": {
         "description": "Drag from one element to another, interpolating mouse moves between their centers while holding the left button. Both elements must come from the same snapshot.",
@@ -31165,6 +31355,37 @@
           }
         },
         "summary": "Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_get_event_listeners": {
+      "post": {
+        "description": "Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, and the handler function object, including [[FunctionLocation]] — scriptId + line/column — under includeLocation. includeHandlerSource additionally evaluates the handler function source so you can read the listener body without opening DevTools. Address the node by accessibility uid (from devtools_snapshot), backendNodeId, or CSS selector.",
+        "operationId": "devtools_get_event_listeners",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_get_event_listeners"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline...",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -37429,7 +37650,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 832 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 839 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -37453,7 +37674,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 832 tools across 38 capability domains.",
+        "summary": "Search 839 tools across 38 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -40340,6 +40561,99 @@
         "x-domain": "network"
       }
     },
+    "/network/network_get_cert_status": {
+      "post": {
+        "description": "Read TLS security details captured for a response: protocol (TLS 1.2/1.3/QUIC), cipher, keyExchange(+group), subject/SAN list, issuer, validity window, certificate transparency compliance, and the encryptedClientHello (ECH) usage flag. Data comes from CDP responseReceived.securityDetails already collected by network monitoring — read-only, no new connection is made.",
+        "operationId": "network_get_cert_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/network_network_get_cert_status"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read TLS security details captured for a response: protocol (TLS 1.2/1.3/QUIC), cipher, keyExchange(+group), subject/...",
+        "tags": ["network"],
+        "x-domain": "network"
+      }
+    },
+    "/network/network_get_cookie_decisions": {
+      "post": {
+        "description": "Inspect per-cookie send/block decisions for captured requests via CDP Network.requestWillBeSentExtraInfo / responseReceivedExtraInfo. This is the only protocol surface that answers \"why did/didn't this request carry that cookie\": per-request associatedCookies with blockedReasons (SameSite*, ThirdPartyPhaseout, SecureOnly, DomainMismatch, ... 17-value enum), exemptionReason, CHIPS partition keys, and refused Set-Cookie lines with their SetCookieBlockedReason reasons (19-value enum). Pure protocol data — the blocking judgement is Chrome's, this tool only surfaces it. Capture must be active: pass capture=true (or call with requestId after enabling) — the ExtraInfo events ride Network.enable, so cookies sent BEFORE opting in have no decision record.",
+        "operationId": "network_get_cookie_decisions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/network_network_get_cookie_decisions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect per-cookie send/block decisions for captured requests via CDP Network.requestWillBeSentExtraInfo / responseRe...",
+        "tags": ["network"],
+        "x-domain": "network"
+      }
+    },
+    "/network/network_get_raw_headers": {
+      "post": {
+        "description": "Read wire-level raw request/response headers for a captured request via the CDP Network ExtraInfo events. Unlike network_get_requests (normalized header maps), this returns the headers as the network stack saw them: original capitalization and order preserved, duplicate response headers joined with \\n. Request and response sides are reported separately (requestRawHeaders / responseRawHeaders, plus the raw h1 message heads requestHeadersText / responseHeadersText, which CDP only provides for HTTP/1.x — not HTTP/2 or QUIC), together with the redirect hops (requestHops / responseHops). Also exposes statusCode as seen by the network stack, which is authoritative when CORS failures or cache hits make the regular response status misleading.",
+        "operationId": "network_get_raw_headers",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/network_network_get_raw_headers"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read wire-level raw request/response headers for a captured request via the CDP Network ExtraInfo events.",
+        "tags": ["network"],
+        "x-domain": "network"
+      }
+    },
     "/network/network_get_request": {
       "post": {
         "description": "Get full detail for one captured network request: URL, method, status, mime type, resource type, timing, request/response headers, parsed request cookies (Cookie) and response cookies (Set-Cookie), and optionally the response body. When requestId is omitted, returns the latest captured request (there is no DevTools panel-selection concept). Set requestFilePath/responseFilePath to write the request body and response body to files instead of returning the response body inline.",
@@ -40491,6 +40805,37 @@
           }
         },
         "summary": "Get network monitoring status.",
+        "tags": ["network"],
+        "x-domain": "network"
+      }
+    },
+    "/network/network_get_timing_details": {
+      "post": {
+        "description": "Read the CDP ResourceTiming breakdown (network.requestTime, dnsStart/End, connectStart/End, sslStart/End, sendStart/End, receiveHeadersEnd and friends) for captured responses. Data is already collected by network monitoring — this is the read-only outlet for the response.timing field that network_get_requests does not surface. Useful for phases decomposition: dns vs connect vs tls vs ttfb per request.",
+        "operationId": "network_get_timing_details",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/network_network_get_timing_details"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Read the CDP ResourceTiming breakdown (network.requestTime, dnsStart/End, connectStart/End, sslStart/End, sendStart/E...",
         "tags": ["network"],
         "x-domain": "network"
       }
@@ -40677,6 +41022,37 @@
           }
         },
         "summary": "Replay a captured network request with optional changes.",
+        "tags": ["network"],
+        "x-domain": "network"
+      }
+    },
+    "/network/network_replay_xhr": {
+      "post": {
+        "description": "Replay a captured XHR/fetch INSIDE the browser via CDP Network.replayXHR. Unlike network_replay_request (Node-side replay with a fresh context), this replays with the page's own cookies, origin, and cache state — the right primitive when you need \"same context, one more shot\" (e.g. re-firing a signed API call after a hook changed one value). The replay appears as a new requestId in subsequent network_get_requests output.",
+        "operationId": "network_replay_xhr",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/network_network_replay_xhr"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Replay a captured XHR/fetch INSIDE the browser via CDP Network.replayXHR.",
         "tags": ["network"],
         "x-domain": "network"
       }
