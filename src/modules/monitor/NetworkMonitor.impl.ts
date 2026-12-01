@@ -394,7 +394,6 @@ export class NetworkMonitor implements NetworkMonitorLike {
     }
   }
 
-  // fallow-ignore-next-line unused-class-member -- read through the NetworkMonitorLike seam
   isCaptureExtraInfoEnabled(): boolean {
     return this.captureExtraInfo && this.networkEnabled;
   }
@@ -1015,12 +1014,10 @@ export class NetworkMonitor implements NetworkMonitorLike {
     };
   }
 
-  // fallow-ignore-next-line unused-class-member -- read through the NetworkMonitorLike seam
   getExtraInfo(requestId: string): NetworkExtraInfoRecord | undefined {
     return this.extraInfoRecords.get(requestId) ?? this.findPreservedExtraInfo(requestId);
   }
 
-  // fallow-ignore-next-line unused-class-member -- read through the NetworkMonitorLike seam
   listExtraInfo(filter?: {
     url?: string;
     limit?: number;
