@@ -11,7 +11,19 @@ import {
 } from './win32';
 
 const GUID_DEVINTERFACE_HID = '4d1e55b2-f16f-11cf-88cb-001111000030';
-const HIDP_STATUS_SUCCESS = 0x00110000;
+const HIDP_STATUS_SUCCESS = 0x0011_0000;
+/** HIDP_ERROR_CODES(0xC, 7) — returned when the caller's array is too small. */
+const HIDP_STATUS_BUFFER_TOO_SMALL = 0xc011_0007;
+
+/**
+ * Sizes from the Windows SDK headers (hidpi.h), x64 build. Both cap structs are
+ * 72 bytes: USAGE is a USHORT (hidusage.h), so `UsagePage u16@0` is followed by
+ * a single-byte `ReportID@2`, not a padded 4-byte field. Getting these wrong
+ * reads past the array the OS filled — the bug this constant pair guards.
+ */
+export const HIDP_CAPS_SIZE = 64;
+export const HIDP_VALUE_CAPS_SIZE = 72;
+export const HIDP_BUTTON_CAPS_SIZE = 72;
 
 let hid: LibraryHandle | null = null;
 let cfgmgr32: LibraryHandle | null = null;
@@ -149,29 +161,34 @@ export function enumerateHidReportDescriptors(maxDevices = 200): HidReportDescri
       if (!GetPreparsedData(handle, preparsedPtr)) continue;
       const preparsed = preparsedPtr.readBigUInt64LE(0);
       try {
-        // Empirical x64 HIDP_CAPS layout (verified against a live mouse):
-        //   UsagePage u16@0, Usage u16@2, InputReportByteLength u32@4,
-        //   OutputReportByteLength u32@8, FeatureReportByteLength u32@12,
-        //   Reserved u32[7] @16..43,
-        //   NumberLinkCollectionNodes u16@44, NumberInputButtonCaps u16@46,
-        //   NumberInputValueCaps u16@48, NumberOutputButtonCaps u16@50,
-        //   NumberOutputValueCaps u16@52, NumberFeatureButtonCaps u16@54,
-        //   NumberFeatureValueCaps u16@56.
-        const caps = Buffer.alloc(128);
+        // HIDP_CAPS (hidpi.h, x64, 64 bytes):
+        //   Usage u16@0, UsagePage u16@2,
+        //   InputReportByteLength u16@4, OutputReportByteLength u16@6,
+        //   FeatureReportByteLength u16@8,
+        //   Reserved u16[17] @10..43,
+        //   NumberLinkCollectionNodes u16@44,
+        //   NumberInputButtonCaps u16@46, NumberInputValueCaps u16@48,
+        //   NumberInputDataIndices u16@50,
+        //   NumberOutputButtonCaps u16@52, NumberOutputValueCaps u16@54,
+        //   NumberOutputDataIndices u16@56,
+        //   NumberFeatureButtonCaps u16@58, NumberFeatureValueCaps u16@60,
+        //   NumberFeatureDataIndices u16@62.
+        // All of these are USHORT — the report lengths are byte counts, not u32.
+        const caps = Buffer.alloc(HIDP_CAPS_SIZE);
         if (GetCaps(preparsed, caps) >>> 0 !== HIDP_STATUS_SUCCESS) continue;
         const inputButtonCount = caps.readUInt16LE(46);
         const inputValueCount = caps.readUInt16LE(48);
-        const outputButtonCount = caps.readUInt16LE(50);
-        const outputValueCount = caps.readUInt16LE(52);
+        const outputButtonCount = caps.readUInt16LE(52);
+        const outputValueCount = caps.readUInt16LE(54);
         results.push({
           instanceId: devicePath,
           descriptorHex: readRawReportDescriptor(handle),
           descriptorLength: 0,
-          usagePage: caps.readUInt16LE(0),
-          usage: caps.readUInt16LE(2),
-          inputReportByteLength: caps.readUInt32LE(4),
-          outputReportByteLength: caps.readUInt32LE(8),
-          featureReportByteLength: caps.readUInt32LE(12),
+          usage: caps.readUInt16LE(0),
+          usagePage: caps.readUInt16LE(2),
+          inputReportByteLength: caps.readUInt16LE(4),
+          outputReportByteLength: caps.readUInt16LE(6),
+          featureReportByteLength: caps.readUInt16LE(8),
           vendorId: hasAttributes ? attributes.readUInt16LE(4) : 0,
           productId: hasAttributes ? attributes.readUInt16LE(6) : 0,
           versionNumber: hasAttributes ? attributes.readUInt16LE(8) : 0,
@@ -207,66 +224,114 @@ function readRawReportDescriptor(handle: bigint): string {
   return result.output.subarray(0, result.bytesReturned).toString('hex');
 }
 
-/** HIDP_BUTTON_CAPS — 24 bytes. */
+type CapsCall = (type: number, caps: Buffer, written: Buffer, preparsed: bigint) => number;
+
+interface CapRecordArray {
+  buffer: Buffer;
+  count: number;
+}
+
+/**
+ * Shared driver for HidP_GetValueCaps / HidP_GetButtonCaps.
+ *
+ * Both take a USHORT in/out length: capacity on the way in, record count on the
+ * way out, with HIDP_STATUS_BUFFER_TOO_SMALL when the array was too small. The
+ * header count (HIDP_CAPS.NumberInput*Caps) is normally exact, but a stale
+ * count must never turn into an out-of-bounds read, so a too-small array
+ * retries with the size the OS reports and, failing that, doubles capacity.
+ */
+function readCapRecords(
+  getCaps: CapsCall,
+  preparsed: bigint,
+  reportType: number,
+  countHint: number,
+  structSize: number,
+): CapRecordArray | null {
+  let capacity = Math.min(Math.max(countHint, 1), 0xffff);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const buffer = Buffer.alloc(capacity * structSize);
+    const written = Buffer.alloc(2);
+    written.writeUInt16LE(capacity, 0); // in/out: capacity on input
+    const status = getCaps(reportType, buffer, written, preparsed) >>> 0;
+    if (status === HIDP_STATUS_SUCCESS) {
+      return { buffer, count: Math.min(written.readUInt16LE(0), capacity) };
+    }
+    if (status !== HIDP_STATUS_BUFFER_TOO_SMALL) return null;
+    const required = written.readUInt16LE(0);
+    const next = required > capacity ? required : capacity * 2;
+    if (next > 0xffff) return null;
+    capacity = next;
+  }
+  return null;
+}
+
+/**
+ * HIDP_BUTTON_CAPS — 72 bytes (hidpi.h/x64). The usage range lives in the
+ * trailing union at +56/+58, not directly after ReportID: U16@0 UsagePage,
+ * U8@2 ReportID, U8@3 IsAlias, U16@4 BitField, U16@6 LinkCollection,
+ * U16@8 LinkUsage, U16@10 LinkUsagePage, U8@12..15 range/absolute flags,
+ * U16@16 ReportCount, U16@18 Reserved2, U32@20..55 Reserved[9],
+ * union @56 { UsageMin/UsageMax | Usage }.
+ */
 function readButtonCaps(
-  getButtonCaps: (type: number, caps: Buffer, written: Buffer, preparsed: bigint) => number,
+  getButtonCaps: CapsCall,
   preparsed: bigint,
   reportType: number,
   count: number,
 ): HidButtonCap[] {
   if (count <= 0) return [];
-  // Same slack rationale as readValueCaps.
-  const buffer = Buffer.alloc(count * 24 + 64);
-  const written = Buffer.alloc(2);
-  written.writeUInt16LE(count, 0); // in/out: capacity on input
-  const status = getButtonCaps(reportType, buffer, written, preparsed) >>> 0;
-  if (status !== HIDP_STATUS_SUCCESS) return [];
+  const records = readCapRecords(
+    getButtonCaps,
+    preparsed,
+    reportType,
+    count,
+    HIDP_BUTTON_CAPS_SIZE,
+  );
+  if (!records) return [];
   const buttons: HidButtonCap[] = [];
-  for (let index = 0; index < written.readUInt16LE(0); index += 1) {
-    const base = index * 24;
+  for (let index = 0; index < records.count; index += 1) {
+    const base = index * HIDP_BUTTON_CAPS_SIZE;
     buttons.push({
-      usagePage: buffer.readUInt16LE(base),
-      usageMin: buffer.readUInt16LE(base + 8),
-      usageMax: buffer.readUInt16LE(base + 10),
-      reportId: buffer[base + 2] ?? 0,
+      usagePage: records.buffer.readUInt16LE(base),
+      usageMin: records.buffer.readUInt16LE(base + 56),
+      usageMax: records.buffer.readUInt16LE(base + 58),
+      reportId: records.buffer[base + 2] ?? 0,
     });
   }
   return buttons;
 }
 
 /**
- * HIDP_VALUE_CAPS — 56-byte stride, layout empirically calibrated against a
- * live mouse (page 1 / usage 0x30 X-axis verified for the usage fields at
- * +8/+10 and BitSize at +38). The DDK's own alignment makes some reserved
- * bytes shift between HID stacks; treat numeric fields as best-effort and
- * rely on `descriptorHex` when the raw descriptor IOCTL is permitted.
+ * HIDP_VALUE_CAPS — 72 bytes (hidpi.h/x64). Same prefix as HIDP_BUTTON_CAPS
+ * through the IsAbsolute flag at +15, then:
+ *   U16@18 BitSize, U16@20 ReportCount, U16@22..31 Reserved2[5],
+ *   U32@32 UnitsExp, U32@36 Units,
+ *   I32@40 LogicalMin, I32@44 LogicalMax,
+ *   I32@48 PhysicalMin, I32@52 PhysicalMax,
+ *   union @56 { UsageMin u16@56 / UsageMax u16@58 | Usage u16@56 },
+ *   StringMin/Max u16@60/62, DesignatorMin/Max u16@64/66,
+ *   DataIndexMin/Max u16@68/70.
  */
 function readValueCaps(
-  getValueCaps: (type: number, caps: Buffer, written: Buffer, preparsed: bigint) => number,
+  getValueCaps: CapsCall,
   preparsed: bigint,
   reportType: number,
   count: number,
 ): HidValueCap[] {
   if (count <= 0) return [];
-  // +64 bytes slack: the OS caps-array writer needs headroom past the exact
-  // count*size on some preparsed structures (observed access violation
-  // without it on a 17-cap digitizer).
-  const buffer = Buffer.alloc(count * 56 + 64);
-  const written = Buffer.alloc(2);
-  written.writeUInt16LE(count, 0); // in/out: capacity on input
-  const status = getValueCaps(reportType, buffer, written, preparsed) >>> 0;
-  if (status !== HIDP_STATUS_SUCCESS) return [];
+  const records = readCapRecords(getValueCaps, preparsed, reportType, count, HIDP_VALUE_CAPS_SIZE);
+  if (!records) return [];
   const values: HidValueCap[] = [];
-  for (let index = 0; index < written.readUInt16LE(0); index += 1) {
-    const base = index * 56;
+  for (let index = 0; index < records.count; index += 1) {
+    const base = index * HIDP_VALUE_CAPS_SIZE;
     values.push({
-      usagePage: buffer.readUInt16LE(base),
-      usageMin: buffer.readUInt16LE(base + 8),
-      usageMax: buffer.readUInt16LE(base + 10),
-      logicalMin: buffer.readInt32LE(base + 16),
-      logicalMax: buffer.readInt32LE(base + 20),
-      bitSize: buffer.readUInt16LE(base + 38),
-      reportId: buffer[base + 2] ?? 0,
+      usagePage: records.buffer.readUInt16LE(base),
+      usageMin: records.buffer.readUInt16LE(base + 56),
+      usageMax: records.buffer.readUInt16LE(base + 58),
+      logicalMin: records.buffer.readInt32LE(base + 40),
+      logicalMax: records.buffer.readInt32LE(base + 44),
+      bitSize: records.buffer.readUInt16LE(base + 18),
+      reportId: records.buffer[base + 2] ?? 0,
     });
   }
   return values;
