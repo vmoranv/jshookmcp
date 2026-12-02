@@ -32,6 +32,20 @@ export interface MemoryScanResult {
     patternLength: number;
     resultsFound: number;
   };
+  /**
+   * Scan coverage, forwarded from the native scanner. Absent on backends that
+   * cannot report it (the PowerShell fallback), so a missing value means
+   * "unknown", never "zero regions scanned".
+   */
+  coverage?: MemoryScanCoverage;
+}
+
+export interface MemoryScanCoverage {
+  regionsConsidered: number;
+  regionsScanned: number;
+  regionsSkipped: number;
+  bytesScanned: number;
+  resultsTruncated: number;
 }
 
 export interface MemoryRegion {

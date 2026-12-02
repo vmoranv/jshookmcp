@@ -22,6 +22,7 @@ import { MemoryProtection } from './platform/types.js';
 import type { MemoryRegionInfo } from './platform/types.js';
 import type {
   MemoryRegion,
+  MemoryScanCoverage,
   ModuleInfo,
   NativeMemoryReadResult,
   NativeMemoryScanResult,
@@ -311,6 +312,13 @@ export class NativeMemoryManager {
       const readableRegions: Array<{ baseAddress: bigint; regionSize: number }> = [];
       const handle = this.provider.openProcess(pid, false);
       let regionMatches: bigint[][] = [];
+      const coverage: MemoryScanCoverage = {
+        regionsConsidered: 0,
+        regionsScanned: 0,
+        regionsSkipped: 0,
+        bytesScanned: 0,
+        resultsTruncated: 0,
+      };
 
       try {
         const bulk = this.provider.enumerateRegions?.(handle);
@@ -345,29 +353,38 @@ export class NativeMemoryManager {
         }
 
         const providerRef = this.provider;
-        regionMatches = await Promise.all(
+        const regionResults = await Promise.all(
           readableRegions.map((region) =>
-            cpuLimit(async () => {
+            cpuLimit(async (): Promise<{ matches: bigint[]; bytesScanned: number }> => {
               try {
-                return await scanRegionInChunks(
+                const matches = await scanRegionInChunks(
                   region,
                   patternBytes,
                   mask,
                   async (addr, size) => (await providerRef.readMemory(handle, addr, size)).data,
                 );
+                return { matches, bytesScanned: region.regionSize };
               } catch {
-                // Skip unreadable regions
-                return [];
+                // Skip unreadable regions, but record that we did: a zero-hit
+                // scan over skipped regions is not evidence of absence.
+                return { matches: [], bytesScanned: 0 };
               }
             }),
           ),
         );
+        regionMatches = regionResults.map((entry) => entry.matches);
+        coverage.regionsConsidered = readableRegions.length;
+        coverage.regionsScanned = regionResults.filter((entry) => entry.bytesScanned > 0).length;
+        coverage.regionsSkipped = coverage.regionsConsidered - coverage.regionsScanned;
+        coverage.bytesScanned = regionResults.reduce((sum, entry) => sum + entry.bytesScanned, 0);
       } finally {
         this.provider.closeProcess(handle);
       }
 
       const addresses: string[] = [];
+      let totalMatches = 0;
       for (const matches of regionMatches) {
+        totalMatches += matches.length;
         for (const foundAddr of matches) {
           addresses.push(`0x${foundAddr.toString(16).toUpperCase()}`);
           if (addresses.length >= maxResults) {
@@ -379,6 +396,7 @@ export class NativeMemoryManager {
           break;
         }
       }
+      coverage.resultsTruncated = Math.max(0, totalMatches - addresses.length);
 
       return {
         success: true,
@@ -387,6 +405,7 @@ export class NativeMemoryManager {
           patternLength: patternBytes.length,
           resultsFound: addresses.length,
         },
+        coverage,
       };
     } catch (error) {
       logger.error('Native memory scan failed', {

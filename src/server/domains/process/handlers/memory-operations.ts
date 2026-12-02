@@ -288,6 +288,17 @@ export class MemoryOperationHandlers {
           pattern,
           patternType,
           platform: this.platform,
+          stats: result.stats,
+          // Coverage is only reported by the native scanner. Its absence means
+          // the scan ran on the PowerShell fallback, which cannot count regions
+          // — say so instead of letting a zero-hit result read as proof of
+          // absence.
+          coverage: result.coverage ?? null,
+          coverageAvailable: result.coverage !== undefined,
+          coverageHint:
+            result.coverage === undefined && result.success
+              ? 'Scan coverage is unavailable on this backend (PowerShell fallback): a zero-hit result is not evidence that the pattern is absent.'
+              : undefined,
         },
       });
     } catch (error) {
@@ -446,6 +457,9 @@ export class MemoryOperationHandlers {
 
       return this.jsonResponse({
         ...result,
+        // Echo the resolved pid: on the auto-discovery path the caller omitted
+        // it, and without this the address map cannot be tied back to a process.
+        pid,
         regions: listed,
         count: listed.length,
         truncation: {
