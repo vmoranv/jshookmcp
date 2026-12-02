@@ -96,13 +96,12 @@ describe('ProcessManager (Windows) - coverage expansion', () => {
   // --- findProcesses ---
 
   describe('findProcesses', () => {
-    it('handles JSON.parse error gracefully', async () => {
-      // Mock stdout to be valid JSON but JSON.parse in the code throws
+    it('surfaces malformed JSON as an enumeration failure', async () => {
+      // Malformed PowerShell output means the enumeration itself failed; it must
+      // not be laundered into an empty process list.
       state.execAsync.mockResolvedValue({ stdout: '[invalid', stderr: '' });
       const manager = new ProcessManager();
-      const results = await manager.findProcesses('test');
-      // Should fall to catch and return []
-      expect(results).toEqual([]);
+      await expect(manager.findProcesses('test')).rejects.toThrow(/Failed to enumerate processes/);
     });
 
     it('refreshes the shared snapshot after TTL expiry (name change visible)', async () => {

@@ -44,6 +44,12 @@ export interface MemoryScanCoverage {
   regionsConsidered: number;
   regionsScanned: number;
   regionsSkipped: number;
+  /**
+   * Regions read only in part (a chunk read failed or came back short). Their
+   * bytes still count toward `bytesScanned`, but a zero-hit result there is
+   * weaker evidence than a fully covered region.
+   */
+  regionsIncomplete: number;
   bytesScanned: number;
   resultsTruncated: number;
 }

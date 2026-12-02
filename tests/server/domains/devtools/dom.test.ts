@@ -326,9 +326,13 @@ describe('devtools_get_event_listeners', () => {
     expect(payload.success).toBe(true);
     expect(payload.nodeId).toBe(99);
     const methods = fake.send.mock.calls.map((invocation) => invocation[0]);
-    expect(methods.indexOf('DOM.getDocument')).toBeLessThan(
-      methods.indexOf('DOM.pushNodesByBackendIdsToFrontend'),
-    );
+    // indexOf() is -1 for a missing call, and -1 < 0 would satisfy the
+    // ordering assertion without either method having run — pin presence first.
+    const documentIndex = methods.indexOf('DOM.getDocument');
+    const bridgeIndex = methods.indexOf('DOM.pushNodesByBackendIdsToFrontend');
+    expect(documentIndex).toBeGreaterThanOrEqual(0);
+    expect(bridgeIndex).toBeGreaterThanOrEqual(0);
+    expect(documentIndex).toBeLessThan(bridgeIndex);
   });
 
   it('reports NOT_FOUND when CDP cannot expose a document root', async () => {

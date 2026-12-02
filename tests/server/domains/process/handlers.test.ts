@@ -133,6 +133,26 @@ describe('ProcessToolHandlers', () => {
     expect(commandLine.length).toBeLessThan(650);
   });
 
+  it('redacts credential switches before returning a command line', async () => {
+    pm.findProcesses.mockResolvedValue([
+      {
+        pid: 30,
+        name: 'svc.exe',
+        executablePath: 'C:/svc.exe',
+        commandLine: 'C:/svc.exe --type=renderer --password=hunter2 --token abcd1234',
+      },
+    ]);
+
+    const body = parseJson<ProcessFindResponse>(await handlers.handleProcessFindTool({}));
+    const commandLine = String(body.processes?.[0]?.commandLine ?? '');
+
+    expect(commandLine).toContain('--type=renderer');
+    expect(commandLine).toContain('--password=[REDACTED]');
+    expect(commandLine).toContain('--token [REDACTED]');
+    expect(commandLine).not.toContain('hunter2');
+    expect(commandLine).not.toContain('abcd1234');
+  });
+
   it('still validates a non-string pattern', async () => {
     const body = parseJson<Record<string, unknown>>(
       await handlers.handleProcessFindTool({ pattern: 42 }),

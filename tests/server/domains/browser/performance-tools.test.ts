@@ -331,6 +331,127 @@ describe('P0: browser_resource_timing', () => {
     expect(res.diagnostics?.reason).toBeUndefined();
   });
 
+  it('keeps a same-origin zero-byte resource in the TTFB average', async () => {
+    const { handleBrowserResourceTiming } = await autoImport();
+    // `Cache-Control: no-store` on a same-origin resource reports all three
+    // size fields as 0 while its timing phases stay real. Zero sizes alone
+    // are not the masking signal — this row is a genuine sample.
+    const resources = [
+      {
+        name: buildTestUrl('example', { path: 'api/session' }),
+        initiatorType: 'fetch',
+        origin: TEST_URLS.root,
+        sameOrigin: true,
+        startTime: 12,
+        transferSize: 0,
+        encodedBodySize: 0,
+        decodedBodySize: 0,
+        dns: 0,
+        connect: 0,
+        ttfb: 42,
+        download: 7,
+      },
+    ];
+    const evaluate = vi.fn<EvaluateFn>(async () => resources);
+    const collector = createCodeCollectorMock({
+      getActivePage: vi.fn(async () => createPageMock({ evaluate })),
+    });
+
+    const res = parseJson<ResourceTimingResponse>(
+      await handleBrowserResourceTiming({ collector }, {}),
+    );
+
+    expect(res.totalTransferSize).toBe(0);
+    expect(res.avgTtfbMs).toBe(42);
+    expect(res.diagnostics).toMatchObject({
+      timingSamples: 1,
+      maskedResources: 0,
+      crossOriginResources: 0,
+      timingMasked: false,
+    });
+    expect(res.diagnostics?.reason).toBeUndefined();
+    expect(res.diagnostics?.note).toBeUndefined();
+  });
+
+  it('classifies origin inside the page snippet from the resource name', async () => {
+    const { handleBrowserResourceTiming } = await autoImport();
+    // Exercise the real in-page classifier: every other test mocks the whole
+    // evaluate() result, so a broken `new URL(name, pageOrigin)` would never
+    // show up. The snippet must derive origin/sameOrigin from `e.name`.
+    const entries = [
+      {
+        name: `${TEST_URLS.root}/own.js`,
+        initiatorType: 'script',
+        startTime: 5,
+        duration: 30,
+        transferSize: 0,
+        encodedBodySize: 0,
+        decodedBodySize: 0,
+        domainLookupStart: 0,
+        domainLookupEnd: 0,
+        connectStart: 0,
+        connectEnd: 0,
+        secureConnectionStart: 0,
+        requestStart: 10,
+        responseStart: 25,
+        responseEnd: 35,
+      },
+      {
+        name: buildTestUrl('cdn.other', { path: 'lib.js' }),
+        initiatorType: 'script',
+        startTime: 6,
+        duration: 20,
+        transferSize: 0,
+        encodedBodySize: 0,
+        decodedBodySize: 0,
+        domainLookupStart: 0,
+        domainLookupEnd: 0,
+        connectStart: 0,
+        connectEnd: 0,
+        secureConnectionStart: 0,
+        requestStart: 0,
+        responseStart: 0,
+        responseEnd: 0,
+      },
+    ];
+    vi.stubGlobal('location', { origin: TEST_URLS.root });
+    vi.stubGlobal('performance', { getEntriesByType: () => entries });
+    try {
+      const page = createPageMock({
+        evaluate: (async (fn: EvaluateFn, ...callArgs: unknown[]) =>
+          // The page snippet takes no arguments here, so spreading is sound at
+          // runtime; `EvaluateFn` just is not declared variadic.
+          await (fn as (...args: unknown[]) => unknown)(...callArgs)) as never,
+      });
+      const collector = createCodeCollectorMock({ getActivePage: vi.fn(async () => page) });
+
+      const res = parseJson<ResourceTimingResponse>(
+        await handleBrowserResourceTiming({ collector }, {}),
+      );
+
+      expect(res.resources?.[0]).toMatchObject({
+        origin: TEST_URLS.root,
+        sameOrigin: true,
+        ttfb: 15,
+        download: 10,
+      });
+      expect(res.resources?.[1]).toMatchObject({
+        origin: buildTestUrl('cdn.other'),
+        sameOrigin: false,
+        ttfb: 0,
+      });
+      // Same-origin row has real timings -> kept; cross-origin row is masked.
+      expect(res.avgTtfbMs).toBe(15);
+      expect(res.diagnostics).toMatchObject({
+        timingSamples: 1,
+        maskedResources: 1,
+        crossOriginResources: 1,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('passes includeServerTiming through to the page snippet', async () => {
     const { handleBrowserResourceTiming } = await autoImport();
     const evaluate = vi.fn<EvaluateFn>(async () => []);

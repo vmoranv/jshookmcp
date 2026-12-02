@@ -550,6 +550,7 @@ describe('NativeMemoryManager extended', () => {
         regionsConsidered: 1,
         regionsScanned: 1,
         regionsSkipped: 0,
+        regionsIncomplete: 0,
         bytesScanned: 6,
         resultsTruncated: 0,
       });
@@ -608,6 +609,9 @@ describe('NativeMemoryManager extended', () => {
         regionsConsidered: 2,
         regionsScanned: 1,
         regionsSkipped: 1,
+        // The failed region is counted both as skipped (zero bytes) and as
+        // incomplete (the scan over it stopped partway).
+        regionsIncomplete: 1,
         bytesScanned: 8,
       });
     });

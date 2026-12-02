@@ -34,6 +34,13 @@ export interface MemoryScanCoverage {
   regionsScanned: number;
   /** Regions dropped because the read threw (protection / unmapped pages). */
   regionsSkipped: number;
+  /**
+   * Regions that were entered but not fully read — a chunk read threw, or the
+   * provider returned fewer bytes than requested. Their bytes still count
+   * toward `bytesScanned`, but the region was only partially covered, so a
+   * zero-hit result over an incomplete region proves less than it appears to.
+   */
+  regionsIncomplete: number;
   /** Bytes actually read and compared. */
   bytesScanned: number;
   /** Number of matched addresses dropped by the result cap. */

@@ -68,6 +68,8 @@ interface ValueRecord {
   logicalMax: number;
   usageMin: number;
   usageMax: number;
+  /** IsRange @+12; defaults to true (the UsageMin/UsageMax union member). */
+  isRange?: boolean;
 }
 
 interface ButtonRecord {
@@ -75,6 +77,8 @@ interface ButtonRecord {
   reportId: number;
   usageMin: number;
   usageMax: number;
+  /** IsRange @+12; defaults to true (the UsageMin/UsageMax union member). */
+  isRange?: boolean;
 }
 
 interface CapsFields {
@@ -101,6 +105,7 @@ const DEFAULT_CAPS: CapsFields = {
 function writeValueRecord(buffer: Buffer, base: number, record: ValueRecord): void {
   buffer.writeUInt16LE(record.usagePage, base + 0);
   buffer.writeUInt8(record.reportId, base + 2);
+  buffer.writeUInt8(record.isRange === false ? 0 : 1, base + 12);
   buffer.writeUInt16LE(record.bitSize, base + 18);
   buffer.writeUInt16LE(1, base + 20); // ReportCount
   buffer.writeInt32LE(record.logicalMin, base + 40);
@@ -113,6 +118,7 @@ function writeValueRecord(buffer: Buffer, base: number, record: ValueRecord): vo
 function writeButtonRecord(buffer: Buffer, base: number, record: ButtonRecord): void {
   buffer.writeUInt16LE(record.usagePage, base + 0);
   buffer.writeUInt8(record.reportId, base + 2);
+  buffer.writeUInt8(record.isRange === false ? 0 : 1, base + 12);
   buffer.writeUInt16LE(record.usageMin, base + 56);
   buffer.writeUInt16LE(record.usageMax, base + 58);
 }
@@ -292,6 +298,52 @@ describe('enumerateHidReportDescriptors', () => {
         usageMin: 0x00c8,
         usageMax: 0x00c8,
       },
+    ]);
+  });
+
+  it('reads the single Usage member when IsRange is clear', () => {
+    // Most HID descriptors emit one HIDP_*_CAPS per usage with IsRange = 0;
+    // the bytes at +58 are then not a UsageMax, they are whatever the next
+    // union member (or padding) happens to hold.
+    installFfi({
+      caps: { inputValueCount: 2, inputButtonCount: 2 },
+      valueRecords: [
+        {
+          usagePage: 0x0001,
+          reportId: 1,
+          bitSize: 16,
+          logicalMin: 0,
+          logicalMax: 32767,
+          usageMin: 0x0030,
+          usageMax: 0xffff,
+          isRange: false,
+        },
+        {
+          usagePage: 0x0001,
+          reportId: 1,
+          bitSize: 16,
+          logicalMin: 0,
+          logicalMax: 32767,
+          usageMin: 0x0031,
+          usageMax: 0xffff,
+          isRange: false,
+        },
+      ],
+      buttonRecords: [
+        { usagePage: 0x0009, reportId: 2, usageMin: 0x0001, usageMax: 0xffff, isRange: false },
+        { usagePage: 0x0009, reportId: 2, usageMin: 0x0005, usageMax: 0xffff, isRange: false },
+      ],
+    });
+
+    const [descriptor] = enumerateHidReportDescriptors();
+
+    expect(descriptor?.inputValueCaps.map((cap) => [cap.usageMin, cap.usageMax])).toEqual([
+      [0x0030, 0x0030],
+      [0x0031, 0x0031],
+    ]);
+    expect(descriptor?.inputButtonCaps.map((cap) => [cap.usageMin, cap.usageMax])).toEqual([
+      [0x0001, 0x0001],
+      [0x0005, 0x0005],
     ]);
   });
 

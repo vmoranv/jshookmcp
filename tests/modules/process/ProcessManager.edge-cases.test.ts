@@ -85,11 +85,12 @@ describe('ProcessManager — edge cases', () => {
   // --- findProcesses edge cases ---
 
   describe('findProcesses', () => {
-    it('returns empty array on command execution error', async () => {
+    it('rethrows on command execution error instead of reporting an empty list', async () => {
       state.execAsync.mockRejectedValue(new Error('PowerShell not found'));
       const manager = new ProcessManager();
-      const results = await manager.findProcesses('chrome');
-      expect(results).toEqual([]);
+      await expect(manager.findProcesses('chrome')).rejects.toThrow(
+        /Failed to enumerate processes: PowerShell not found/,
+      );
     });
 
     it('returns empty array for empty stdout', async () => {

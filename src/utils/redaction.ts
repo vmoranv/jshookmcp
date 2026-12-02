@@ -66,6 +66,83 @@ export function redactSensitiveString(value: string): string {
   return redacted;
 }
 
+/**
+ * Switch names whose value is a credential when they appear in a command line.
+ * Reuses `SENSITIVE_KEY_WORDS` plus a few forms that only make sense for argv
+ * (`--pwd`, `--pass`, `--access-key`, `--secret-key`). Matched word-wise (and
+ * pairwise, so `apiKey` → `api` + `key` → `apikey` still matches), which
+ * leaves `--max-tokens` alone (`tokens` is not `token`).
+ */
+const SENSITIVE_ARGV_WORDS: ReadonlySet<string> = new Set([
+  ...SENSITIVE_KEY_WORDS,
+  'pass',
+  'pwd',
+  'accesskey',
+  'secretkey',
+]);
+
+/**
+ * Redact credential-bearing arguments from a command line.
+ *
+ * `process_list` / `process_find` return command lines for *every* matching
+ * process, so a single `--password=…` or `--token …` in one long-lived service
+ * hands the secret to any caller. Truncation is no defence — the prefix is
+ * exactly the part that is kept.
+ *
+ * Handles `--name=value`, `--name value`, `/name:value` and `-name value`.
+ * Only the value is replaced; the switch stays, so the command line remains
+ * useful for classification (`--type=renderer` etc.).
+ */
+export function redactCommandLineArgs(commandLine: string): string {
+  const tokens = commandLine.split(/(\s+)/);
+  const out: string[] = [];
+  let redactNext = false;
+
+  for (const token of tokens) {
+    if (token.trim() === '') {
+      out.push(token);
+      continue;
+    }
+    if (redactNext) {
+      out.push(REDACTED);
+      redactNext = false;
+      continue;
+    }
+
+    const flagMatch = /^(--?|\/)([^=:]+)([=:])(.*)$/.exec(token);
+    if (flagMatch) {
+      const [, prefix = '', name = '', separator = '', value = ''] = flagMatch;
+      if (isSensitiveArgvName(name)) {
+        out.push(`${prefix}${name}${separator}${value.length > 0 ? REDACTED : value}`);
+      } else {
+        out.push(token);
+      }
+      continue;
+    }
+
+    if (/^(--?|\/)/.test(token) && isSensitiveArgvName(token.replace(/^(--?|\/)/, ''))) {
+      out.push(token);
+      redactNext = true;
+      continue;
+    }
+
+    out.push(token);
+  }
+
+  return out.join('');
+}
+
+function isSensitiveArgvName(name: string): boolean {
+  const words = splitKeyWords(name);
+  if (words.some((word) => SENSITIVE_ARGV_WORDS.has(word))) return true;
+  // `--apiKey` / `--access-key` split into `['api', 'key']` / `['access',
+  // 'key']`, so the compounds in the set only match after rejoining a pair.
+  for (let i = 0; i + 1 < words.length; i += 1) {
+    if (SENSITIVE_ARGV_WORDS.has(`${words[i]}${words[i + 1]}`)) return true;
+  }
+  return false;
+}
+
 export function sensitiveJsonReplacer(key: string, value: unknown): unknown {
   if (isSensitiveKey(key)) return REDACTED;
   if (typeof value === 'string') return redactSensitiveString(value);

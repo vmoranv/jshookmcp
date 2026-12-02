@@ -45,6 +45,8 @@ interface RegionRecord {
   size?: unknown;
   state?: unknown;
   protection?: unknown;
+  /** macOS `vmmap` names the field `protect` ('rw-'), not `protection`. */
+  protect?: unknown;
   isReadable?: unknown;
   isExecutable?: unknown;
   type?: unknown;
@@ -55,17 +57,33 @@ function readRegionSize(region: RegionRecord): number {
   return Number.isFinite(size) && size > 0 ? size : 0;
 }
 
-/** Native states are COMMITTED/RESERVED/FREE; PowerShell uses COMMIT/RESERVE/FREE. */
+function readRegionProtection(region: RegionRecord): string {
+  if (typeof region.protection === 'string') return region.protection;
+  if (typeof region.protect === 'string') return region.protect;
+  return '';
+}
+
+/**
+ * Native states are COMMITTED/RESERVED/FREE; PowerShell uses COMMIT/RESERVE/FREE.
+ * macOS `vmmap` reports no state at all — it lists mapped regions and marks the
+ * unmapped gaps with an all-dash protection string, so that is the only signal
+ * available. Without this branch every Darwin row would be UNKNOWN and a state
+ * filter would return an empty list.
+ */
 function regionState(region: RegionRecord): string {
-  if (typeof region.state !== 'string') return 'UNKNOWN';
+  if (typeof region.state !== 'string') {
+    if (typeof region.protect === 'string') {
+      return /^[-?]+$/.test(region.protect) ? 'FREE' : 'COMMITTED';
+    }
+    return 'UNKNOWN';
+  }
   const state = region.state.toUpperCase();
   return state === 'COMMIT' ? 'COMMITTED' : state === 'RESERVE' ? 'RESERVED' : state;
 }
 
 function isExecutableRegion(region: RegionRecord): boolean {
   if (region.isExecutable === true) return true;
-  const protection = typeof region.protection === 'string' ? region.protection : '';
-  return /X/i.test(protection);
+  return /X/i.test(readRegionProtection(region));
 }
 
 interface RegionSummary {
@@ -109,8 +127,13 @@ function summarizeRegions(
     if (executable) summary.executableRegions += 1;
     if (region.isReadable === true) summary.readableRegions += 1;
 
-    const protection = typeof region.protection === 'string' ? region.protection : '';
-    if (executable && /W/.test(protection)) {
+    // Protection strings are not consistently cased across backends: Win32
+    // reports 'PAGE_EXECUTE_READWRITE' while Linux /proc maps and macOS vmmap
+    // give the shorthand 'rwxp' / 'rwx'. Case-sensitive 'W' misses every
+    // non-Windows W+X mapping, which silently under-reports the one category
+    // an attacker most cares about. Darwin also names the field `protect`.
+    const protection = readRegionProtection(region);
+    if (executable && /W/i.test(protection)) {
       summary.writableExecutableRegions += 1;
     }
   }
@@ -289,15 +312,16 @@ export class MemoryOperationHandlers {
           patternType,
           platform: this.platform,
           stats: result.stats,
-          // Coverage is only reported by the native scanner. Its absence means
-          // the scan ran on the PowerShell fallback, which cannot count regions
-          // — say so instead of letting a zero-hit result read as proof of
-          // absence.
+          // Coverage comes from the native scanner. Its absence means the scan
+          // ran on a backend that cannot count regions — say so instead of
+          // letting a zero-hit result read as proof of absence. Which fallback
+          // that is depends on the platform (the PowerShell enumerator is
+          // Windows-only), so the hint stays backend-neutral.
           coverage: result.coverage ?? null,
           coverageAvailable: result.coverage !== undefined,
           coverageHint:
             result.coverage === undefined && result.success
-              ? 'Scan coverage is unavailable on this backend (PowerShell fallback): a zero-hit result is not evidence that the pattern is absent.'
+              ? 'Scan coverage is unavailable on this backend: a zero-hit result is not evidence that the pattern is absent.'
               : undefined,
         },
       });
@@ -452,7 +476,12 @@ export class MemoryOperationHandlers {
         return includeFree || state !== 'FREE';
       });
 
-      const truncated = selected.length > maxRegions;
+      // Two independent caps can cut the list: the enumerator (the PowerShell
+      // walker stops at MEMORY_ENUM_REGIONS_RETURN_LIMIT / MEMORY_SCAN_MAX_REGIONS)
+      // and the handler's own maxRegions slice. Reporting only the second one
+      // makes a source-capped enumeration look like the complete address map.
+      const sourceTruncated = result.truncated === true;
+      const truncated = selected.length > maxRegions || sourceTruncated;
       const listed = truncated ? selected.slice(0, maxRegions) : selected;
 
       return this.jsonResponse({
@@ -466,7 +495,12 @@ export class MemoryOperationHandlers {
           truncated,
           matchedRegions: selected.length,
           maxRegions,
-          hint: truncated ? 'Narrow with state / executableOnly, or raise maxRegions.' : undefined,
+          sourceTruncated,
+          hint: sourceTruncated
+            ? 'The region enumerator hit its own source limit, so summary totals cover only the regions it returned. Narrow with state / executableOnly.'
+            : truncated
+              ? 'Narrow with state / executableOnly, or raise maxRegions.'
+              : undefined,
         },
         summary: summarizeRegions(regions, listed.length, truncated),
         filters: {

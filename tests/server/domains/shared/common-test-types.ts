@@ -124,6 +124,8 @@ export interface MemoryListRegionsResponse extends BaseResponse {
     truncated: boolean;
     matchedRegions: number;
     maxRegions: number;
+    /** Set when the enumerator hit its own cap, not just the handler slice. */
+    sourceTruncated: boolean;
     hint?: string;
   };
   summary?: {

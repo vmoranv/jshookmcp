@@ -56,7 +56,7 @@ vi.mock('@src/utils/logger', () => ({
 }));
 
 import { ProcessManager } from '@modules/process/ProcessManager';
-import { PROCESS_EXEC_MAX_BUFFER_BYTES } from '@src/constants';
+import { PROCESS_EXEC_MAX_BUFFER_BYTES, PROCESS_EXEC_TIMEOUT_MS } from '@src/constants';
 import { mockAs } from '../../test-utils';
 
 function createSpawnChild(pid = 9999) {
@@ -181,7 +181,11 @@ describe('ProcessManager', () => {
     // (a missing space would concatenate the -ErrorAction value with Select-Object).
     const [command, options] = state.execAsync.mock.calls[0] as [string, unknown];
     expect(command).toContain('-State Listen -ErrorAction SilentlyContinue Select-Object -First 1');
-    expect(options).toEqual({ maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES, windowsHide: true });
+    expect(options).toEqual({
+      maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
+      windowsHide: true,
+      timeout: PROCESS_EXEC_TIMEOUT_MS,
+    });
     vi.useRealTimers();
   });
 
@@ -244,7 +248,11 @@ describe('ProcessManager', () => {
     const [command, options] = state.execAsync.mock.calls[0] as [string, unknown];
     expect(command).toContain('-ErrorAction SilentlyContinue Select-Object LocalPort');
     expect(command).toContain('Get-NetTCPConnection -OwningProcess 77');
-    expect(options).toEqual({ maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES, windowsHide: true });
+    expect(options).toEqual({
+      maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
+      windowsHide: true,
+      timeout: PROCESS_EXEC_TIMEOUT_MS,
+    });
   });
 
   it.each([

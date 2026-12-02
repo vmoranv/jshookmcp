@@ -2,6 +2,7 @@
  * Shared types, interfaces and standalone helper functions for the process domain.
  */
 
+import { redactCommandLineArgs } from '@utils/redaction';
 import type { AuditEntry } from '@modules/process/memory/AuditTrail';
 
 // Re-export for consumers
@@ -140,14 +141,18 @@ const PROCESS_FIND_COMMAND_LINE_MAX = 512;
  * and the executable path both live in the first few hundred characters, so a
  * cut tail loses only flag noise — but say so, rather than silently returning
  * a prefix that looks complete.
+ *
+ * Credentials are redacted *before* truncation: list output covers every
+ * matching process, and the kept prefix is where a `--password=` sits.
  */
 export function truncateCommandLine(
   value: string | undefined,
   max = PROCESS_FIND_COMMAND_LINE_MAX,
 ): string | undefined {
   if (typeof value !== 'string' || value.length === 0) return undefined;
-  if (value.length <= max) return value;
-  return `${value.slice(0, max)}…(${value.length - max} more chars; use process_get for the full command line)`;
+  const safe = redactCommandLineArgs(value);
+  if (safe.length <= max) return safe;
+  return `${safe.slice(0, max)}…(${safe.length - max} more chars; use process_get for the full command line)`;
 }
 
 export function normalizeBinaryEncoding(

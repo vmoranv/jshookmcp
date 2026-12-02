@@ -70,13 +70,38 @@ interface TypeProfileScript {
 }
 
 /**
- * A timing row is masked when the browser withheld every size field — that is
- * what a cross-origin response without Timing-Allow-Origin yields, and its
- * `ttfb` computes to 0 rather than being absent. Averaging those zeros would
- * report a fake perfect TTFB.
+ * A timing row is masked when the browser withheld every size field AND the
+ * response is cross-origin OR its measured timings are all zero. That is what
+ * a cross-origin response without Timing-Allow-Origin yields: the size fields
+ * are forced to 0 and the phase deltas collapse to 0, so `ttfb` computes to a
+ * fake 0 rather than being absent. Averaging those zeros would report a
+ * perfect TTFB.
+ *
+ * The three-size-fields test alone is NOT sufficient: a same-origin resource
+ * served with `Cache-Control: no-store` legitimately reports
+ * `transferSize/encodedBodySize/decodedBodySize === 0` (Chromium's
+ * "No timing allowed" / zero-length paths) while its timing deltas stay real
+ * and measurable. Those rows are genuine samples and must stay in the average.
  */
 function isMaskedTimingRow(row: Record<string, unknown>): boolean {
-  return row.transferSize === 0 && row.encodedBodySize === 0 && row.decodedBodySize === 0;
+  if (row.transferSize !== 0 || row.encodedBodySize !== 0 || row.decodedBodySize !== 0) {
+    return false;
+  }
+  // An unparseable/absent origin cannot be classified as cross-origin, so fall
+  // back to the timing phases: masked entries report all-zero deltas.
+  if (row.sameOrigin === true) {
+    return isZeroTimingRow(row);
+  }
+  return true;
+}
+
+/** True when every measured phase of a Resource Timing entry is zero. */
+function isZeroTimingRow(row: Record<string, unknown>): boolean {
+  const phases = ['startTime', 'ttfb', 'download', 'dns', 'connect'];
+  return phases.every((key) => {
+    const value = row[key];
+    return typeof value !== 'number' || value === 0;
+  });
 }
 
 // ── PerformanceMonitor facade (Phase 2) ──

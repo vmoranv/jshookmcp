@@ -266,6 +266,30 @@ function readCapRecords(
 }
 
 /**
+ * Read the trailing usage union shared by both caps structs.
+ *
+ * `IsRange` (BOOLEAN @+12, part of the IsRange/IsStringRange/
+ * IsDesignatorRange/IsAbsolute flag block) selects the union member:
+ * when it is set the record describes {UsageMin,UsageMax}; when it is clear
+ * the same bytes hold a single {Usage}. Reading +58 unconditionally turns
+ * every single-usage record into garbage (a phantom UsageMax), so the flag
+ * must be honoured.
+ */
+function readUsageRange(
+  buffer: Buffer<ArrayBufferLike>,
+  base: number,
+): { usageMin: number; usageMax: number } {
+  if ((buffer[base + 12] ?? 0) !== 0) {
+    return {
+      usageMin: buffer.readUInt16LE(base + 56),
+      usageMax: buffer.readUInt16LE(base + 58),
+    };
+  }
+  const usage = buffer.readUInt16LE(base + 56);
+  return { usageMin: usage, usageMax: usage };
+}
+
+/**
  * HIDP_BUTTON_CAPS — 72 bytes (hidpi.h/x64). The usage range lives in the
  * trailing union at +56/+58, not directly after ReportID: U16@0 UsagePage,
  * U8@2 ReportID, U8@3 IsAlias, U16@4 BitField, U16@6 LinkCollection,
@@ -291,10 +315,11 @@ function readButtonCaps(
   const buttons: HidButtonCap[] = [];
   for (let index = 0; index < records.count; index += 1) {
     const base = index * HIDP_BUTTON_CAPS_SIZE;
+    const usages = readUsageRange(records.buffer, base);
     buttons.push({
       usagePage: records.buffer.readUInt16LE(base),
-      usageMin: records.buffer.readUInt16LE(base + 56),
-      usageMax: records.buffer.readUInt16LE(base + 58),
+      usageMin: usages.usageMin,
+      usageMax: usages.usageMax,
       reportId: records.buffer[base + 2] ?? 0,
     });
   }
@@ -324,10 +349,11 @@ function readValueCaps(
   const values: HidValueCap[] = [];
   for (let index = 0; index < records.count; index += 1) {
     const base = index * HIDP_VALUE_CAPS_SIZE;
+    const usages = readUsageRange(records.buffer, base);
     values.push({
       usagePage: records.buffer.readUInt16LE(base),
-      usageMin: records.buffer.readUInt16LE(base + 56),
-      usageMax: records.buffer.readUInt16LE(base + 58),
+      usageMin: usages.usageMin,
+      usageMax: usages.usageMax,
       logicalMin: records.buffer.readInt32LE(base + 40),
       logicalMax: records.buffer.readInt32LE(base + 44),
       bitSize: records.buffer.readUInt16LE(base + 18),
