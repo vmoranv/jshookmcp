@@ -16,6 +16,7 @@ import {
   normalizeBinaryEncoding,
 } from '../handlers.base.types';
 import { resolvePidOrAttachedRenderer } from '@server/runtime/renderer-pid';
+import { MEMORY_ENUM_REGIONS_RETURN_LIMIT } from '@src/constants';
 
 type AuditedMemoryOperation = 'memory_read' | 'memory_write' | 'memory_scan';
 type MemoryToolResponse = {
@@ -29,6 +30,93 @@ type MemoryPatch = {
   data: string;
   encoding?: 'hex' | 'base64';
 };
+
+/**
+ * Page budget for memory_list_regions. Even filtered to committed memory a
+ * Chromium renderer has a few thousand regions, and every entry costs a text
+ * line in the response; the cap keeps one listing from eating the context
+ * window while `summary` still reports the true totals.
+ */
+const LIST_REGIONS_DEFAULT_LIMIT = 2000;
+
+/** The subset of a region record this file reads; native and PowerShell shapes both fit. */
+interface RegionRecord {
+  baseAddress?: unknown;
+  size?: unknown;
+  state?: unknown;
+  protection?: unknown;
+  isReadable?: unknown;
+  isExecutable?: unknown;
+  type?: unknown;
+}
+
+function readRegionSize(region: RegionRecord): number {
+  const size = Number(region.size);
+  return Number.isFinite(size) && size > 0 ? size : 0;
+}
+
+/** Native states are COMMITTED/RESERVED/FREE; PowerShell uses COMMIT/RESERVE/FREE. */
+function regionState(region: RegionRecord): string {
+  if (typeof region.state !== 'string') return 'UNKNOWN';
+  const state = region.state.toUpperCase();
+  return state === 'COMMIT' ? 'COMMITTED' : state === 'RESERVE' ? 'RESERVED' : state;
+}
+
+function isExecutableRegion(region: RegionRecord): boolean {
+  if (region.isExecutable === true) return true;
+  const protection = typeof region.protection === 'string' ? region.protection : '';
+  return /X/i.test(protection);
+}
+
+interface RegionSummary {
+  totalRegions: number;
+  totalBytes: number;
+  returnedRegions: number;
+  truncated: boolean;
+  byState: Record<string, { regions: number; bytes: number }>;
+  executableRegions: number;
+  readableRegions: number;
+  writableExecutableRegions: number;
+}
+
+function summarizeRegions(
+  regions: RegionRecord[],
+  returnedRegions: number,
+  truncated: boolean,
+): RegionSummary {
+  const summary: RegionSummary = {
+    totalRegions: regions.length,
+    totalBytes: 0,
+    returnedRegions,
+    truncated,
+    byState: {},
+    executableRegions: 0,
+    readableRegions: 0,
+    writableExecutableRegions: 0,
+  };
+
+  for (const region of regions) {
+    const size = readRegionSize(region);
+    summary.totalBytes += size;
+
+    const state = regionState(region);
+    const bucket = summary.byState[state] ?? { regions: 0, bytes: 0 };
+    bucket.regions += 1;
+    bucket.bytes += size;
+    summary.byState[state] = bucket;
+
+    const executable = isExecutableRegion(region);
+    if (executable) summary.executableRegions += 1;
+    if (region.isReadable === true) summary.readableRegions += 1;
+
+    const protection = typeof region.protection === 'string' ? region.protection : '';
+    if (executable && /W/.test(protection)) {
+      summary.writableExecutableRegions += 1;
+    }
+  }
+
+  return summary;
+}
 
 export class MemoryOperationHandlers {
   private readonly memoryManager: ProcessHandlerDeps['memoryManager'];
@@ -320,15 +408,72 @@ export class MemoryOperationHandlers {
     }
   }
 
+  /**
+   * Address map for a process. A 64-bit Chromium renderer has ~7k raw regions
+   * of which most are multi-gigabyte FREE holes, so returning the raw list is
+   * thousands of lines that drown the answer. Defaults to committed memory,
+   * reports the true totals in `summary`, and caps the list.
+   */
   async handleMemoryListRegions(args: Record<string, unknown>): Promise<MemoryToolResponse> {
     try {
       const pid = await this.resolvePid(args.pid);
       const result = await this.memoryManager.enumerateRegions(pid);
-      return this.jsonResponse(result);
+      if (!result.success) {
+        return this.jsonResponse(result);
+      }
+
+      const regions = (Array.isArray(result.regions) ? result.regions : []) as RegionRecord[];
+      const stateFilter = this.parseRegionStateFilter(args.state);
+      const includeFree = args.includeFree === true;
+      const executableOnly = args.executableOnly === true;
+      const requestedLimit = getOptionalPositiveNumber(args.maxRegions);
+      const maxRegions =
+        requestedLimit !== undefined
+          ? Math.min(Math.floor(requestedLimit), MEMORY_ENUM_REGIONS_RETURN_LIMIT)
+          : LIST_REGIONS_DEFAULT_LIMIT;
+
+      const selected = regions.filter((region) => {
+        if (executableOnly && !isExecutableRegion(region)) return false;
+        const state = regionState(region);
+        if (stateFilter !== undefined) return state === stateFilter;
+        // FREE holes are the bulk of the list and never useful as an address
+        // map; UNKNOWN (fixtures without a state) is kept rather than guessed.
+        return includeFree || state !== 'FREE';
+      });
+
+      const truncated = selected.length > maxRegions;
+      const listed = truncated ? selected.slice(0, maxRegions) : selected;
+
+      return this.jsonResponse({
+        ...result,
+        regions: listed,
+        count: listed.length,
+        truncation: {
+          truncated,
+          matchedRegions: selected.length,
+          maxRegions,
+          hint: truncated ? 'Narrow with state / executableOnly, or raise maxRegions.' : undefined,
+        },
+        summary: summarizeRegions(regions, listed.length, truncated),
+        filters: {
+          state: stateFilter ?? 'committed-and-reserved',
+          includeFree,
+          executableOnly,
+          maxRegions,
+        },
+      });
     } catch (error) {
       logger.error('Memory list regions failed:', error);
       return this.errorResponse(error);
     }
+  }
+
+  /** `state` accepts both native (COMMITTED) and PowerShell (COMMIT) spellings. */
+  private parseRegionStateFilter(value: unknown): string | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string') return undefined;
+    const normalized = regionState({ state: value.trim() });
+    return normalized === '' || normalized === 'ALL' ? undefined : normalized;
   }
 
   private jsonResponse(payload: unknown): MemoryToolResponse {

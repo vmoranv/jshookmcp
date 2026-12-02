@@ -110,6 +110,40 @@ export interface MemoryScanResponse extends BaseResponse {
   scanDurationMs: number;
 }
 
+/** `memory_list_regions` payload after the FREE-hole filter and the cap. */
+export interface MemoryListRegionsResponse extends BaseResponse {
+  regions: Array<{
+    baseAddress: string;
+    size: number;
+    state?: string;
+    protection?: string;
+    type?: string;
+  }>;
+  count?: number;
+  truncation?: {
+    truncated: boolean;
+    matchedRegions: number;
+    maxRegions: number;
+    hint?: string;
+  };
+  summary?: {
+    totalRegions: number;
+    totalBytes: number;
+    returnedRegions: number;
+    truncated: boolean;
+    byState: Record<string, { regions: number; bytes: number }>;
+    executableRegions: number;
+    readableRegions: number;
+    writableExecutableRegions: number;
+  };
+  filters?: {
+    state: string;
+    includeFree: boolean;
+    executableOnly: boolean;
+    maxRegions: number;
+  };
+}
+
 export interface MemoryAuditLog {
   timestamp: string;
   type: string;
