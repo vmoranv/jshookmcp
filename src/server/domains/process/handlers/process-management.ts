@@ -15,6 +15,7 @@ import type { AuditEntry, MemoryOperationHost, ProcessHandlerDeps } from './shar
 import {
   validatePid,
   requireString,
+  truncateCommandLine,
   type ProcessSummarySource,
   type ProcessWindowSource,
   type MemoryDiagnosticsInput,
@@ -144,6 +145,12 @@ export class ProcessManagementHandlers implements MemoryOperationHost {
                   pid: p.pid,
                   name: p.name,
                   path: p.executablePath,
+                  // Truncated: a Chromium renderer's command line runs to
+                  // several KB of feature flags, and this list can hold dozens
+                  // of processes. The `--type=` discriminator sits near the
+                  // start, so the head is what classification needs.
+                  commandLine: truncateCommandLine(p.commandLine),
+                  parentPid: p.parentPid,
                   windowTitle: p.windowTitle,
                   windowHandle: p.windowHandle,
                   memoryMB: p.memoryUsage ? Math.round(p.memoryUsage / 1024 / 1024) : undefined,

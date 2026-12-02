@@ -44,7 +44,12 @@ export async function findChromiumProcessesWithConfig(
     }
 
     for (const proc of processes) {
-      const detailedInfo = await deps.getProcessCommandLine(proc.pid);
+      // The process snapshot already carries `commandLine` on platforms that
+      // collect it in bulk; only pay for a per-PID CIM query when it does not.
+      const detailedInfo =
+        proc.commandLine !== undefined
+          ? { commandLine: proc.commandLine, parentPid: proc.parentPid }
+          : await deps.getProcessCommandLine(proc.pid);
       if (detailedInfo?.commandLine) {
         const cmd = detailedInfo.commandLine.toLowerCase();
         if (cmd.includes('--type=renderer')) {

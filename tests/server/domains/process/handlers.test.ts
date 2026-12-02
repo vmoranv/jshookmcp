@@ -89,6 +89,50 @@ describe('ProcessToolHandlers', () => {
     expect(body.processes).toHaveLength(2);
   });
 
+  it('surfaces the command line and parent pid so renderers can be classified', async () => {
+    const commandLine = 'C:/chrome.exe --type=renderer --remote-debugging-port=9222 --lang=zh-CN';
+    pm.findProcesses.mockResolvedValue([
+      {
+        pid: 10,
+        name: 'chrome.exe',
+        execPath: 'C:/chrome.exe',
+        executablePath: 'C:/chrome.exe',
+        commandLine,
+        parentPid: 3,
+      },
+      { pid: 11, name: 'chrome.exe', executablePath: 'C:/chrome.exe' },
+    ]);
+
+    const body = parseJson<ProcessFindResponse>(await handlers.handleProcessFindTool({}));
+
+    expect(body.processes?.[0]).toMatchObject({
+      pid: 10,
+      commandLine,
+      parentPid: 3,
+    });
+    expect(body.processes?.[1]?.commandLine).toBeUndefined();
+  });
+
+  it('head-truncates an over-long command line and says so', async () => {
+    const longSwitch = `--feature-flags=${'x'.repeat(900)}`;
+    pm.findProcesses.mockResolvedValue([
+      {
+        pid: 20,
+        name: 'chrome.exe',
+        executablePath: 'C:/chrome.exe',
+        commandLine: `C:/chrome.exe --type=renderer ${longSwitch}`,
+      },
+    ]);
+
+    const body = parseJson<ProcessFindResponse>(await handlers.handleProcessFindTool({}));
+    const commandLine = String(body.processes?.[0]?.commandLine ?? '');
+
+    // The `--type=` discriminator must survive the cut.
+    expect(commandLine.startsWith('C:/chrome.exe --type=renderer ')).toBe(true);
+    expect(commandLine).toContain('more chars; use process_get');
+    expect(commandLine.length).toBeLessThan(650);
+  });
+
   it('still validates a non-string pattern', async () => {
     const body = parseJson<Record<string, unknown>>(
       await handlers.handleProcessFindTool({ pattern: 42 }),

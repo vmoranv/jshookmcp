@@ -108,7 +108,9 @@ describe('ProcessManager — edge cases', () => {
 
     it('handles single process object (non-array JSON)', async () => {
       state.execAsync.mockResolvedValue({
-        stdout: JSON.stringify({ Id: 42, ProcessName: 'single', Path: 'C:/single.exe' }),
+        stdout: JSON.stringify({
+          processes: { Id: 42, ProcessName: 'single', Path: 'C:/single.exe' },
+        }),
         stderr: '',
       });
       const manager = new ProcessManager();
@@ -118,7 +120,9 @@ describe('ProcessManager — edge cases', () => {
 
     it('uses cache on second call within TTL', async () => {
       state.execAsync.mockResolvedValue({
-        stdout: JSON.stringify([{ Id: 1, ProcessName: 'test', Path: 'C:/test.exe' }]),
+        stdout: JSON.stringify({
+          processes: [{ Id: 1, ProcessName: 'test', Path: 'C:/test.exe' }],
+        }),
         stderr: '',
       });
       const manager = new ProcessManager();
@@ -130,10 +134,12 @@ describe('ProcessManager — edge cases', () => {
 
     it('handles empty pattern (list all processes)', async () => {
       state.execAsync.mockResolvedValue({
-        stdout: JSON.stringify([
-          { Id: 1, ProcessName: 'proc1', Path: 'C:/proc1.exe' },
-          { Id: 2, ProcessName: 'proc2', Path: 'C:/proc2.exe' },
-        ]),
+        stdout: JSON.stringify({
+          processes: [
+            { Id: 1, ProcessName: 'proc1', Path: 'C:/proc1.exe' },
+            { Id: 2, ProcessName: 'proc2', Path: 'C:/proc2.exe' },
+          ],
+        }),
         stderr: '',
       });
       const manager = new ProcessManager();
@@ -145,24 +151,28 @@ describe('ProcessManager — edge cases', () => {
     });
 
     it('sanitizes dangerous characters from pattern', async () => {
-      state.execAsync.mockResolvedValue({ stdout: '[]', stderr: '' });
+      state.execAsync.mockResolvedValue({ stdout: '{"processes":[]}', stderr: '' });
       const manager = new ProcessManager();
       await manager.findProcesses('test`$(){}|<>');
       const cmd = state.execAsync.mock.calls[0]?.[0] as string;
-      expect(cmd).not.toContain('`');
-      expect(cmd).not.toContain('$');
-      expect(cmd).not.toContain('(');
-      expect(cmd).not.toContain(')');
+      // The snapshot script is constant: no part of the pattern is
+      // interpolated into PowerShell, so nothing the caller sends can reach
+      // the shell metacharacter surface.
+      expect(cmd).not.toContain('test');
+      expect(cmd).not.toContain('`$()');
+      expect(cmd).not.toContain('{}|<>');
     });
 
     it('one shared snapshot serves different patterns within the TTL', async () => {
       // Both matching and non-matching rows live in ONE all-processes snapshot;
       // different patterns must NOT trigger a second PowerShell spawn.
       state.execAsync.mockResolvedValue({
-        stdout: JSON.stringify([
-          { Id: 1, ProcessName: 'test-one', Path: 'C:/one.exe' },
-          { Id: 2, ProcessName: 'other-two', Path: 'C:/two.exe' },
-        ]),
+        stdout: JSON.stringify({
+          processes: [
+            { Id: 1, ProcessName: 'test-one', Path: 'C:/one.exe' },
+            { Id: 2, ProcessName: 'other-two', Path: 'C:/two.exe' },
+          ],
+        }),
         stderr: '',
       });
       const manager = new ProcessManager();
@@ -180,14 +190,18 @@ describe('ProcessManager — edge cases', () => {
     it('refreshes the shared snapshot after TTL expiry', async () => {
       state.execAsync
         .mockResolvedValueOnce({
-          stdout: JSON.stringify([{ Id: 1, ProcessName: 'test-old', Path: 'C:/old.exe' }]),
+          stdout: JSON.stringify({
+            processes: [{ Id: 1, ProcessName: 'test-old', Path: 'C:/old.exe' }],
+          }),
           stderr: '',
         })
         .mockResolvedValueOnce({
-          stdout: JSON.stringify([
-            { Id: 1, ProcessName: 'test-new', Path: 'C:/new.exe' },
-            { Id: 2, ProcessName: 'test-extra', Path: 'C:/extra.exe' },
-          ]),
+          stdout: JSON.stringify({
+            processes: [
+              { Id: 1, ProcessName: 'test-new', Path: 'C:/new.exe' },
+              { Id: 2, ProcessName: 'test-extra', Path: 'C:/extra.exe' },
+            ],
+          }),
           stderr: '',
         });
 
@@ -764,7 +778,7 @@ describe('ProcessManager — edge cases', () => {
       const args = vi.mocked(findChromiumProcessesWithConfig).mock.calls[0]?.[1] as any;
 
       // Call all the internal callbacks to ensure lines 251-255 are covered
-      state.execAsync.mockResolvedValue({ stdout: '[]', stderr: '' }); // for findProcesses
+      state.execAsync.mockResolvedValue({ stdout: '{"processes":[]}', stderr: '' }); // for findProcesses
       await args.findProcesses('test');
 
       state.execAsync.mockResolvedValue({ stdout: 'null', stderr: '' }); // for getProcessCommandLine

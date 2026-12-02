@@ -110,11 +110,15 @@ describe('ProcessManager (Windows) - coverage expansion', () => {
       // filter keeps them (the mock returns rows regardless of the command).
       state.execAsync
         .mockResolvedValueOnce({
-          stdout: JSON.stringify([{ Id: 1, ProcessName: 'test-old', Path: 'C:/old.exe' }]),
+          stdout: JSON.stringify({
+            processes: [{ Id: 1, ProcessName: 'test-old', Path: 'C:/old.exe' }],
+          }),
           stderr: '',
         })
         .mockResolvedValueOnce({
-          stdout: JSON.stringify([{ Id: 1, ProcessName: 'test-new', Path: 'C:/new.exe' }]),
+          stdout: JSON.stringify({
+            processes: [{ Id: 1, ProcessName: 'test-new', Path: 'C:/new.exe' }],
+          }),
           stderr: '',
         });
 
@@ -135,14 +139,18 @@ describe('ProcessManager (Windows) - coverage expansion', () => {
     it('refreshes the shared snapshot after TTL expiry (removed process gone)', async () => {
       state.execAsync
         .mockResolvedValueOnce({
-          stdout: JSON.stringify([
-            { Id: 1, ProcessName: 'test-proc1', Path: 'C:/p1.exe' },
-            { Id: 2, ProcessName: 'test-proc2', Path: 'C:/p2.exe' },
-          ]),
+          stdout: JSON.stringify({
+            processes: [
+              { Id: 1, ProcessName: 'test-proc1', Path: 'C:/p1.exe' },
+              { Id: 2, ProcessName: 'test-proc2', Path: 'C:/p2.exe' },
+            ],
+          }),
           stderr: '',
         })
         .mockResolvedValueOnce({
-          stdout: JSON.stringify([{ Id: 1, ProcessName: 'test-proc1', Path: 'C:/p1.exe' }]),
+          stdout: JSON.stringify({
+            processes: [{ Id: 1, ProcessName: 'test-proc1', Path: 'C:/p1.exe' }],
+          }),
           stderr: '',
         });
 

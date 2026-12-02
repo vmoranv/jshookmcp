@@ -73,9 +73,9 @@ describe('ProcessManager', () => {
 
   it('findProcesses sanitizes pattern and parses process list', async () => {
     state.execAsync.mockResolvedValue({
-      stdout: JSON.stringify([
-        { Id: 101, ProcessName: 'browser-bin', Path: 'C:/Browser/browser-bin.exe' },
-      ]),
+      stdout: JSON.stringify({
+        processes: [{ Id: 101, ProcessName: 'browser-bin', Path: 'C:/Browser/browser-bin.exe' }],
+      }),
       stderr: '',
     });
     const manager = new ProcessManager();
@@ -86,11 +86,12 @@ describe('ProcessManager', () => {
     ]);
     const cmd = state.execAsync.mock.calls[0]?.[0] as string;
     // One shared all-processes snapshot: the pattern is filtered in JS, not
-    // embedded in the PowerShell command anymore.
+    // embedded in the PowerShell command anymore. The script itself is a
+    // constant, so no part of the user-supplied pattern may leak into it.
     expect(cmd).toContain('Get-Process');
+    expect(cmd).not.toContain('browser-bin');
     expect(cmd).not.toContain('*browser-bin*');
-    expect(cmd).not.toContain('`');
-    expect(cmd).not.toContain('$');
+    expect(cmd).not.toContain('$()');
   });
 
   it('getProcessByPid returns null when process is not found', async () => {
@@ -250,7 +251,7 @@ describe('ProcessManager', () => {
     {
       operation: 'process listing',
       run: (manager: ProcessManager) => manager.findProcesses('app'),
-      stdout: '[{"Id":1234,"ProcessName":"app","Path":"C:/app.exe"}]',
+      stdout: '{"processes":[{"Id":1234,"ProcessName":"app","Path":"C:/app.exe"}]}',
       expected: [{ pid: 1234, name: 'app', executablePath: 'C:/app.exe' }],
     },
     {

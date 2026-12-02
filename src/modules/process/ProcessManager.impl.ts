@@ -44,9 +44,44 @@ interface ProcessSnapshot {
   all: ProcessInfo[];
 }
 
+/** One row of the `Get-Process` half of the snapshot JSON. */
+interface RawProcessRow {
+  Id?: number;
+  ProcessName?: string;
+  Path?: string;
+  MainWindowTitle?: string;
+  MainWindowHandle?: number;
+  CPU?: number;
+  WorkingSet64?: number;
+}
+
+/** One row of the `Get-CimInstance Win32_Process` half of the snapshot JSON. */
+interface RawCommandLineRow {
+  ProcessId?: number;
+  ParentProcessId?: number;
+  CommandLine?: string | null;
+}
+
+/** Snapshot payload shape produced by the merged PowerShell command. */
+interface RawProcessSnapshot {
+  processes?: RawProcessRow | RawProcessRow[];
+  commandLines?: RawCommandLineRow | RawCommandLineRow[];
+}
+
 /** Strip PowerShell-special characters from a pattern to prevent injection. */
 function sanitizePsPattern(s: string): string {
   return String(s || '').replace(/[`$"'{}();|<>@#%!\\\n\r]/g, '');
+}
+
+/**
+ * `ConvertTo-Json` collapses single-element and empty collections differently
+ * at every nesting level (a one-process machine yields an object, not an
+ * array), so every collection read out of a JSON payload goes through this.
+ */
+function toArray<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (value === null || value === undefined) return [];
+  return [value as T];
 }
 
 /** Validate and normalize a PID value. Throws on invalid input. */
@@ -88,9 +123,17 @@ export class ProcessManager {
 
       let snapshot = this.processSnapshot;
       if (!snapshot || snapshot.expiresAt <= now) {
+        // `Get-Process` carries no command line, and a per-PID
+        // `Get-CimInstance` lookup would be N extra spawns, so both halves are
+        // collected in the same invocation. The command is passed inside a
+        // double-quoted -Command argument, so the script itself must not use
+        // double quotes anywhere.
         const psCommand =
-          `Get-Process -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path, ` +
-          `MainWindowTitle, MainWindowHandle, CPU, WorkingSet64 | ConvertTo-Json -Compress`;
+          `$p = Get-Process -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path, ` +
+          `MainWindowTitle, MainWindowHandle, CPU, WorkingSet64; ` +
+          `$c = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ` +
+          `Select-Object ProcessId, ParentProcessId, CommandLine; ` +
+          `@{ processes = @($p); commandLines = @($c) } | ConvertTo-Json -Compress -Depth 4`;
 
         const { stdout } = await execAsync(
           `${this.powershellPath} -NoProfile -Command "${psCommand}"`,
@@ -100,13 +143,31 @@ export class ProcessManager {
         const lines = stdout.trim();
         const all: ProcessInfo[] = [];
         if (lines && lines !== 'null') {
-          const data = JSON.parse(lines);
-          const procList = Array.isArray(data) ? data : [data];
+          const data = JSON.parse(lines) as RawProcessSnapshot | null;
+          const procList = toArray<RawProcessRow>(data?.processes);
+          const commandLines = new Map<number, { commandLine?: string; parentPid?: number }>();
+          for (const entry of toArray<RawCommandLineRow>(data?.commandLines)) {
+            const pid = Number(entry?.ProcessId);
+            if (!Number.isFinite(pid)) continue;
+            commandLines.set(pid, {
+              commandLine: typeof entry?.CommandLine === 'string' ? entry.CommandLine : undefined,
+              parentPid:
+                typeof entry?.ParentProcessId === 'number' ? entry.ParentProcessId : undefined,
+            });
+          }
+
           for (const proc of procList) {
+            const cim = typeof proc?.Id === 'number' ? commandLines.get(proc.Id) : undefined;
             all.push({
-              pid: proc.Id,
-              name: proc.ProcessName,
+              pid: proc.Id as number,
+              name: proc.ProcessName as string,
               executablePath: proc.Path,
+              commandLine: cim?.commandLine,
+              parentPid: cim?.parentPid,
+              windowTitle: proc.MainWindowTitle,
+              windowHandle: proc.MainWindowHandle?.toString(),
+              cpuUsage: proc.CPU,
+              memoryUsage: proc.WorkingSet64,
             });
           }
         }
