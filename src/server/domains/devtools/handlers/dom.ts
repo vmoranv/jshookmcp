@@ -51,6 +51,21 @@ async function sendCdp(
 }
 
 /**
+ * Every ephemeral CDP session starts without a document: DOM.pushNodesByBackendIdsToFrontend
+ * is documented as "Returns node ids of current document" and fails with
+ * "Document needs to be requested first" unless DOM.getDocument ran on the same
+ * session. Selector lookups always did this; the backend-node bridge did not.
+ */
+async function ensureDocumentRoot(session: DevtoolsCdpSession): Promise<number> {
+  const document = asRecord(await sendCdp(session, 'DOM.getDocument', { depth: 0 }));
+  const rootNodeId = readNumber(asRecord(document.root), 'nodeId');
+  if (rootNodeId === undefined) {
+    throw new ToolError('NOT_FOUND', 'CDP could not resolve the document root node.');
+  }
+  return rootNodeId;
+}
+
+/**
  * Resolve the target DOM nodeId the same way devtools_get_css_styles does:
  * uid -> backendNodeId -> DOM.pushNodesByBackendIdsToFrontend; selector ->
  * DOM.getDocument + DOM.querySelector.
@@ -72,6 +87,8 @@ async function resolveTargetNodeId(
         details: { uid },
       });
     }
+    // Ask for the document before the backend-node bridge; see ensureDocumentRoot.
+    await ensureDocumentRoot(session);
     const result = asRecord(
       await sendCdp(session, 'DOM.pushNodesByBackendIdsToFrontend', {
         backendNodeIds: [mapped],
@@ -91,6 +108,7 @@ async function resolveTargetNodeId(
     if (!Number.isInteger(backendNodeId) || backendNodeId < 1) {
       throw new ToolError('VALIDATION', 'backendNodeId must be a positive integer.');
     }
+    await ensureDocumentRoot(session);
     const result = asRecord(
       await sendCdp(session, 'DOM.pushNodesByBackendIdsToFrontend', {
         backendNodeIds: [backendNodeId],
@@ -110,11 +128,7 @@ async function resolveTargetNodeId(
     throw new ToolError('VALIDATION', 'Provide one of "uid", "backendNodeId" or "selector".');
   }
 
-  const document = asRecord(await sendCdp(session, 'DOM.getDocument', { depth: 0 }));
-  const rootNodeId = readNumber(asRecord(document.root), 'nodeId');
-  if (rootNodeId === undefined) {
-    throw new ToolError('NOT_FOUND', 'CDP could not resolve the document root node.');
-  }
+  const rootNodeId = await ensureDocumentRoot(session);
   const queried = asRecord(
     await sendCdp(session, 'DOM.querySelector', { nodeId: rootNodeId, selector }),
   );
@@ -243,16 +257,30 @@ function functionLocationFrom(
   return undefined;
 }
 
+/** Object group for the resolved node; see resolveObjectId. */
+const EVENT_LISTENER_OBJECT_GROUP = 'jshook-event-listeners';
+
 /**
  * Node address -> objectId. DOMDebugger.getEventListeners only accepts
  * `objectId` (Runtime.RemoteObjectId); the node ids resolved above are
  * DOM.NodeId values and must be bridged through DOM.resolveNode first.
+ *
+ * `objectGroup` is load-bearing: without one the Runtime marks the object as
+ * ephemeral and DOMDebugger.getEventListeners drops `handler` / `originalHandler`
+ * from every listener it returns, so includeLocation and includeHandlerSource
+ * silently have nothing to work on. The group also lets the whole set be
+ * released together; the session detach in withSession does that implicitly.
  */
 async function resolveObjectId(
   session: DevtoolsCdpSession,
   nodeId: number,
 ): Promise<string | undefined> {
-  const resolved = asRecord(await sendCdp(session, 'DOM.resolveNode', { nodeId }));
+  const resolved = asRecord(
+    await sendCdp(session, 'DOM.resolveNode', {
+      nodeId,
+      objectGroup: EVENT_LISTENER_OBJECT_GROUP,
+    }),
+  );
   return readString(asRecord(resolved.object), 'objectId');
 }
 

@@ -15,6 +15,7 @@ import type { AuditEntry, MemoryOperationHost, ProcessHandlerDeps } from './shar
 import {
   validatePid,
   requireString,
+  truncateCommandLine,
   type ProcessSummarySource,
   type ProcessWindowSource,
   type MemoryDiagnosticsInput,
@@ -121,7 +122,14 @@ export class ProcessManagementHandlers implements MemoryOperationHost {
 
   async handleProcessFind(args: Record<string, unknown>) {
     try {
-      const pattern = requireString(args.pattern, 'pattern');
+      // process_list is registered as "process_find with an empty pattern"
+      // (same handler, no params), so a missing pattern means match-all rather
+      // than a validation error. A wrong-typed pattern is still rejected.
+      const rawPattern = args.pattern;
+      if (rawPattern !== undefined && rawPattern !== null && typeof rawPattern !== 'string') {
+        throw new Error('pattern must be a string');
+      }
+      const pattern = typeof rawPattern === 'string' ? rawPattern : '';
       const processes = await this.processManager.findProcesses(pattern);
 
       return {
@@ -137,6 +145,12 @@ export class ProcessManagementHandlers implements MemoryOperationHost {
                   pid: p.pid,
                   name: p.name,
                   path: p.executablePath,
+                  // Truncated: a Chromium renderer's command line runs to
+                  // several KB of feature flags, and this list can hold dozens
+                  // of processes. The `--type=` discriminator sits near the
+                  // start, so the head is what classification needs.
+                  commandLine: truncateCommandLine(p.commandLine),
+                  parentPid: p.parentPid,
                   windowTitle: p.windowTitle,
                   windowHandle: p.windowHandle,
                   memoryMB: p.memoryUsage ? Math.round(p.memoryUsage / 1024 / 1024) : undefined,

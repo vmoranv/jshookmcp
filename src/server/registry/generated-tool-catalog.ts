@@ -18919,13 +18919,35 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_list_regions',
       description:
-        'List all memory regions in a process with protection flags. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.',
+        'List memory regions in a process with state and protection flags. Free (unmapped) holes are skipped by default because they dominate a 64-bit address space and carry no useful data; the summary reports totals for every state. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. The returned list is capped — check truncation.truncated and summary.totalRegions before assuming you have every region.',
       inputSchema: {
         type: 'object',
         properties: {
           pid: {
             type: 'number',
             description: 'Target process ID (optional when a browser session is attached)',
+          },
+          state: {
+            type: 'string',
+            enum: ['COMMITTED', 'RESERVED', 'FREE'],
+            description: 'Only return regions in this state',
+          },
+          includeFree: {
+            type: 'boolean',
+            description: 'Include FREE (unmapped) regions in the list (default false)',
+            default: false,
+          },
+          executableOnly: {
+            type: 'boolean',
+            description: 'Only return executable regions (image/text segments)',
+            default: false,
+          },
+          maxRegions: {
+            type: 'number',
+            description: 'Maximum regions to return (default 2000, capped at 10000)',
+            default: 2000,
+            minimum: 1,
+            maximum: 10000,
           },
         },
       },

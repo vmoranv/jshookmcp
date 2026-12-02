@@ -17050,9 +17050,31 @@
       },
       "process_memory_list_regions": {
         "properties": {
+          "executableOnly": {
+            "default": false,
+            "description": "Only return executable regions (image/text segments)",
+            "type": "boolean"
+          },
+          "includeFree": {
+            "default": false,
+            "description": "Include FREE (unmapped) regions in the list (default false)",
+            "type": "boolean"
+          },
+          "maxRegions": {
+            "default": 2000,
+            "description": "Maximum regions to return (default 2000, capped at 10000)",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "number"
+          },
           "pid": {
             "description": "Target process ID (optional when a browser session is attached)",
             "type": "number"
+          },
+          "state": {
+            "description": "Only return regions in this state",
+            "enum": ["COMMITTED", "RESERVED", "FREE"],
+            "type": "string"
           }
         },
         "type": "object"
@@ -42082,7 +42104,7 @@
     },
     "/process/memory_list_regions": {
       "post": {
-        "description": "List all memory regions in a process with protection flags. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.",
+        "description": "List memory regions in a process with state and protection flags. Free (unmapped) holes are skipped by default because they dominate a 64-bit address space and carry no useful data; the summary reports totals for every state. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. The returned list is capped — check truncation.truncated and summary.totalRegions before assuming you have every region.",
         "operationId": "memory_list_regions",
         "requestBody": {
           "content": {
@@ -42106,7 +42128,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "List all memory regions in a process with protection flags.",
+        "summary": "List memory regions in a process with state and protection flags.",
         "tags": ["process"],
         "x-domain": "process"
       }

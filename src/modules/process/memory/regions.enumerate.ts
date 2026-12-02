@@ -73,8 +73,8 @@ public class RegionEnumerator {
     const uint PAGE_EXECUTE_READ = 0x20;
     const uint PAGE_EXECUTE_READWRITE = 0x40;
 
-    public static List<object> EnumerateRegions(int pid) {
-        var regions = new List<object>();
+    public static void EnumerateRegions(int pid, List<object> regions, out bool truncated) {
+        truncated = false;
         IntPtr hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid);
         if (hProcess == IntPtr.Zero) {
             int error = Marshal.GetLastWin32Error();
@@ -104,7 +104,7 @@ public class RegionEnumerator {
                     type = info.Type == 0x1000000 ? "IMAGE" : (info.Type == 0x40000 ? "MAPPED" : "PRIVATE")
                 });
 
-                if (regions.Count >= ${MEMORY_ENUM_REGIONS_RETURN_LIMIT} || scannedRegions >= ${MEMORY_SCAN_MAX_REGIONS}) break;
+                if (regions.Count >= ${MEMORY_ENUM_REGIONS_RETURN_LIMIT} || scannedRegions >= ${MEMORY_SCAN_MAX_REGIONS}) { truncated = true; break; }
                 long baseAddr = info.BaseAddress.ToInt64();
                 long regionSize = info.RegionSize.ToInt64();
                 if (regionSize <= 0) break;
@@ -114,7 +114,7 @@ public class RegionEnumerator {
                 if (addr.ToInt64() >= 0x${USERSPACE_MAX_ADDRESS.toString(16)}) break;
             }
 
-            return regions;
+            return true;
         } finally {
             CloseHandle(hProcess);
         }
@@ -137,8 +137,10 @@ public class RegionEnumerator {
 "@
 
 try {
-    $regions = [RegionEnumerator]::EnumerateRegions(${pid})
-    @{ success = $true; regions = $regions; count = $regions.Count } | ConvertTo-Json -Compress -Depth 10
+    $regions = [System.Collections.Generic.List[object]]::new()
+    $truncated = $false
+    [RegionEnumerator]::EnumerateRegions(${pid}, $regions, [ref]$truncated)
+    @{ success = $true; regions = @($regions); count = $regions.Count; truncated = $truncated } | ConvertTo-Json -Compress -Depth 10
 } catch {
     @{ success = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
 }
@@ -148,7 +150,12 @@ try {
 export async function enumerateRegions(
   platform: Platform,
   pid: number,
-): Promise<{ success: boolean; regions?: EnumeratedRegion[]; error?: string }> {
+): Promise<{
+  success: boolean;
+  regions?: EnumeratedRegion[];
+  error?: string;
+  truncated?: boolean;
+}> {
   // Linux: use /proc/pid/maps
   if (platform === 'linux') {
     try {
@@ -156,6 +163,8 @@ export async function enumerateRegions(
       const readableRegions = parseProcMaps(mapsContent).filter(
         (region) => region.permissions.read,
       );
+      // Every readable mapping is returned: /proc/pid/maps hands over the whole
+      // table in one read, so there is no source-side cap to report.
       const regions: MemoryRegion[] = readableRegions.map((region) => ({
         baseAddress: `0x${region.start.toString(16)}`,
         size: Number(region.end - region.start),
@@ -164,7 +173,7 @@ export async function enumerateRegions(
         isReadable: true,
         type: region.pathname || 'anonymous',
       }));
-      return { success: true, regions };
+      return { success: true, regions, truncated: false };
     } catch (error) {
       logger.error('Linux region enumeration failed:', error);
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -207,7 +216,7 @@ export async function enumerateRegions(
           isExecutable: prot.includes('x'),
         });
       }
-      return { success: true, regions };
+      return { success: true, regions, truncated: false };
     } catch (error) {
       logger.error('macOS region enumeration failed:', error);
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -246,7 +255,12 @@ export async function enumerateRegions(
     const trimmed = stdout.trim();
     if (!trimmed) throw new Error('PowerShell returned empty output');
     const result = JSON.parse(trimmed);
-    return { success: result.success, regions: result.regions, error: result.error };
+    return {
+      success: result.success,
+      regions: result.regions,
+      error: result.error,
+      truncated: result.truncated === true,
+    };
   } catch (error) {
     logger.error('Region enumeration failed:', error);
     return {
