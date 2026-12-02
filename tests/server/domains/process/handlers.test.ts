@@ -74,6 +74,30 @@ describe('ProcessToolHandlers', () => {
     });
   });
 
+  it('treats a missing pattern as match-all so process_list {} works', async () => {
+    pm.findProcesses.mockResolvedValue([
+      { pid: 1, name: 'a.exe', executablePath: 'C:/a.exe' },
+      { pid: 2, name: 'b.exe', executablePath: 'C:/b.exe' },
+    ]);
+
+    const body = parseJson<ProcessFindResponse>(await handlers.handleProcessFindTool({}));
+
+    expect(pm.findProcesses).toHaveBeenCalledWith('');
+    expect(body.success).toBe(true);
+    expect(body.pattern).toBe('');
+    expect(body.count).toBe(2);
+    expect(body.processes).toHaveLength(2);
+  });
+
+  it('still validates a non-string pattern', async () => {
+    const body = parseJson<Record<string, unknown>>(
+      await handlers.handleProcessFindTool({ pattern: 42 }),
+    );
+
+    expect(body.success).toBe(false);
+    expect(pm.findProcesses).not.toHaveBeenCalled();
+  });
+
   it('returns check_debug_port results through the injection facade', async () => {
     mm.checkDebugPort.mockResolvedValue({ success: true, isDebugged: false });
 

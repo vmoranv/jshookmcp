@@ -121,7 +121,14 @@ export class ProcessManagementHandlers implements MemoryOperationHost {
 
   async handleProcessFind(args: Record<string, unknown>) {
     try {
-      const pattern = requireString(args.pattern, 'pattern');
+      // process_list is registered as "process_find with an empty pattern"
+      // (same handler, no params), so a missing pattern means match-all rather
+      // than a validation error. A wrong-typed pattern is still rejected.
+      const rawPattern = args.pattern;
+      if (rawPattern !== undefined && rawPattern !== null && typeof rawPattern !== 'string') {
+        throw new Error('pattern must be a string');
+      }
+      const pattern = typeof rawPattern === 'string' ? rawPattern : '';
       const processes = await this.processManager.findProcesses(pattern);
 
       return {
