@@ -192,7 +192,7 @@
     "lefthook": "^2.1.9",
     "markdownlint-cli2": "^0.24.2",
     "medium-zoom": "^1.1.0",
-    "oxfmt": "^0.77.0",
+    "oxfmt": "^0.80.0",
     "oxlint": "^1.81.0",
     "rollup-plugin-visualizer": "^7.0.1",
     "tinyglobby": "^0.2.17",
