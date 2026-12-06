@@ -40,14 +40,15 @@ describe('ExtensionManager.lifecycle', () => {
     );
   });
 
-  it('creates a fresh file URL with reloadTs and logs the load', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(12345);
+  it('creates a unique fresh file URL with reloadId and logs the load', async () => {
     const { createFreshImportUrl } = await import('@server/extensions/ExtensionManager.lifecycle');
 
-    const result = createFreshImportUrl('D:\\plugin\\manifest.ts', 'plugin');
+    const first = createFreshImportUrl('D:\\plugin\\manifest.ts', 'plugin');
+    const second = createFreshImportUrl('D:\\plugin\\manifest.ts', 'plugin');
 
-    expect(result).toContain('file:///D:/plugin/manifest.ts');
-    expect(result).toContain('reloadTs=12345');
+    expect(first).toContain('file:///D:/plugin/manifest.ts');
+    expect(first).toContain('reloadId=');
+    expect(first).not.toBe(second);
     expect(state.logger.debug).toHaveBeenCalledWith(
       '[extensions] Loading fresh plugin module: D:\\plugin\\manifest.ts',
     );

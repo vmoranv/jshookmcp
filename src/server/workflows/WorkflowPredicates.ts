@@ -231,6 +231,44 @@ function evaluateVariableContainsPredicate(
   return String(value).includes(containsMatch[2]);
 }
 
+/**
+ * Reject patterns that can backtrack catastrophically.
+ *
+ * A group whose body already contains a quantifier or alternation, and which is
+ * itself quantified, is the shape behind every exponential ReDoS. A regex
+ * cannot match nested groups at arbitrary depth, so this scans parens by hand.
+ */
+function hasCatastrophicBacktracking(pattern: string): boolean {
+  // Each entry tracks whether the group at that depth holds a quantifier or `|`.
+  const stack: boolean[] = [];
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const char = pattern[i];
+    if (char === '\\') {
+      i += 1;
+      continue;
+    }
+    if (inClass) {
+      if (char === ']') inClass = false;
+      continue;
+    }
+    if (char === '[') {
+      inClass = true;
+      continue;
+    }
+    if (char === '(') {
+      stack.push(false);
+    } else if (char === ')') {
+      const innerQuantified = stack.pop() ?? false;
+      if (innerQuantified && /^[+*{]/.test(pattern.slice(i + 1))) return true;
+      if (innerQuantified && stack.length > 0) stack[stack.length - 1] = true;
+    } else if ((char === '+' || char === '*' || char === '|' || char === '{') && stack.length > 0) {
+      stack[stack.length - 1] = true;
+    }
+  }
+  return false;
+}
+
 function evaluateVariableMatchesPredicate(
   predicateId: string,
   ctx: InternalExecutionContext,
@@ -241,8 +279,14 @@ function evaluateVariableMatchesPredicate(
   if (typeof value !== 'string') {
     return false;
   }
+  const pattern = matchesMatch[2];
+  // Caller-supplied regex + large step output = ReDoS on the single event
+  // loop. Cap both sides and reject nested-quantifier constructs, which are
+  // the source of catastrophic backtracking (no new dependency needed).
+  if (pattern.length > 200 || value.length > 8192) return false;
+  if (hasCatastrophicBacktracking(pattern)) return false;
   try {
-    return new RegExp(matchesMatch[2]).test(value);
+    return new RegExp(pattern).test(value);
   } catch {
     return false;
   }
