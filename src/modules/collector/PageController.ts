@@ -888,8 +888,9 @@ function safeFrameOrigin(url: string): string | null {
  * even if a future Puppeteer release renames or removes the field.
  *
  * shortcut: untyped `@internal` field access, never verified by the compiler.
- * Re-check `lib/puppeteer/{cdp,bidi}/Frame.js` on every Puppeteer upgrade and
- * fall back to the synthetic `frame-${index}` id if it disappears.
+ * `tests/modules/collector/PageController.frame-id.test.ts` asserts the field
+ * still exists in the installed Puppeteer build, so an upgrade that removes it
+ * fails there instead of silently degrading to synthetic ids.
  */
 function readFrameId(frame: Frame): string | undefined {
   const id = (frame as unknown as Record<string, unknown>)['_id'];
