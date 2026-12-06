@@ -275,10 +275,10 @@ describe('executeToolWithTracking — instrumentation wiring', () => {
       entrypoint: 'bin',
     });
 
-    // The failed execution is recorded as a span EVENT, and the span still ends
-    // exactly once — that is what keeps the duration honest. The REASON rides
-    // the end attributes as structured fields (the OTLP worker persists only
-    // span.attributes, so event-only details never reach the database).
+    // The span ends exactly once — that is what keeps the duration honest. The
+    // REASON rides the end attributes as structured fields (the OTLP worker
+    // persists only span.attributes). No span event is emitted: its raw message
+    // used to be exported verbatim, carrying target URLs and tokens.
     const execute = instrumentation.spansNamed(SpanNames.toolExecute);
     expect(execute).toHaveLength(1);
     expect(execute[0]!.ended).toBe(true);
@@ -287,7 +287,7 @@ describe('executeToolWithTracking — instrumentation wiring', () => {
     expect(execute[0]!.endAttrs).toMatchObject({ ok: false, error_class: 'handler' });
     expect(execute[0]!.endAttrs).toHaveProperty('error_fingerprint');
     expect(execute[0]!.endAttrs).not.toHaveProperty('error');
-    expect(execute[0]!.events).toEqual(['error']);
+    expect(execute[0]!.events).toEqual([]);
   });
 
   it('classifies a returned R.fail as a handler failure, same as a throw', async () => {

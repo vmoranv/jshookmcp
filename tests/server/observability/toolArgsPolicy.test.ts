@@ -60,13 +60,27 @@ describe('renderToolArgsAttrs', () => {
     }
   });
 
-  it('full keeps short values verbatim but caps the total rendering', () => {
+  it('full keeps short values verbatim and stays valid JSON when capped', () => {
     const args: Record<string, string> = {};
     for (let i = 0; i < 100; i++) args[`k${String(i).padStart(3, '0')}`] = 'x'.repeat(100);
     const attrs = renderToolArgsAttrs(args, 'full');
     const rendered = attrs['tool.args'] as string;
     expect(rendered.length).toBeLessThanOrEqual(4096 + 20);
-    expect(rendered).toContain('…(+');
+    expect(() => JSON.parse(rendered)).not.toThrow();
+    expect(attrs['tool.args_truncated']).toBe(true);
+  });
+
+  it('drops the largest value first, not the longest key name', () => {
+    // The old sort compared key-name length, so a short key holding the huge
+    // payload survived while harmless long-named keys were deleted first.
+    const attrs = renderToolArgsAttrs(
+      { u: 'x'.repeat(9000), averyveryverylongkeyname: 'small' },
+      'full',
+    );
+    const rendered = JSON.parse(attrs['tool.args'] as string) as Record<string, string>;
+    expect(rendered.u).toBeUndefined();
+    expect(rendered.averyveryverylongkeyname).toBe('small');
+    expect(attrs['tool.args_truncated']).toBe(true);
   });
 
   it('never throws on odd argument shapes', () => {
