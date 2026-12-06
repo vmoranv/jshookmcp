@@ -454,7 +454,7 @@
   "page_handle_dialog": "控制 JavaScript 对话框（alert/confirm/prompt/beforeunload）的处理方式。默认安装持久处理器，自动关闭所有后续对话框；设置 dismissAll=false 则改为单次处理下一个对话框（带 30s 超时）。",
   "page_hover": "将鼠标移到元素上方。",
   "page_inject_script": "向页面注入 JavaScript 代码。",
-  "page_list_frames": "列出页面中所有框架（iframe），返回 frameId、父框架、跨域标记等元数据。",
+  "page_list_frames": "列出页面中所有框架（iframe），返回 frameId、URL、名称、父框架与跨域标记。frameId 仅作展示用的不透明标识，没有任何工具接受它——要定位某个框架，请给 page_* 交互工具传 frameUrl（URL 子串）或 frameSelector（iframe 的 CSS 选择器）。",
   "page_local_storage": "管理 localStorage。操作：get（获取全部项）、set（需提供 key 和 value）。",
   "page_navigate": "跳转到指定 URL。",
   "page_press_key": "模拟按下键盘按键，如 Enter、Escape 或 ArrowDown。",
