@@ -170,4 +170,22 @@ describe('createProgressDebouncer', () => {
 
     vi.useRealTimers();
   });
+
+  it('links progress to the originating request when inside a tool call', async () => {
+    const bus = createServerEventBus();
+    const emitSpy = vi.spyOn(bus, 'emit').mockImplementation(() => Promise.resolve());
+    const onProgress = createProgressDebouncer(bus, 'tok', 500);
+
+    runWithToolRequestContext({ mcpReq: { id: 42 } }, () => {
+      onProgress(1, 2);
+    });
+
+    expect(emitSpy).toHaveBeenCalledWith('tool:progress', {
+      progressToken: 'tok',
+      progress: 1,
+      total: 2,
+      timestamp: expect.any(String),
+      relatedRequestId: 42,
+    });
+  });
 });
