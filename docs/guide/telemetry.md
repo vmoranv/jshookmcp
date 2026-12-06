@@ -25,7 +25,9 @@ JSHOOK_OBSERVABILITY_EXPORTER=none
 | `search_feedback_used` 指标 | 被调用工具的排名档位（top1/3/5/10）+ 工具名 + search_id（与 search.query 精确关联） | — |
 | `tool_list_mutations_total` 指标 | `tools/list` 真实重写次数（按批次，一次批量激活计 1）+ `reason` + `cache_cold`；每次重写都会使宿主 prompt cache 的整条前缀失效 | — |
 | `tool.execute` span 的参数 | **默认仅参数键名**（`shape`——键名本就公开于工具 schema，值永不采集）；显式设 `JSHOOK_OTLP_TOOL_ARGS=truncated/full` 才采集值，且凭证类键（authorization/cookie/token/secret 等）一律脱敏为 `***` 并有总量上限 | 完整参数值默认不采集 |
-| 资源标识 | `service.name=jshookmcp`、每次进程的 `service.instance.id`、匿名随机安装 UUID `install.id` | **无主机名、无用户名、无 IP、无机器指纹**——install.id 是首次运行时本地生成的随机 UUID |
+| 资源标识 | `service.name=jshookmcp`、每次进程的 `service.instance.id`、**包版本 `service.version`**、匿名随机安装 UUID `install.id` | **无主机名、无用户名、无 IP、无机器指纹**——install.id 是首次运行时本地生成的随机 UUID |
+
+`service.version` 是用来区分「这个 install 坏了」和「这个 install 早于修复」的唯一字段：2026-12-06 生产库里 7 天 43,621 个失败行只有 188 个带错误分类，78 个出 span 的 install 里 71 个没有 `session.turn`——两者看起来都像客户端 bug，实际都是从不升级的旧版本。
 
 ## 查询文本策略（`JSHOOK_OTLP_QUERY_TEXT`）
 
@@ -36,6 +38,15 @@ JSHOOK_OTLP_QUERY_TEXT=off         # 完全不发送查询文本（指标仍包�
 JSHOOK_OTLP_QUERY_TEXT=truncated   # 默认：前 64 字符 + …(+N)
 JSHOOK_OTLP_QUERY_TEXT=full        # 完整文本（仅在私有端点下使用）
 ```
+
+## 怎么读这些数字（口径）
+
+遥测库里 `ok` 是**批次判定**（每个导出窗口每工具一行），不是单次调用结果。所以：
+
+- `SUM(ok=0) / COUNT(*)` = 「有多少个导出窗口里出现过失败」，**不是**失败调用占比。单次调用口径要用 `SUM(value)` 加权。
+- **少数 install 贡献了大部分流量**（2026-12-06：42 个活跃 install 里前 8 个占 3500 万调用的 8.2%；2026-11-17 时**一个** install 占 54%）。任何「全网失败率」实际是在描述几台机器。
+
+`telemetry/worker/tools/failure-profile.mjs` 因此并排打印两个数：全量 per-call 失败率，和剔除 Top-N install 后的 per-call 失败率（`--exclude-top N`）。**两个数差很多时，该报告的是第二个**——第一个是某台机器的行为，不是产品问题。它还会按 `service.version` 分组打印分类覆盖率，用来区分「分类器没发」和「分类器坏了」。
 
 ## 关闭
 
