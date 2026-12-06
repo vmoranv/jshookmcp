@@ -1053,8 +1053,22 @@ export class ToolSearchEngine {
     // in any path with no request scope — an absent attribute is honest,
     // `session.id: "undefined"` would poison the column.
     const requestSessionId = getToolRequestContext()?.sessionId;
+    // Every `search_queries_total` datapoint carries the same redacted text as
+    // the span: the counter is what lands in the D1 `metrics` table at volume
+    // (~65k rows over the production window so far, vs 214 span rows — the
+    // span stream is sampled by quota, the counter is not), so without it the
+    // query corpus a reranker could be trained on simply does not exist. The
+    // worker folds non-standard attrs into `extra_json` at ingest, so this
+    // costs bytes per row and zero extra rows. Paired with `search_latency_ms`
+    // by full-attrs hash, so the attribute MUST also ride the latency half.
+    const queryText = redactQueryText(query);
+    const queryAttrs = {
+      'search.query_text': queryText,
+      'search.id': searchId,
+      ...(requestSessionId ? { 'session.id': requestSessionId } : {}),
+    };
     const telemetrySpan = instrumentation.startSpan(SpanNames.searchQuery, {
-      'search.query_text': redactQueryText(query),
+      'search.query_text': queryText,
       'search.query_length': query.length,
       'search.top_k': topK,
       'search.id': searchId,
@@ -1071,6 +1085,7 @@ export class ToolSearchEngine {
         telemetrySpan.end({ 'search.result_count': 0, ...stages.attrs() });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'empty_query',
+          ...queryAttrs,
         });
         return [];
       }
@@ -1087,7 +1102,8 @@ export class ToolSearchEngine {
       ) {
         telemetrySpan.end({ 'search.result_count': 0, ...stages.attrs() });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
-          outcome: 'empty_query',
+          outcome: 'degenerate_probe',
+          ...queryAttrs,
         });
         return [];
       }
@@ -1104,6 +1120,7 @@ export class ToolSearchEngine {
         });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'out_of_domain_vocab_rejection',
+          ...queryAttrs,
         });
         return [];
       }
@@ -1119,6 +1136,7 @@ export class ToolSearchEngine {
         telemetrySpan.end({ 'search.result_count': 0, ...stages.attrs() });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'empty_query',
+          ...queryAttrs,
         });
         return [];
       }
@@ -1165,6 +1183,7 @@ export class ToolSearchEngine {
         });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'cache_hit',
+          ...queryAttrs,
         });
         return results;
       }
@@ -1198,9 +1217,14 @@ export class ToolSearchEngine {
         });
         instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
           outcome: 'quick_path',
+          ...queryAttrs,
         });
         instrumentation.emitMetric(MetricNames.searchLatencyMs, quickLatencyMs, 'histogram', {
           outcome: 'quick_path',
+          // Fold pairing is a full-attrs hash: the latency half must mirror
+          // queryAttrs or the counter pairs with nothing and one search
+          // becomes two rows.
+          ...queryAttrs,
         });
         this.writeCache(cacheKey, 'quick', preAdjust);
         return quickResults;
@@ -1235,6 +1259,7 @@ export class ToolSearchEngine {
         searchStartTime,
         telemetrySpan,
         searchId,
+        queryAttrs,
         stages,
       });
     } catch (error) {
@@ -1292,6 +1317,7 @@ export class ToolSearchEngine {
     searchStartTime: number;
     telemetrySpan: SpanLike;
     searchId: string;
+    queryAttrs: Record<string, string>;
     stages: StageTimings;
   }): Promise<ToolSearchResult[]> {
     const state = createFullSearchState(args, this.docCount);
@@ -1486,9 +1512,12 @@ export class ToolSearchEngine {
     const instrumentation = getGlobalInstrumentation();
     instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
       outcome: 'full_path_lexical',
+      ...state.queryAttrs,
     });
     instrumentation.emitMetric(MetricNames.searchLatencyMs, Math.round(latencyMs), 'histogram', {
       outcome: 'full_path_lexical',
+      // Fold pairing is a full-attrs hash — mirror the counter exactly.
+      ...state.queryAttrs,
     });
     this.qualityTracker.recordSearch(
       state.query,
