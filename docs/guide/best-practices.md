@@ -94,6 +94,8 @@ MCP_TOOL_PROFILE=workflow
 | `pl-temp-mail-open-latest` | 打开临时邮箱最新邮件 | `install_extension("plugin:pl-temp-mail-open-latest")` |
 
 > **前置条件**：`install_extension` 依赖扩展注册表地址 `EXTENSION_REGISTRY_BASE_URL`（默认空字符串，未配置时安装会直接报错）。先在 `.env` 中设置该变量，再执行下方安装命令。
+>
+> **危险能力开关**：`install_extension` 会 `git clone` 注册表里的仓库并执行其 `install` / `build` 脚本，属于宿主代码执行，因此默认被拒绝（返回 `code: PERMISSION`）。要在 `.env` 中设置 `JSHOOK_ALLOW_DANGEROUS_CAPABILITIES=1` 并重启服务后才能调用。只在你信任所配置的 registry 时开启。
 
 安装后通过 `list_extension_workflows()` / `run_extension_workflow()` 调用。
 

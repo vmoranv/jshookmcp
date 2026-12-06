@@ -188,6 +188,7 @@ MCP_BROWSER_FLEET_WORKERS_JSON=[{"id":"worker-a","endpoint":"http://10.0.0.11:30
 | `MCP_PLUGIN_SIGNATURE_REQUIRED` | 是否强制要求 plugin 签名。                                                 | 生产环境默认趋严                                                               |
 | `MCP_PLUGIN_STRICT_LOAD`        | 是否启用严格扩展加载策略。                                                 | 生产环境默认趋严                                                               |
 | `EXTENSION_REGISTRY_BASE_URL`   | `browse_extension_registry` / `install_extension` 用的扩展 registry 基址。 | 无默认值；未设置时这两个工具直接报错，须显式配置                               |
+| `JSHOOK_ALLOW_DANGEROUS_CAPABILITIES` | 放行宿主代码执行类工具：`install_extension`、`extension_install`、`extension_reload`、`reload_extensions`、`nemu_bind_*` / `nemu_session_load`、`frida_run_script`、`inject_dll` / `inject_shellcode` / `memory_inject_*`。未开启时这些工具返回 `code: PERMISSION`。 | 默认关闭；`install_extension` 必须开启才能用 |
 
 ### 6. 外部桥接与平台端点
 
