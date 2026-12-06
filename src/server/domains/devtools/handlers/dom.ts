@@ -293,6 +293,10 @@ export async function handleDevtoolsGetEventListeners(
     const pierce = argBool(args, 'pierce', false);
     const includeLocation = argBool(args, 'includeLocation', false);
     const includeHandlerSource = argBool(args, 'includeHandlerSource', false);
+    const detailLimit = argNumber(args, 'detailLimit') ?? 20;
+    if (!Number.isInteger(detailLimit) || detailLimit < 0 || detailLimit > 100) {
+      throw new ToolError('VALIDATION', 'detailLimit must be an integer between 0 and 100');
+    }
 
     return withSession(ctx.deps, async (session, page) => {
       const nodeId = await resolveTargetNodeId(ctx, session, page, args);
@@ -310,15 +314,23 @@ export async function handleDevtoolsGetEventListeners(
       const rawListeners = asArray(result.listeners);
 
       const listeners: ListenerEntry[] = [];
+      let detailsAvailable = 0;
+      let detailsFetched = 0;
+      const detailsRequested = includeLocation || includeHandlerSource;
       for (const raw of rawListeners) {
         const entry = toListenerEntry(raw);
         const handlerObjectId = entry.handler?.objectId ?? entry.originalHandler?.objectId;
-        if (handlerObjectId === undefined || (!includeLocation && !includeHandlerSource)) {
+        if (handlerObjectId === undefined) {
+          listeners.push(entry);
+          continue;
+        }
+        detailsAvailable += 1;
+        if (!detailsRequested || detailsFetched >= detailLimit) {
           listeners.push(entry);
           continue;
         }
 
-        // One round trip per listener, only when a detail field was asked for.
+        detailsFetched += 1;
         if (includeLocation) {
           const described = asRecord(
             await sendCdp(session, 'Runtime.getProperties', {
@@ -351,7 +363,16 @@ export async function handleDevtoolsGetEventListeners(
         listeners.push(entry);
       }
 
-      return { nodeId, objectId, count: listeners.length, listeners };
+      return {
+        nodeId,
+        objectId,
+        count: listeners.length,
+        listeners,
+        detailLimit,
+        detailsAvailable,
+        detailsFetched,
+        detailsTruncated: detailsRequested && detailsAvailable > detailsFetched,
+      };
     });
   });
 }

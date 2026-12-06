@@ -33,7 +33,7 @@ import {
   handleDevtoolsWebmcpExecuteTool,
   handleDevtoolsWebmcpListTools,
 } from './handlers/apps';
-import { handleDevtoolsCdpSend } from './handlers/gateway';
+import { handleDevtoolsCdpProtocol, handleDevtoolsCdpSend } from './handlers/gateway';
 import { handleDevtoolsGetConsoleMessage } from './handlers/console';
 import { handleDevtoolsDomSnapshot, handleDevtoolsGetEventListeners } from './handlers/dom';
 import { handleDevtoolsScreenshot, handleDevtoolsSetLogpoints } from './handlers/logpoints';
@@ -78,6 +78,9 @@ export class DevtoolsToolHandlers {
 
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsCdpSend = (args: ToolArgs) => handleDevtoolsCdpSend(this.ctx, args);
+
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsCdpProtocol = (args: ToolArgs) => handleDevtoolsCdpProtocol(this.ctx, args);
 
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsSnapshot = (args: ToolArgs) => handleDevtoolsSnapshot(this.ctx, args);

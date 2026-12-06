@@ -8360,9 +8360,32 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_cdp_protocol',
+      description:
+        'Inspect the exact CDP schema exposed by the active browser. Without domain, return supported domains and command/event names. With domain, return that domain’s complete live definition, including parameters, return values, events, and types. Uses the browser /json/protocol endpoint.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          domain: {
+            type: 'string',
+            description: 'Optional CDP domain name, for example "Network" or "Runtime"',
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_cdp_send',
       description:
-        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
+        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Browser, Target, and SystemInfo commands use the browser target automatically unless scope is specified. Commands are allowlisted: default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -8374,6 +8397,12 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'object',
             description: 'CDP method parameters as a JSON object',
             additionalProperties: true,
+          },
+          scope: {
+            type: 'string',
+            enum: ['page', 'browser'],
+            description:
+              'CDP target scope. Defaults to page, with browser scope inferred for Browser, Target, and SystemInfo commands.',
           },
           allowDestructive: {
             type: 'boolean',
@@ -9240,14 +9269,21 @@ export const GENERATED_TOOL_CATALOG = [
           includeLocation: {
             type: 'boolean',
             description:
-              'Resolve each handler [[FunctionLocation]] (extra CDP round trip per listener).',
+              'Resolve handler [[FunctionLocation]] for up to detailLimit listeners (default 20, maximum 100).',
             default: false,
           },
           includeHandlerSource: {
             type: 'boolean',
             description:
-              'Evaluate the handler function source and return the listener body (one round trip per listener).',
+              'Return handler source for up to detailLimit listeners (default 20, maximum 100).',
             default: false,
+          },
+          detailLimit: {
+            type: 'integer',
+            description: 'Maximum listeners to enrich with location or source details.',
+            default: 20,
+            minimum: 0,
+            maximum: 100,
           },
         },
       },

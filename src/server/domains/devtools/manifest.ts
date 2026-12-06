@@ -18,6 +18,7 @@ const registrations = defineMethodRegistrations<H, (typeof toolDefinitions)[numb
   depKey: DEP_KEY,
   lookup: t,
   entries: [
+    { tool: 'devtools_cdp_protocol', method: 'handleDevtoolsCdpProtocol' },
     { tool: 'devtools_cdp_send', method: 'handleDevtoolsCdpSend' },
     { tool: 'devtools_snapshot', method: 'handleDevtoolsSnapshot' },
     { tool: 'devtools_dom_snapshot', method: 'handleDevtoolsDomSnapshot' },

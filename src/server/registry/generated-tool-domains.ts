@@ -198,6 +198,7 @@ export const GENERATED_TOOL_DOMAIN_MAP: Readonly<Record<string, string>> = {
   detect_obfuscation: 'core',
   devtools_animation: 'devtools',
   devtools_bluetooth: 'devtools',
+  devtools_cdp_protocol: 'devtools',
   devtools_cdp_send: 'devtools',
   devtools_click: 'devtools',
   devtools_close_page: 'devtools',

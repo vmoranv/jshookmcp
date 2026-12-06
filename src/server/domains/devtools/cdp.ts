@@ -19,10 +19,18 @@ export interface DevtoolsCdpSession {
   detach(): Promise<void>;
 }
 
-/** Browser surface needed to derive the debugging endpoint. */
+/** Browser-level CDP target exposed by Puppeteer. */
+export interface DevtoolsBrowserTarget {
+  createCDPSession(): Promise<DevtoolsCdpSession>;
+}
+
+/** Browser surface needed for browser-scoped CDP commands. */
 export interface DevtoolsBrowser {
   wsEndpoint?(): string;
+  target?(): DevtoolsBrowserTarget;
 }
+
+export type DevtoolsSessionScope = 'page' | 'browser';
 
 /** Page surface needed by devtools handlers. */
 export interface DevtoolsPage {
@@ -181,6 +189,7 @@ export function adaptPage(page: unknown): DevtoolsPage {
 export async function withSession<T>(
   deps: DevtoolsDeps,
   fn: (session: DevtoolsCdpSession, page: DevtoolsPage) => Promise<T>,
+  scope: DevtoolsSessionScope = 'page',
 ): Promise<T> {
   const page = await deps.getPage().catch((error: unknown) => {
     throw new ToolError('PREREQUISITE', 'No active browser page is available.', {
@@ -189,9 +198,21 @@ export async function withSession<T>(
   });
   let session: DevtoolsCdpSession;
   try {
-    session = await page.createCDPSession();
+    if (scope === 'browser') {
+      const browserTarget = page.browser?.()?.target?.();
+      if (browserTarget === undefined) {
+        throw new ToolError(
+          'PREREQUISITE',
+          'The active browser does not expose a browser-level CDP target.',
+        );
+      }
+      session = await browserTarget.createCDPSession();
+    } else {
+      session = await page.createCDPSession();
+    }
   } catch (error) {
-    throw new ToolError('CONNECTION', 'Failed to create a CDP session for the active page.', {
+    if (error instanceof ToolError) throw error;
+    throw new ToolError('CONNECTION', 'Failed to create a CDP ' + scope + ' session.', {
       cause: error instanceof Error ? error : undefined,
     });
   }

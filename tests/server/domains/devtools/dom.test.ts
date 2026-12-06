@@ -73,6 +73,10 @@ interface ListenersPayload extends BasePayload {
   nodeId?: number;
   objectId?: string;
   count?: number;
+  detailLimit?: number;
+  detailsAvailable?: number;
+  detailsFetched?: number;
+  detailsTruncated?: boolean;
   listeners?: Array<{
     type: string;
     useCapture: boolean;
@@ -384,6 +388,62 @@ describe('devtools_get_event_listeners', () => {
 
     expect(payload.success).toBe(false);
     expect(payload.code).toBe('NOT_FOUND');
+    expect(fake.send).not.toHaveBeenCalled();
+  });
+
+  it('limits optional listener details while preserving every summary', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') return { nodeId: 7 };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'node-7' } };
+      if (method === 'DOMDebugger.getEventListeners') {
+        return {
+          listeners: [
+            { type: 'click', useCapture: false, handler: { objectId: 'h1' } },
+            { type: 'keydown', useCapture: false, handler: { objectId: 'h2' } },
+            { type: 'submit', useCapture: false },
+          ],
+        };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { type: 'string', value: 'function () {}' } };
+      }
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(handleDevtoolsGetEventListeners, ctx, {
+      selector: '#submit',
+      includeHandlerSource: true,
+      detailLimit: 1,
+    });
+
+    expect(payload.success).toBe(true);
+    expect(payload.count).toBe(3);
+    expect(payload.listeners).toHaveLength(3);
+    expect(payload.listeners?.[0]?.handlerSource).toBe('function () {}');
+    expect(payload.listeners?.[1]?.handlerSource).toBeUndefined();
+    expect(payload.listeners?.[2]?.type).toBe('submit');
+    expect(payload.detailLimit).toBe(1);
+    expect(payload.detailsAvailable).toBe(2);
+    expect(payload.detailsFetched).toBe(1);
+    expect(payload.detailsTruncated).toBe(true);
+    expect(
+      fake.send.mock.calls.filter((invocation) => invocation[0] === 'Runtime.callFunctionOn'),
+    ).toHaveLength(1);
+  });
+
+  it('rejects detail limits outside the supported range before opening CDP', async () => {
+    const fake = createFakeSession();
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(handleDevtoolsGetEventListeners, ctx, {
+      selector: '#submit',
+      detailLimit: 101,
+    });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('VALIDATION');
     expect(fake.send).not.toHaveBeenCalled();
   });
 

@@ -2,14 +2,25 @@ import type { Tool } from '@modelcontextprotocol/server';
 import { tool } from '@server/registry/tool-builder';
 
 export const gatewayToolDefinitions: Tool[] = [
+  tool('devtools_cdp_protocol', (t) =>
+    t
+      .desc(
+        'Inspect the exact CDP schema exposed by the active browser. Without domain, return supported ' +
+          'domains and command/event names. With domain, return that domain’s complete live definition, ' +
+          'including parameters, return values, events, and types. Uses the browser /json/protocol endpoint.',
+      )
+      .string('domain', 'Optional CDP domain name, for example "Network" or "Runtime"')
+      .readOnly(),
+  ),
   tool('devtools_cdp_send', (t) =>
     t
       .desc(
         'Send a raw Chrome DevTools Protocol command to the active page and return the result. ' +
           'This is the escape hatch for CDP domains the dedicated tools do not wrap yet ' +
           '(Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, ' +
-          'WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by ' +
-          'default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and ' +
+          'WebAudio, SystemInfo, ...). Browser, Target, and SystemInfo commands use the ' +
+          'browser target by default and reject page scope. Commands are allowlisted; read-only methods ' +
+          'work by default, and state-changing methods require allowDestructive=true. `HeapProfiler.*` and ' +
           '`Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read ' +
           'methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* ' +
           'tools when one exists — they validate arguments and shape the response.',
@@ -19,6 +30,12 @@ export const gatewayToolDefinitions: Tool[] = [
         type: 'object',
         description: 'CDP method parameters as a JSON object',
         additionalProperties: true,
+      })
+      .prop('scope', {
+        type: 'string',
+        enum: ['page', 'browser'],
+        description:
+          'CDP target scope. Defaults to page, with browser scope inferred for Browser, Target, and SystemInfo commands.',
       })
       .boolean(
         'allowDestructive',
