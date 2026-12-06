@@ -2,6 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { TaskManager } from '@server/tasks/TaskManager';
 
 describe('TaskManager (MCP 2.0 Tasks Protocol)', () => {
+  it('rejects new working tasks once the concurrency cap is reached', async () => {
+    const manager = new TaskManager({ maxWorkingTasks: 1 });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = await manager.createTask({ name: 'long', executor: async () => gate });
+    expect(first.taskId).toBeDefined();
+    await expect(manager.createTask({ name: 'second', executor: async () => 'x' })).rejects.toThrow(
+      /Too many working tasks/,
+    );
+    release();
+  });
+
   it('should create and execute a background task successfully', async () => {
     const manager = new TaskManager();
     const task = await manager.createTask({

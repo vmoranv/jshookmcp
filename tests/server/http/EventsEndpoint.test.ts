@@ -23,7 +23,7 @@ import {
 
 describe('formatBusEventFrame / sanitizeEventPayload (pure)', () => {
   it('renders one id+data frame per bus event with the seq only in the id line', () => {
-    const payload = { toolName: 'page_navigate', sessionId: null };
+    const payload = { toolName: 'page_navigate', durationMs: 5 };
     const frame = formatBusEventFrame('tool.execution.started', payload, 7);
     const json = JSON.stringify({ event: 'tool.execution.started', payload });
     expect(frame).toBe(`id: 7\ndata: ${json}\n\n`);
@@ -39,6 +39,20 @@ describe('formatBusEventFrame / sanitizeEventPayload (pure)', () => {
       result: { success: true },
       content: [{ type: 'text', text: 'secret' }],
       _meta: { sessionId: 's' },
+      durationMs: 5,
+    });
+    expect(scrubbed).toEqual({ toolName: 'page_evaluate', durationMs: 5 });
+  });
+
+  it('strips session/connection identifiers from the global fan-out', () => {
+    // /events has one shared stream, so an identifier in the payload would tell
+    // every subscriber which other client ran which tool.
+    const scrubbed = sanitizeEventPayload({
+      toolName: 'page_evaluate',
+      sessionId: 'sess-1',
+      connectionId: 'conn-1',
+      clientId: 'client-1',
+      requestId: 42,
       durationMs: 5,
     });
     expect(scrubbed).toEqual({ toolName: 'page_evaluate', durationMs: 5 });
@@ -223,8 +237,10 @@ describe('GET /events (integration, ephemeral port)', () => {
     expect(events[0]).toMatchObject({
       seq: 1,
       event: 'tool.execution.started',
-      payload: { toolName: 'page_navigate', sessionId: 'sess-1' },
+      // sessionId is stripped: /events fans out to every subscriber.
+      payload: { toolName: 'page_navigate' },
     });
+    expect(raw).not.toContain('sess-1');
     // Sequence lives in the id line only — the JSON payload stays pure.
     expect(raw).not.toContain('"seq"');
     expect(endpoint.getStats().activeClients).toBe(1);

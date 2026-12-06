@@ -71,6 +71,13 @@ export class TaskManager {
   private readonly defaultTtlMs: number;
   private readonly maxTasks: number;
   /**
+   * Hard cap on simultaneous 'working' tasks. maxTasks (500) is a total-record
+   * ceiling whose pruning explicitly skips working tasks, so without this cap
+   * an agent that spawns tasks faster than they settle can grow the task table
+   * without bound until the 30-minute age ceiling finally fires.
+   */
+  private readonly maxWorkingTasks: number;
+  /**
    * Wall-clock ceiling for 'working' tasks. TTL applies post-terminal only, so
    * a hung or never-settled store-driven task would otherwise hold its record
    * (and result payload) forever — working tasks older than this are failed.
@@ -86,12 +93,14 @@ export class TaskManager {
     options: {
       defaultTtlMs?: number;
       maxTasks?: number;
+      maxWorkingTasks?: number;
       maxWorkingAgeMs?: number;
       eventBus?: EventBus<ServerEventMap>;
     } = {},
   ) {
     this.defaultTtlMs = options.defaultTtlMs ?? 10 * 60 * 1000; // 10 minutes default
     this.maxTasks = options.maxTasks ?? 500;
+    this.maxWorkingTasks = options.maxWorkingTasks ?? 50;
     this.maxWorkingAgeMs = options.maxWorkingAgeMs ?? 30 * 60 * 1000; // 30 minutes default
     this.eventBus = options.eventBus;
   }
@@ -131,6 +140,16 @@ export class TaskManager {
     options: CreateTaskOptions<TResult>,
   ): Promise<TaskRecord<TResult>> {
     this.pruneExpiredTasks();
+
+    const workingCount = Array.from(this.tasks.values()).filter(
+      (task) => task.status === 'working',
+    ).length;
+    if (workingCount >= this.maxWorkingTasks) {
+      throw new Error(
+        `Too many working tasks (${workingCount} >= ${this.maxWorkingTasks}); ` +
+          'wait for existing tasks to settle before starting another',
+      );
+    }
 
     const taskId = randomUUID();
     const now = new Date().toISOString();
