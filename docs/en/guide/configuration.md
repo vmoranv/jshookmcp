@@ -294,6 +294,24 @@ single-worker mode needs no additional setup.
 | `PROCESS_LAUNCH_WAIT_MS`             | Wait after launching a debug process.       | `2000`                  |
 | `WIN_DEBUG_PORT_POLL_ATTEMPTS`       | Windows debug-port poll attempts.           | `20`                    |
 | `WIN_DEBUG_PORT_POLL_INTERVAL_MS`    | Windows debug-port poll interval.           | `500`                   |
+| `JSHOOK_INJECTION_ENABLE`            | Allow cross-process memory-write tools. They only run when set to `1`; otherwise they return an error. | Off by default |
+
+#### `JSHOOK_INJECTION_ENABLE`
+
+These tools rewrite the memory of **another process**, so they require `JSHOOK_INJECTION_ENABLE=1`:
+
+| Tool | Effect |
+| --- | --- |
+| `memory_allocate` / `memory_free` | Allocate / free executable memory in a remote process |
+| `memory_inject_shellcode` / `memory_inject_dll` | Remote-thread shellcode execution, DLL injection (including manual map) |
+| `memory_patch_bytes` / `memory_patch_nop` | Rewrite bytes of the target process's already-loaded code |
+| `memory_write_value` / `memory_freeze` | Write to / continuously rewrite target process memory |
+
+Read-only tools (`memory_read_*`, `memory_scan_*`, `memory_dump`, `memory_pe_*`, …) are unaffected.
+
+> **Breaking change as of 0.5.0**: `memory_patch_bytes`, `memory_patch_nop`, `memory_write_value` and `memory_freeze` previously ran **without** this variable and now require `JSHOOK_INJECTION_ENABLE=1`, matching the injection tools. If your scripts relied on the old behaviour, add `JSHOOK_INJECTION_ENABLE=1` to the `env` block of your MCP client config, or to `.env`.
+>
+> Those four carried only a `destructiveHint` annotation and no environment gate, which made them strictly easier to misuse than the gated shellcode/DLL tools. `pid` is also optional: with a browser session attached it falls back to the attached Chrome renderer process.
 
 ### 13. ADB bridge and binary instrumentation
 

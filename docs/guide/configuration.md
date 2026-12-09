@@ -293,6 +293,24 @@ MCP_BROWSER_FLEET_WORKERS_JSON=[{"id":"worker-a","endpoint":"http://10.0.0.11:30
 | `PROCESS_LAUNCH_WAIT_MS`             | 启动调试进程后的等待时间。    | `2000`          |
 | `WIN_DEBUG_PORT_POLL_ATTEMPTS`       | Windows 调试端口轮询次数。                | `20`            |
 | `WIN_DEBUG_PORT_POLL_INTERVAL_MS`    | Windows 调试端口轮询间隔。                | `500`           |
+| `JSHOOK_INJECTION_ENABLE`            | 放行跨进程内存写入类工具。设为 `1` 才允许调用；未开启时这些工具直接返回错误。 | 默认关闭 |
+
+#### `JSHOOK_INJECTION_ENABLE`
+
+以下工具会改写**另一个进程**的内存，因此需要显式开启 `JSHOOK_INJECTION_ENABLE=1`：
+
+| 工具 | 作用 |
+| --- | --- |
+| `memory_allocate` / `memory_free` | 远程分配 / 释放可执行内存 |
+| `memory_inject_shellcode` / `memory_inject_dll` | 远程线程执行 shellcode、DLL 注入（含 manual map） |
+| `memory_patch_bytes` / `memory_patch_nop` | 改写目标进程已加载代码的字节 |
+| `memory_write_value` / `memory_freeze` | 写入 / 持续回写目标进程内存 |
+
+只读工具（`memory_read_*`、`memory_scan_*`、`memory_dump`、`memory_pe_*` 等）不受影响。
+
+> **0.5.0 起为破坏性变更**：`memory_patch_bytes`、`memory_patch_nop`、`memory_write_value`、`memory_freeze` 此前**无需**该变量即可调用，现与注入类工具一致要求 `JSHOOK_INJECTION_ENABLE=1`。若你的脚本依赖旧行为，请在 MCP 客户端配置的 `env` 字段或 `.env` 中补上 `JSHOOK_INJECTION_ENABLE=1`。
+>
+> 这四个工具过去只有 `destructiveHint` 注解、没有环境门控，比已门控的 shellcode/DLL 注入更容易被误用；且 `pid` 可省略——附着浏览器会话时会回退到已附加的 Chrome renderer 进程。
 
 ### 13. ADB 桥接与二进制插桩
 
