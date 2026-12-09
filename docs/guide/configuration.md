@@ -308,7 +308,7 @@ MCP_BROWSER_FLEET_WORKERS_JSON=[{"id":"worker-a","endpoint":"http://10.0.0.11:30
 
 只读工具（`memory_read_*`、`memory_scan_*`、`memory_dump`、`memory_pe_*` 等）不受影响。
 
-> **0.5.0 起为破坏性变更**：`memory_patch_bytes`、`memory_patch_nop`、`memory_write_value`、`memory_freeze` 此前**无需**该变量即可调用，现与注入类工具一致要求 `JSHOOK_INJECTION_ENABLE=1`。若你的脚本依赖旧行为，请在 MCP 客户端配置的 `env` 字段或 `.env` 中补上 `JSHOOK_INJECTION_ENABLE=1`。
+> **破坏性变更**：`memory_patch_bytes`、`memory_patch_nop`、`memory_write_value`、`memory_freeze` 此前**无需**该变量即可调用，现与注入类工具一致要求 `JSHOOK_INJECTION_ENABLE=1`。若你的脚本依赖旧行为，请在 MCP 客户端配置的 `env` 字段或 `.env` 中补上 `JSHOOK_INJECTION_ENABLE=1`。
 >
 > 这四个工具过去只有 `destructiveHint` 注解、没有环境门控，比已门控的 shellcode/DLL 注入更容易被误用；且 `pid` 可省略——附着浏览器会话时会回退到已附加的 Chrome renderer 进程。
 
