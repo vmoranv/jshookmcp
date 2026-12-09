@@ -392,7 +392,8 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
   tool('memory_patch_bytes', (t) =>
     t
       .desc(
-        'Write bytes to target process at address. Saves original bytes for undo. Use for runtime code patching.',
+        'Write bytes to target process at address. Saves original bytes for undo. Use for runtime code patching. ' +
+          'Requires JSHOOK_INJECTION_ENABLE=1.',
       )
       .number('pid', 'Target process ID (optional when a browser session is attached)')
       .string('address', 'Address to patch (hex)')
@@ -404,7 +405,8 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
   tool('memory_patch_nop', (t) =>
     t
       .desc(
-        'NOP out instructions at address (replace with 0x90). Useful for disabling checks or jumps.',
+        'NOP out instructions at address (replace with 0x90). Useful for disabling checks or jumps. ' +
+          'Requires JSHOOK_INJECTION_ENABLE=1.',
       )
       .number('pid', 'Target process ID (optional when a browser session is attached)')
       .string('address', 'Address to NOP (hex)')
@@ -488,7 +490,8 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
   tool('memory_write_value', (t) =>
     t
       .desc(
-        'Write a typed value to a memory address. Supports undo/redo via memory_write_history(action=undo|redo).',
+        'Write a typed value to a memory address. Supports undo/redo via memory_write_history(action=undo|redo). ' +
+          'Requires JSHOOK_INJECTION_ENABLE=1.',
       )
       .number('pid', 'Target process ID (optional when a browser session is attached)')
       .string('address', 'Address to write to (hex)')
@@ -501,7 +504,7 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
     t
       .desc(
         `Freeze or unfreeze a memory address. Freeze continuously writes a value to prevent changes; unfreeze stops ` +
-          `it.`,
+          `it. Freeze requires JSHOOK_INJECTION_ENABLE=1.`,
       )
       .enum('action', ['freeze', 'unfreeze'], 'Freeze operation')
       .number(
