@@ -87,6 +87,8 @@ describe('handlers.impl.core.runtime.memory', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // memory_write / memory_batch_write are gated behind the injection opt-in.
+    process.env.JSHOOK_INJECTION_ENABLE = '1';
     state.auditEntries.length = 0;
 
     state.checkAvailability.mockResolvedValue({ available: true });

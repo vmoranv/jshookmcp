@@ -17,6 +17,25 @@ import {
 } from '../handlers.base.types';
 import { resolvePidOrAttachedRenderer } from '@server/runtime/renderer-pid';
 import { MEMORY_ENUM_REGIONS_RETURN_LIMIT } from '@src/constants';
+import { readEnvString } from '@src/config/environment';
+
+const INJECTION_ENV_GATE = 'JSHOOK_INJECTION_ENABLE';
+
+/**
+ * Cross-process memory writes require an explicit opt-in.
+ *
+ * `pid` is optional on these tools and falls back to the attached Chrome
+ * renderer, so without this gate a caller can mutate another process's memory
+ * with no argument identifying the target.
+ */
+function assertInjectionEnabled(): void {
+  if (readEnvString(INJECTION_ENV_GATE, '') !== '1') {
+    throw new Error(
+      `Memory write tools require ${INJECTION_ENV_GATE}=1 environment variable. ` +
+        `Set this to enable memory_write and memory_batch_write.`,
+    );
+  }
+}
 
 type AuditedMemoryOperation = 'memory_read' | 'memory_write' | 'memory_scan';
 type MemoryToolResponse = {
@@ -213,6 +232,7 @@ export class MemoryOperationHandlers {
   async handleMemoryWrite(args: Record<string, unknown>): Promise<MemoryToolResponse> {
     const startedAt = Date.now();
     try {
+      assertInjectionEnabled();
       const pid = await this.resolvePid(args.pid);
       const address = requireString(args.address, 'address');
       const data = requireString(args.data, 'data');
@@ -405,6 +425,7 @@ export class MemoryOperationHandlers {
 
   async handleMemoryBatchWrite(args: Record<string, unknown>): Promise<MemoryToolResponse> {
     try {
+      assertInjectionEnabled();
       const pid = await this.resolvePid(args.pid);
       const patches = this.requirePatches(args.patches);
       // An empty batch performs no OS write, so it must not require elevated

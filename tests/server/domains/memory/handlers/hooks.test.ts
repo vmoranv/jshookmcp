@@ -346,7 +346,29 @@ describe('HookHandlers', () => {
     });
   });
 
+  describe('handlePatchUndo gate', () => {
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      mockinjector.unpatch = vi.fn();
+
+      const response = await handlers.handlePatchUndo(dummyArgs);
+      const parsed = JSON.parse((response.content[0] as any).text);
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockinjector.unpatch).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handlePatchUndo', () => {
+    beforeEach(() => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
     it('returns success response on happy path', async () => {
       mockinjector.unpatch = vi.fn().mockReturnValue(true);
 

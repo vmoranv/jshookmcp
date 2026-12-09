@@ -304,12 +304,13 @@ These tools rewrite the memory of **another process**, so they require `JSHOOK_I
 | --- | --- |
 | `memory_allocate` / `memory_free` | Allocate / free executable memory in a remote process |
 | `memory_inject_shellcode` / `memory_inject_dll` | Remote-thread shellcode execution, DLL injection (including manual map) |
-| `memory_patch_bytes` / `memory_patch_nop` | Rewrite bytes of the target process's already-loaded code |
-| `memory_write_value` / `memory_freeze` | Write to / continuously rewrite target process memory |
+| `memory_patch_bytes` / `memory_patch_nop` / `memory_patch_undo` | Rewrite / restore bytes of the target process's already-loaded code |
+| `memory_write_value` / `memory_freeze` / `memory_batch_edit` | Write to / continuously rewrite / batch-rewrite target process memory |
+| `memory_write` / `memory_batch_write` (process domain) | Write raw data at an address / write several patches at once |
 
 Read-only tools (`memory_read_*`, `memory_scan_*`, `memory_dump`, `memory_pe_*`, …) are unaffected.
 
-> **Breaking change**: `memory_patch_bytes`, `memory_patch_nop`, `memory_write_value` and `memory_freeze` previously ran **without** this variable and now require `JSHOOK_INJECTION_ENABLE=1`, matching the injection tools. If your scripts relied on the old behaviour, add `JSHOOK_INJECTION_ENABLE=1` to the `env` block of your MCP client config, or to `.env`.
+> **Breaking change**: `memory_patch_bytes`, `memory_patch_nop`, `memory_patch_undo`, `memory_write_value`, `memory_freeze`, `memory_batch_edit`, `memory_write` and `memory_batch_write` previously ran **without** this variable and now require `JSHOOK_INJECTION_ENABLE=1`. If your scripts relied on the old behaviour, add `JSHOOK_INJECTION_ENABLE=1` to the `env` block of your MCP client config, or to `.env`.
 >
 > Those four carried only a `destructiveHint` annotation and no environment gate, which made them strictly easier to misuse than the gated shellcode/DLL tools. `pid` is also optional: with a browser session attached it falls back to the attached Chrome renderer process.
 

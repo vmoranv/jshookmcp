@@ -33,11 +33,11 @@
 | `process_launch_debug` | 以启用远程调试端口的方式启动可执行文件。 |
 | `electron_attach` | 通过 CDP 连接正在运行的 Electron 应用并执行检查或脚本。 |
 | `memory_read` | 读取目标进程指定地址的内存内容。需要提权。失败时返回结构化 diagnostics。 |
-| `memory_write` | 向目标进程指定地址写入内存数据。需要提权。失败时返回结构化 diagnostics。 |
+| `memory_write` | 向目标进程指定地址写入内存数据。需要提权。失败时返回结构化 diagnostics。需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_scan` | 按模式或数值扫描进程内存。需要提权。失败时返回结构化 diagnostics。 |
 | `memory_check_protection` | 检查指定内存地址的保护属性，如可读、可写、可执行。 |
 | `memory_scan_filtered` | 在已筛选地址范围内执行二次内存扫描。 |
-| `memory_batch_write` | 一次性写入多处内存补丁。 |
+| `memory_batch_write` | 一次性写入多处内存补丁。需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_dump_region` | 将指定内存区域转储到文件以供分析。 |
 | `memory_list_regions` | 列出进程中所有内存区域及其保护标志。若省略 pid，则从当前浏览器会话自动发现活跃的浏览器渲染进程 PID。 |
 | `memory_audit_export` | 导出内存操作审计轨迹为 JSON，并可通过 clear=true 在导出后清空缓冲区。 |

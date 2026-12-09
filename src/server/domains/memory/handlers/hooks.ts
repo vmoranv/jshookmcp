@@ -49,7 +49,7 @@ function assertInjectionEnabled(): void {
     throw new Error(
       `Code injection tools require ${INJECTION_ENV_GATE}=1 environment variable. ` +
         `Set this to enable memory_allocate, memory_free, memory_inject_shellcode, ` +
-        `memory_inject_dll, memory_patch_bytes, and memory_patch_nop.`,
+        `memory_inject_dll, memory_patch_bytes, memory_patch_nop, and memory_patch_undo.`,
     );
   }
 }
@@ -492,6 +492,7 @@ export class HookHandlers {
 
   async handlePatchUndo(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled();
       const patchId = requireStringArg(args.patchId, 'patchId', TOOL_PATCH_UNDO);
       const start = Date.now();
       try {

@@ -344,9 +344,30 @@ describe('ReadWriteHandlers', () => {
     const batchEditDummy = { sessionId: 'test-session', value: '999', valueType: 'int32' };
 
     beforeEach(async () => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
       const { scanSessionManager } = await import('@native/MemoryScanSession');
       (scanSessionManager.getSession as ReturnType<typeof vi.fn>).mockReset();
       mockmemCtrl.writeValue = vi.fn();
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      const { scanSessionManager } = await import('@native/MemoryScanSession');
+      (scanSessionManager.getSession as ReturnType<typeof vi.fn>).mockReturnValue({
+        pid: 1234,
+        addresses: [BigInt(0x1000)],
+        valueType: 'int32',
+      });
+
+      const response = await handlers.handleBatchEdit(batchEditDummy);
+      const parsed = JSON.parse((response.content[0] as any).text);
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockmemCtrl.writeValue).not.toHaveBeenCalled();
     });
 
     it('rejects missing sessionId', async () => {

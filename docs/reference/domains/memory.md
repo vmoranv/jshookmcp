@@ -39,14 +39,14 @@
 | `memory_breakpoint` | 使用 x64 调试寄存器（DR0-DR3）的硬件断点操作或 INT3（0xCC）软件断点。硬件断点最多 4 个并发，支持按访问类型（读/写/读写/执行）和观察大小（1/2/4/8 字节）过滤。软件断点无数量限制，在执行前自动读回原始字节检测自修改代码，线程安全。可选条件表达式（JavaScript 语法，如 'rax === 0x1234n'），条件为 false 时自动跳过命中。操作：set、remove、list、trace。 |
 | `memory_patch_bytes` | 向目标进程的指定地址写入字节序列。会保存原始字节，便于后续撤销。适用于运行时代码补丁。需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_patch_nop` | 将指定地址处的指令改写为 NOP（0x90）。常用于禁用检查逻辑或跳转指令。需要 JSHOOK_INJECTION_ENABLE=1。 |
-| `memory_patch_undo` | 撤销之前的补丁，并恢复原始字节内容。 |
+| `memory_patch_undo` | 撤销之前的补丁，并恢复原始字节内容。需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_code_caves` | 在已加载模块的可执行节中查找 code cave（连续的 0x00 或 0xCC 区段），并按大小优先返回。 |
 | `memory_allocate` | 在目标进程中分配可执行内存（VirtualAllocEx 封装）。返回分配的基址和大小。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
-| `memory_free` | 释放通过 memory_allocate 分配的目标进程内存（VirtualFreeEx 封装）。仅 Win32。 |
+| `memory_free` | 释放通过 memory_allocate 分配的目标进程内存（VirtualFreeEx 封装）。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
 | `memory_inject_shellcode` | 注入并执行原始 shellcode。createremote（CreateRemoteThread）、ntcreatethread（NtCreateThreadEx 隐匿模式）、threadhijack（劫持现有线程）。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
 | `memory_inject_dll` | 向目标进程注入 DLL。loadlibrary（Classic LoadLibraryA）、manualmap（手动映射——PE 解析+导入解析+重定位）。manualmap 支持擦除 PE 头。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
 | `memory_write_value` | 向指定内存地址写入一个带类型的值，并支持通过 memory_write_history 的 undo/redo 动作进行撤销与重做。需要 JSHOOK_INJECTION_ENABLE=1。 |
-| `memory_batch_edit` | 批量修改扫描会话中的所有地址。取 sessionId + valueType + value，逐地址写入。上限 1000 地址。破坏性操作，含审计轨迹。 |
+| `memory_batch_edit` | 批量修改扫描会话中的所有地址。取 sessionId + valueType + value，逐地址写入。上限 1000 地址。破坏性操作，含审计轨迹。需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_watch` | 监控内存地址值的变化。按间隔轮询读取（默认 500ms），值变化时返回新旧值。scanmem watch 命令的等价物。最大 120 秒。 |
 | `memory_freeze` | 将某个地址冻结为固定值。工具会按设定间隔持续回写该值，防止它被其他逻辑修改。冻结需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_dump` | 以十六进制 + ASCII 列的形式导出一段内存区域，输出风格类似 xxd 的格式化十六进制转储。 |

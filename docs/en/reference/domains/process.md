@@ -33,11 +33,11 @@ Process, module, memory diagnostics, and controlled injection domain for host-le
 | `process_launch_debug` | Launch an executable with remote debugging port enabled. |
 | `electron_attach` | Attach to an Electron CDP port and optionally evaluate in a matching page. |
 | `memory_read` | Read memory from a process at a specific address. Requires elevated privileges. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
-| `memory_write` | Write data to process memory at a given address. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
+| `memory_write` | Write data to process memory at a given address. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. Requires JSHOOK_INJECTION_ENABLE=1. |
 | `memory_scan` | Scan process memory for a pattern or value. Requires elevated privileges. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
 | `memory_check_protection` | Check memory protection flags at a specific address. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
 | `memory_scan_filtered` | Refine a previous memory scan with filtered addresses. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
-| `memory_batch_write` | Write multiple memory patches at once. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
+| `memory_batch_write` | Write multiple memory patches at once. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. Requires JSHOOK_INJECTION_ENABLE=1. |
 | `memory_dump_region` | Dump a process memory region to a binary file for offline analysis. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
 | `memory_list_regions` | List memory regions in a process with state and protection flags. Free (unmapped) holes are skipped by default because they dominate a 64-bit address space and carry no useful data; the summary reports totals for every state. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. The returned list is capped — check truncation.truncated and summary.totalRegions before assuming you have every region. |
 | `memory_audit_export` | Export the in-memory audit trail for memory operations as JSON. |

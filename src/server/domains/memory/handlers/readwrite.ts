@@ -18,7 +18,7 @@ function assertInjectionEnabled(): void {
   if (readEnvString(INJECTION_ENV_GATE, '') !== '1') {
     throw new Error(
       `Memory write tools require ${INJECTION_ENV_GATE}=1 environment variable. ` +
-        `Set this to enable memory_write_value and memory_freeze.`,
+        `Set this to enable memory_write_value, memory_freeze, and memory_batch_edit.`,
     );
   }
 }
@@ -453,6 +453,7 @@ export class ReadWriteHandlers {
 
   async handleBatchEdit(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled();
       const sessionId = requireStringArg(args.sessionId, 'sessionId', TOOL_BATCH_EDIT);
       const value = requireStringArg(args.value, 'value', TOOL_BATCH_EDIT);
       const valueType = argEnum(args, 'valueType', SCAN_VALUE_TYPES);
