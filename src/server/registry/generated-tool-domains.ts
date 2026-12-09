@@ -200,6 +200,7 @@ export const GENERATED_TOOL_DOMAIN_MAP: Readonly<Record<string, string>> = {
   devtools_bluetooth: 'devtools',
   devtools_cdp_protocol: 'devtools',
   devtools_cdp_send: 'devtools',
+  devtools_cdp_subscribe: 'devtools',
   devtools_click: 'devtools',
   devtools_close_page: 'devtools',
   devtools_device_access: 'devtools',

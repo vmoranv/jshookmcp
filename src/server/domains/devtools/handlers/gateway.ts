@@ -9,6 +9,8 @@ import {
   argEnum,
   argNumber,
   argObject,
+  argString,
+  argStringArray,
   argStringRequired,
 } from '@server/domains/shared/parse-args';
 import { handleSafe, R } from '@server/domains/shared/ResponseBuilder';
@@ -19,6 +21,16 @@ import type { ToolResponse } from '@server/types';
 
 const CDP_SCOPES = new Set<DevtoolsSessionScope>(['page', 'browser']);
 const BROWSER_SCOPED_DOMAINS = new Set(['Browser', 'SystemInfo', 'Target']);
+
+/** CDP event names are `Domain.event`, same shape as commands. */
+const CDP_EVENT_PATTERN = /^[A-Za-z][A-Za-z0-9]*\.[A-Za-z][A-Za-z0-9]*$/;
+
+/** Bound on how long one collect window may stay open. */
+const CDP_EVENT_MIN_DURATION_MS = 50;
+const CDP_EVENT_MAX_DURATION_MS = 30_000;
+/** Bound on retained events so a chatty domain cannot exhaust memory. */
+const CDP_EVENT_MAX_LIMIT = 1000;
+const CDP_EVENT_MAX_EVENTS = 32;
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, method: string): Promise<T> {
   const { promise: timeout, reject } = Promise.withResolvers<never>();
@@ -103,6 +115,115 @@ export async function handleDevtoolsCdpSend(
 
 const MAX_CDP_PROTOCOL_SCHEMA_BYTES = 8 * 1024 * 1024;
 const CDP_PROTOCOL_FETCH_TIMEOUT_MS = 15000;
+
+/**
+ * Collect raw CDP events for a bounded window.
+ *
+ * The command gateway (`devtools_cdp_send`) is one-way; this is the receive
+ * side. Events are read-only by construction, so there is no destructive tier —
+ * but the window is capped and the buffer is bounded, because an event stream
+ * that cannot terminate would hold the tool call open forever.
+ */
+export async function handleDevtoolsCdpSubscribe(
+  ctx: DevtoolsContext,
+  args: Record<string, unknown>,
+): Promise<ToolResponse> {
+  return handleSafe(async () => {
+    const events = argStringArray(args, 'events');
+    if (events.length === 0) {
+      throw new ToolError(
+        'VALIDATION',
+        'Provide at least one CDP event name, e.g. "Network.requestWillBeSent".',
+      );
+    }
+    if (events.length > CDP_EVENT_MAX_EVENTS) {
+      throw new ToolError(
+        'VALIDATION',
+        `At most ${CDP_EVENT_MAX_EVENTS} events can be collected in one call; got ${events.length}.`,
+      );
+    }
+    const invalid = events.filter((event) => !CDP_EVENT_PATTERN.test(event.trim()));
+    if (invalid.length > 0) {
+      throw new ToolError(
+        'VALIDATION',
+        `Invalid CDP event name(s): ${invalid.join(', ')}. Use "Domain.event".`,
+      );
+    }
+    const names = [...new Set(events.map((event) => event.trim()))];
+
+    const durationMs = argNumber(args, 'durationMs', 3000);
+    if (
+      !Number.isInteger(durationMs) ||
+      durationMs < CDP_EVENT_MIN_DURATION_MS ||
+      durationMs > CDP_EVENT_MAX_DURATION_MS
+    ) {
+      throw new ToolError(
+        'VALIDATION',
+        `durationMs must be an integer between ${CDP_EVENT_MIN_DURATION_MS} and ${CDP_EVENT_MAX_DURATION_MS}.`,
+      );
+    }
+    const limit = argNumber(args, 'limit', 200);
+    if (!Number.isInteger(limit) || limit < 1 || limit > CDP_EVENT_MAX_LIMIT) {
+      throw new ToolError(
+        'VALIDATION',
+        `limit must be an integer between 1 and ${CDP_EVENT_MAX_LIMIT}.`,
+      );
+    }
+    const scope = argEnum(args, 'scope', CDP_SCOPES) ?? 'page';
+    const enableMethod = argString(args, 'enableMethod');
+    if (enableMethod !== undefined && !CDP_EVENT_PATTERN.test(enableMethod.trim())) {
+      throw new ToolError(
+        'VALIDATION',
+        `Invalid enableMethod "${enableMethod}". Use "Domain.method".`,
+      );
+    }
+
+    return withSession(
+      ctx.deps,
+      async (session) => {
+        const collected: Array<{ event: string; params: unknown }> = [];
+        let dropped = 0;
+        const attached: Array<[string, (payload: unknown) => void]> = [];
+        for (const event of names) {
+          const listener = (payload: unknown): void => {
+            if (collected.length >= limit) {
+              dropped += 1;
+              return;
+            }
+            collected.push({ event, params: payload });
+          };
+          session.on(event, listener);
+          attached.push([event, listener]);
+        }
+
+        try {
+          // Most CDP domains emit nothing until enabled; the caller names the
+          // enable command because which one applies is domain-specific.
+          if (enableMethod !== undefined) {
+            await session.send(enableMethod.trim());
+          }
+          const { promise, resolve } = Promise.withResolvers<void>();
+          const timer = setTimeout(resolve, durationMs);
+          timer.unref?.();
+          await promise;
+        } finally {
+          for (const [event, listener] of attached) session.off?.(event, listener);
+        }
+
+        return R.ok()
+          .set('scope', scope)
+          .set('events', names)
+          .set('durationMs', durationMs)
+          .set('count', collected.length)
+          .set('dropped', dropped)
+          .set('truncated', dropped > 0)
+          .set('collected', collected)
+          .json();
+      },
+      scope,
+    );
+  });
+}
 
 function getProtocolSchemaUrl(page: Awaited<ReturnType<DevtoolsContext['deps']['getPage']>>): URL {
   const endpoint = page.browser?.()?.wsEndpoint?.();

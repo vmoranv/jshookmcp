@@ -8385,7 +8385,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'devtools_cdp_send',
       description:
-        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Browser, Target, and SystemInfo commands use the browser target automatically unless scope is specified. Commands are allowlisted: default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
+        'Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Browser, Target, and SystemInfo commands use the browser target by default and reject page scope. Commands are allowlisted; read-only methods work by default, and state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -8422,6 +8422,56 @@ export const GENERATED_TOOL_CATALOG = [
       },
       annotations: {
         readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_cdp_subscribe',
+      description:
+        'Collect raw CDP events from the active target for a bounded window and return them verbatim. This is the receive-side counterpart to devtools_cdp_send: use it to observe any protocol event the dedicated monitors do not surface. Most domains emit nothing until enabled, so pass enableMethod (e.g. "Network.enable") to turn the domain on for the window. Events are read-only — there is no destructive tier — but the window and buffer are capped.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          events: {
+            type: 'array',
+            items: {
+              type: 'string',
+            },
+            description: 'CDP event names, e.g. ["Network.requestWillBeSent"]',
+          },
+          enableMethod: {
+            type: 'string',
+            description: 'Optional CDP command to run before collecting, e.g. "Network.enable"',
+          },
+          durationMs: {
+            type: 'number',
+            description: 'Collection window in milliseconds',
+            default: 3000,
+            minimum: 50,
+            maximum: 30000,
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum events to retain (extras are counted as dropped)',
+            default: 200,
+            minimum: 1,
+            maximum: 1000,
+          },
+          scope: {
+            type: 'string',
+            enum: ['page', 'browser'],
+            description: 'CDP target scope (default: page).',
+          },
+        },
+        required: ['events'],
+      },
+      annotations: {
+        readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: false,
         openWorldHint: true,
@@ -18438,7 +18488,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_freeze',
       description:
-        'Freeze or unfreeze a memory address. Freeze continuously writes a value to prevent changes; unfreeze stops it.',
+        'Freeze or unfreeze a memory address. Freeze continuously writes a value to prevent changes; unfreeze stops it. Freeze requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -19336,7 +19386,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_patch_bytes',
       description:
-        'Write bytes to target process at address. Saves original bytes for undo. Use for runtime code patching.',
+        'Write bytes to target process at address. Saves original bytes for undo. Use for runtime code patching. Requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -19372,7 +19422,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_patch_nop',
       description:
-        'NOP out instructions at address (replace with 0x90). Useful for disabling checks or jumps.',
+        'NOP out instructions at address (replace with 0x90). Useful for disabling checks or jumps. Requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -20838,7 +20888,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_write_value',
       description:
-        'Write a typed value to a memory address. Supports undo/redo via memory_write_history(action=undo|redo).',
+        'Write a typed value to a memory address. Supports undo/redo via memory_write_history(action=undo|redo). Requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -25861,7 +25911,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'page_list_frames',
-      description: 'List page frames for frame targeting.',
+      description:
+        'List page frames with their URL, name, parent and cross-origin flag. frameId is an opaque identifier for display only — no tool accepts it. To target a frame, pass frameUrl (URL substring) or frameSelector (iframe CSS selector) to the page_* interaction tools instead.',
       inputSchema: {
         type: 'object',
         properties: {},

@@ -309,12 +309,13 @@ Actions:
 - evaluate_all: Evaluate all enabled watches (optional callFrameId)
 - clear_all: Clear all watches
 
-## devtools (53)
+## devtools (54)
 
 - devtools_animation: Inspect and control CSS/Web Animations: seek, pause, play, replay, set playback rate, release, or list running animations. Playback state persists on a dedicated CDP session.
 - devtools_bluetooth: Emulate Web Bluetooth through BluetoothEmulation: enable, central/peripheral simulation, advertisements, GATT services/characteristics and operation responses.
 - devtools_cdp_protocol: Inspect the live CDP schema exposed by the active browser at `/json/protocol`. Returns domain and command/event names, or the complete definition for a selected domain.
 - devtools_cdp_send: Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. HeapProfiler.* and Runtime.* are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.
+- devtools_cdp_subscribe: Collect raw CDP events from the active target for a bounded window and return them verbatim. This is the receive-side counterpart to devtools_cdp_send: use it to observe any protocol event the dedicated monitors do not surface. Most domains emit nothing until enabled, so pass enableMethod (e.g. "Network.enable") to turn the domain on for the window. Events are read-only — there is no destructive tier — but the window and buffer are capped.
 - devtools_click: Click an element addressed by an accessibility uid, or by viewport coordinates. When both are supplied the uid wins. Dispatches CDP mouse pressed/released events.
 - devtools_close_page: Close the active page, or one page target by its 0-based index in Target.getTargets order. Closing the active page ends the current tab and invalidates its snapshot uids.
 - devtools_device_access: Handle DeviceAccess permission prompts: enable/disable the domain, select or cancel a prompted device request. Preference setting is unsupported by this protocol version.
@@ -947,4 +948,4 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 840 tools in 38 domains
+TOTAL: 841 tools in 38 domains

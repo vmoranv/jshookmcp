@@ -50,4 +50,37 @@ export const gatewayToolDefinitions: Tool[] = [
       .required('method')
       .openWorld(),
   ),
+  tool('devtools_cdp_subscribe', (t) =>
+    t
+      .desc(
+        'Collect raw CDP events from the active target for a bounded window and return them verbatim. ' +
+          'This is the receive-side counterpart to devtools_cdp_send: use it to observe any protocol ' +
+          'event the dedicated monitors do not surface. Most domains emit nothing until enabled, so ' +
+          'pass enableMethod (e.g. "Network.enable") to turn the domain on for the window. ' +
+          'Events are read-only — there is no destructive tier — but the window and buffer are capped.',
+      )
+      .array('events', { type: 'string' }, 'CDP event names, e.g. ["Network.requestWillBeSent"]')
+      .string(
+        'enableMethod',
+        'Optional CDP command to run before collecting, e.g. "Network.enable"',
+      )
+      .number('durationMs', 'Collection window in milliseconds', {
+        default: 3000,
+        minimum: 50,
+        maximum: 30000,
+      })
+      .number('limit', 'Maximum events to retain (extras are counted as dropped)', {
+        default: 200,
+        minimum: 1,
+        maximum: 1000,
+      })
+      .prop('scope', {
+        type: 'string',
+        enum: ['page', 'browser'],
+        description: 'CDP target scope (default: page).',
+      })
+      .required('events')
+      .readOnly()
+      .openWorld(),
+  ),
 ];

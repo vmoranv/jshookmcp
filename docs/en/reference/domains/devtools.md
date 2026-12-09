@@ -21,12 +21,13 @@ Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emula
 - debugger + devtools
 - network + devtools
 
-## Full tool list (53)
+## Full tool list (54)
 
 | Tool | Description |
 | --- | --- |
 | `devtools_cdp_protocol` | Inspect the exact CDP schema exposed by the active browser. Without domain, return supported domains and command/event names. With domain, return that domain’s complete live definition, including parameters, return values, events, and types. Uses the browser /json/protocol endpoint. |
 | `devtools_cdp_send` | Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Browser, Target, and SystemInfo commands use the browser target by default and reject page scope. Commands are allowlisted; read-only methods work by default, and state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response. |
+| `devtools_cdp_subscribe` | Collect raw CDP events from the active target for a bounded window and return them verbatim. This is the receive-side counterpart to devtools_cdp_send: use it to observe any protocol event the dedicated monitors do not surface. Most domains emit nothing until enabled, so pass enableMethod (e.g. "Network.enable") to turn the domain on for the window. Events are read-only — there is no destructive tier — but the window and buffer are capped. |
 | `devtools_snapshot` | Capture an accessibility-tree snapshot and assign every node a uid that the click/fill/hover/drag tools accept. Requires an open page and replaces the uid map from previous snapshots. |
 | `devtools_dom_snapshot` | Capture a serialized DOM snapshot of the active page via DOMSnapshot.captureSnapshot: the full document tree with computed styles (whitelist), layout boxes, and paint order. Much heavier than devtools_snapshot (accessibility tree) — use it when you need style/layout truth per node rather than interaction targets. Large snapshots are offloaded to disk by the response pipeline automatically. |
 | `devtools_get_event_listeners` | Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, and the handler function object, including [[FunctionLocation]] — scriptId + line/column — under includeLocation. includeHandlerSource additionally evaluates the handler function source so you can read the listener body without opening DevTools. Address the node by accessibility uid (from devtools_snapshot), backendNodeId, or CSS selector. |

@@ -21,12 +21,13 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 - debugger + devtools
 - network + devtools
 
-## 工具清单（53）
+## 工具清单（54）
 
 | 工具 | 说明 |
 | --- | --- |
 | `devtools_cdp_protocol` | 读取活动浏览器实际暴露的 CDP schema（走浏览器 /json/protocol 端点）。不传 domain 时返回支持的域及各自的 command/event 名称；传 domain（如 "Network"、"Runtime"）时返回该域完整的实时定义，包含参数、返回值、事件与类型。用于确认当前浏览器版本真正支持哪些方法，再决定 devtools_cdp_send 能发什么。 |
 | `devtools_cdp_send` | 向活动页面发送原始 Chrome DevTools Protocol 命令并返回结果。用于专用工具尚未封装的 CDP 域（Accessibility、CSS、DOMSnapshot、Storage、IndexedDB、LayerTree、Overlay、Media、WebAudio、SystemInfo 等）的逃生通道。命令有白名单：只读方法默认可用，改变状态的方法需要 allowDestructive=true。存在专用 devtools_*/page_*/network_* 工具时优先使用——它们会校验参数并规范化响应。 |
+| `devtools_cdp_subscribe` | 在限定时间窗口内采集活动 target 的原始 CDP 事件并原样返回。这是 devtools_cdp_send 的接收侧对应工具：用于观察专用监控器尚未暴露的任意协议事件。多数 CDP 域在 enable 前不发射任何事件，因此可传 enableMethod（如 "Network.enable"）在窗口内开启该域。事件本身只读，不设 destructive 档位，但时间窗口与缓冲条数均有上限。 |
 | `devtools_snapshot` | 捕获可访问性树快照，并为每个节点分配 uid，供 click/fill/hover/drag 工具使用。需要已打开页面，会替换此前快照的 uid 映射。 |
 | `devtools_dom_snapshot` | 捕获活动页面的序列化 DOM 快照（CDP DOMSnapshot.captureSnapshot）：完整文档树、白名单计算样式、布局盒，可选 paint order 与 DOM rects。比 devtools_snapshot（无障碍树）重得多——需要逐节点的样式/布局事实而非交互目标时用它。大快照由响应管线自动落盘。 |
 | `devtools_get_event_listeners` | 枚举 DOM 节点上挂载的事件监听器（CDP DOMDebugger.getEventListeners）：监听器类型、capture/inline 标志、handler 函数对象（includeLocation 时解析 [[FunctionLocation]] 的 scriptId + 行列号）；includeHandlerSource 还会执行 handler.toString() 直接返回监听器源码，无需打开 DevTools。节点可用 accessibility uid（来自 devtools_snapshot）、backendNodeId 或 CSS 选择器寻址。 |

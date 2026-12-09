@@ -15,6 +15,12 @@ interface Payload {
   domains?: unknown[];
   code?: string;
   error?: string;
+  events?: string[];
+  durationMs?: number;
+  count?: number;
+  dropped?: number;
+  truncated?: boolean;
+  collected?: Array<{ event: string; params: unknown }>;
 }
 
 function createSession(send: DevtoolsCdpSession['send']): DevtoolsCdpSession {
@@ -23,6 +29,29 @@ function createSession(send: DevtoolsCdpSession['send']): DevtoolsCdpSession {
     on: vi.fn(),
     detach: vi.fn(async () => undefined),
   };
+}
+
+/** Session whose `on` records listeners so a test can fire them by hand. */
+function createEventSession(send: DevtoolsCdpSession['send'] = vi.fn(async () => ({}))) {
+  const listeners = new Map<string, Array<(payload: unknown) => void>>();
+  const session: DevtoolsCdpSession & {
+    fire(event: string, payload: unknown): void;
+    offCalls: Array<[string, unknown]>;
+  } = {
+    send,
+    on: vi.fn((event: string, listener: (payload: unknown) => void) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+    }),
+    off: vi.fn((event: string, listener: (payload: unknown) => void) => {
+      session.offCalls.push([event, listener]);
+    }),
+    detach: vi.fn(async () => undefined),
+    offCalls: [],
+    fire: (event, payload) => {
+      for (const listener of listeners.get(event) ?? []) listener(payload);
+    },
+  };
+  return session;
 }
 
 function createPage(
@@ -69,6 +98,13 @@ async function callProtocol(
   args: Record<string, unknown>,
 ): Promise<Payload> {
   return parseJson<Payload>(getResponseText(await handlers.handleDevtoolsCdpProtocol(args)));
+}
+
+async function callSubscribe(
+  handlers: DevtoolsToolHandlers,
+  args: Record<string, unknown>,
+): Promise<Payload> {
+  return parseJson<Payload>(getResponseText(await handlers.handleDevtoolsCdpSubscribe(args)));
 }
 
 describe('devtools_cdp_send', () => {
@@ -341,5 +377,94 @@ describe('devtools_cdp_protocol', () => {
 
     expect(payload.success).toBe(false);
     expect(payload.code).toBe('PREREQUISITE');
+  });
+});
+
+describe('devtools_cdp_subscribe', () => {
+  it('collects raw events verbatim for the window and detaches listeners', async () => {
+    const session = createEventSession();
+    const handlers = handlersWith(session);
+
+    const pending = callSubscribe(handlers, {
+      events: ['Network.requestWillBeSent'],
+      durationMs: 60,
+    });
+    await vi.waitFor(() => expect(session.on).toHaveBeenCalled());
+    session.fire('Network.requestWillBeSent', { requestId: '1', request: { url: TEST_URLS.root } });
+
+    const payload = await pending;
+    expect(payload.success).toBe(true);
+    expect(payload.count).toBe(1);
+    expect(payload.dropped).toBe(0);
+    expect(payload.truncated).toBe(false);
+    expect(payload.collected).toEqual([
+      {
+        event: 'Network.requestWillBeSent',
+        params: { requestId: '1', request: { url: TEST_URLS.root } },
+      },
+    ]);
+    expect(session.offCalls).toHaveLength(1);
+    expect(session.detach).toHaveBeenCalled();
+  });
+
+  it('runs enableMethod before collecting', async () => {
+    const send = vi.fn(async () => ({}));
+    const session = createEventSession(send);
+    const handlers = handlersWith(session);
+
+    await callSubscribe(handlers, {
+      events: ['Network.responseReceived'],
+      enableMethod: 'Network.enable',
+      durationMs: 50,
+    });
+
+    expect(send).toHaveBeenCalledWith('Network.enable');
+  });
+
+  it('counts events past the limit as dropped instead of retaining them', async () => {
+    const session = createEventSession();
+    const handlers = handlersWith(session);
+
+    const pending = callSubscribe(handlers, {
+      events: ['Runtime.consoleAPICalled'],
+      durationMs: 60,
+      limit: 2,
+    });
+    await vi.waitFor(() => expect(session.on).toHaveBeenCalled());
+    for (let i = 0; i < 5; i += 1) session.fire('Runtime.consoleAPICalled', { index: i });
+
+    const payload = await pending;
+    expect(payload.count).toBe(2);
+    expect(payload.dropped).toBe(3);
+    expect(payload.truncated).toBe(true);
+  });
+
+  it('rejects malformed event names before opening a session', async () => {
+    const getPage = vi.fn();
+    const handlers = new DevtoolsToolHandlers({ getPage });
+
+    const payload = await callSubscribe(handlers, { events: ['Network requestWillBeSent'] });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('VALIDATION');
+    expect(getPage).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty event list and out-of-range windows', async () => {
+    const getPage = vi.fn();
+    const handlers = new DevtoolsToolHandlers({ getPage });
+
+    for (const args of [
+      { events: [] },
+      { events: ['Page.loadEventFired'], durationMs: 10 },
+      { events: ['Page.loadEventFired'], durationMs: 60000 },
+      { events: ['Page.loadEventFired'], limit: 0 },
+    ]) {
+      const payload = await callSubscribe(handlers, args);
+      expect(payload.success).toBe(false);
+      expect(payload.code).toBe('VALIDATION');
+    }
+
+    expect(getPage).not.toHaveBeenCalled();
   });
 });
