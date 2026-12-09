@@ -10,6 +10,7 @@ import { argEnum, argNumber, argString } from '@server/domains/shared/parse-args
 import { logger } from '@utils/logger';
 import { MemoryAuditTrail } from '@modules/process/memory/AuditTrail';
 import { requireNumberInRangeArg, validateHexAddress } from './validation';
+import { assertInjectionEnabled } from '@server/domains/shared/injection-gate';
 
 import { createPlatformProvider } from '@native/platform/factory';
 import type { PlatformMemoryAPI } from '@native/platform/PlatformMemoryAPI';
@@ -98,6 +99,7 @@ export class IntegrityHandlers {
 
   async handleSpeedhackApply(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled(TOOL_SPEEDHACK);
       if (!this.speedhackEngine) {
         throw new Error(
           'Speedhack tools (memory_speedhack) are only supported on Windows. ' +
@@ -144,6 +146,7 @@ export class IntegrityHandlers {
 
   async handleSpeedhackSet(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled(TOOL_SPEEDHACK);
       if (!this.speedhackEngine) {
         throw new Error(
           'Speedhack tools (memory_speedhack) are only supported on Windows. ' +
@@ -187,6 +190,7 @@ export class IntegrityHandlers {
 
   async handleSpeedhackRestore(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled(TOOL_SPEEDHACK);
       if (!this.speedhackEngine) {
         throw new Error(
           'Speedhack tools (memory_speedhack) are only supported on Windows. ' +

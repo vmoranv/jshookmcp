@@ -416,7 +416,9 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
   ),
   tool('memory_patch_undo', (t) =>
     t
-      .desc('Undo a previous patch by restoring the original bytes.')
+      .desc(
+        'Undo a previous patch by restoring the original bytes. Requires JSHOOK_INJECTION_ENABLE=1.',
+      )
       .string('patchId', 'Patch ID to undo')
       .required('patchId')
       .destructive(),
@@ -539,7 +541,8 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
           `timeGetTime/GetSystemTimeAsFileTime) to scale process time via an in-process SSE2 trampoline. ` +
           `time via an in-process SSE2 trampoline. Actions: apply (hook + set speed), set (adjust ` +
           `speed without re-hooking), restore (unhook and restore original functions). Speed range ` +
-          `0.01–100x; values outside this range are rejected to avoid destabilising the target.`,
+          `0.01–100x; values outside this range are rejected to avoid destabilising the target. ` +
+          `Hooks the target process's time APIs, so it requires JSHOOK_INJECTION_ENABLE=1.`,
       )
       .enum('action', ['apply', 'set', 'restore'], 'Speedhack action')
       .number('pid', 'Target process ID (optional when a browser session is attached)')
@@ -993,7 +996,8 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
         'Write a value to ALL addresses in a scan session at once. Thin wrapper that iterates ' +
           'through the session address list and calls writeValue for each. Capped at 1000 addresses ' +
           'per call with a clear error when exceeded. Destructive — an audit trail entry is recorded ' +
-          'for each write. Equivalent to GameGuardian\'s gg.editAll() or Cheat Engine\'s "Edit All".',
+          'for each write. Equivalent to GameGuardian\'s gg.editAll() or Cheat Engine\'s "Edit All". ' +
+          'Requires JSHOOK_INJECTION_ENABLE=1.',
       )
       .string('sessionId', 'Scan session ID whose addresses will all be written to')
       .string('value', 'Value to write to all addresses (as string, e.g. "100", "3.14")')
@@ -1270,6 +1274,7 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
           'fallback opcode table for common instructions (NOP, RET, INT3, PUSH/POP, MOV, XOR, ADD, SUB, INC, DEC). ' +
           'assemble: compile ASM string to hex bytes. ' +
           'assemble_at: assemble + write directly to target process memory at address (destructive, audit trail recorded). ' +
+          'assemble_at requires JSHOOK_INJECTION_ENABLE=1; assemble and dryRun preview do not. ' +
           'Separate multiple instructions with semicolons or newlines. Max 256 instructions, 4096 assembled bytes.',
       )
       .enum('action', ['assemble', 'assemble_at'], 'Operation mode')

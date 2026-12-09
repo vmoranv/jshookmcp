@@ -37,21 +37,21 @@
 | `memory_structure_export_c` | 将推断出的结构体导出为 C 风格 struct 定义或 ReClass.NET XML 项目文件（format='reclass'），并附带偏移注释和类型标注。ReClass 格式与 ReClass.NET 兼容，可直接导入进行可视化结构分析。 |
 | `memory_structure_compare` | 比较两个结构体实例，找出哪些字段会变化（如生命值、坐标等动态值），哪些字段保持不变（如 vtable、类型标志等），便于定位关键字段。 |
 | `memory_breakpoint` | 使用 x64 调试寄存器（DR0-DR3）的硬件断点操作或 INT3（0xCC）软件断点。硬件断点最多 4 个并发，支持按访问类型（读/写/读写/执行）和观察大小（1/2/4/8 字节）过滤。软件断点无数量限制，在执行前自动读回原始字节检测自修改代码，线程安全。可选条件表达式（JavaScript 语法，如 'rax === 0x1234n'），条件为 false 时自动跳过命中。操作：set、remove、list、trace。 |
-| `memory_patch_bytes` | 向目标进程的指定地址写入字节序列。会保存原始字节，便于后续撤销。适用于运行时代码补丁。 |
-| `memory_patch_nop` | 将指定地址处的指令改写为 NOP（0x90）。常用于禁用检查逻辑或跳转指令。 |
-| `memory_patch_undo` | 撤销之前的补丁，并恢复原始字节内容。 |
+| `memory_patch_bytes` | 向目标进程的指定地址写入字节序列。会保存原始字节，便于后续撤销。适用于运行时代码补丁。需要 JSHOOK_INJECTION_ENABLE=1。 |
+| `memory_patch_nop` | 将指定地址处的指令改写为 NOP（0x90）。常用于禁用检查逻辑或跳转指令。需要 JSHOOK_INJECTION_ENABLE=1。 |
+| `memory_patch_undo` | 撤销之前的补丁，并恢复原始字节内容。需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_code_caves` | 在已加载模块的可执行节中查找 code cave（连续的 0x00 或 0xCC 区段），并按大小优先返回。 |
 | `memory_allocate` | 在目标进程中分配可执行内存（VirtualAllocEx 封装）。返回分配的基址和大小。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
-| `memory_free` | 释放通过 memory_allocate 分配的目标进程内存（VirtualFreeEx 封装）。仅 Win32。 |
+| `memory_free` | 释放通过 memory_allocate 分配的目标进程内存（VirtualFreeEx 封装）。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
 | `memory_inject_shellcode` | 注入并执行原始 shellcode。createremote（CreateRemoteThread）、ntcreatethread（NtCreateThreadEx 隐匿模式）、threadhijack（劫持现有线程）。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
 | `memory_inject_dll` | 向目标进程注入 DLL。loadlibrary（Classic LoadLibraryA）、manualmap（手动映射——PE 解析+导入解析+重定位）。manualmap 支持擦除 PE 头。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
-| `memory_write_value` | 向指定内存地址写入一个带类型的值，并支持通过 memory_write_history 的 undo/redo 动作进行撤销与重做。 |
-| `memory_batch_edit` | 批量修改扫描会话中的所有地址。取 sessionId + valueType + value，逐地址写入。上限 1000 地址。破坏性操作，含审计轨迹。 |
+| `memory_write_value` | 向指定内存地址写入一个带类型的值，并支持通过 memory_write_history 的 undo/redo 动作进行撤销与重做。需要 JSHOOK_INJECTION_ENABLE=1。 |
+| `memory_batch_edit` | 批量修改扫描会话中的所有地址。取 sessionId + valueType + value，逐地址写入。上限 1000 地址。破坏性操作，含审计轨迹。需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_watch` | 监控内存地址值的变化。按间隔轮询读取（默认 500ms），值变化时返回新旧值。scanmem watch 命令的等价物。最大 120 秒。 |
-| `memory_freeze` | 将某个地址冻结为固定值。工具会按设定间隔持续回写该值，防止它被其他逻辑修改。 |
+| `memory_freeze` | 将某个地址冻结为固定值。工具会按设定间隔持续回写该值，防止它被其他逻辑修改。冻结需要 JSHOOK_INJECTION_ENABLE=1。 |
 | `memory_dump` | 以十六进制 + ASCII 列的形式导出一段内存区域，输出风格类似 xxd 的格式化十六进制转储。 |
 | `memory_read_typed` | 以显式字节序按类型读取进程内存。从 address 起用 koffi 的字节序敏感整型（uint64_le / int32_be 等）解码连续数值，无需手工字节交换；64 位值以十进制字符串返回，并同时给出二进制补码十六进制；float/double 按 IEEE-754 与指定字节序解码。最多支持 1024 个连续数值。适合结构体检查、大端网络载荷与游戏内存分析。 |
-| `memory_speedhack` | 通过进程内 SSE2 蹦床挂钩时间 API 来缩放进程时间。操作包括：apply（挂钩并设置速度）、set（调整速度无需重新挂钩）、restore（取消挂钩并恢复原始函数）。速度范围 0.01–100 倍。共挂钩 6 个 API：GetTickCount64、GetTickCount、QueryPerformanceCounter、QueryPerformanceFrequency（速度=0 时除零保护→1.0）、timeGetTime（winmm.dll）、GetSystemTimeAsFileTime。三区 W^X 分配架构（代码/蹦床/数据分离，从不同时可写可执行）。仅 Win32。 |
+| `memory_speedhack` | 通过进程内 SSE2 蹦床挂钩时间 API 来缩放进程时间。操作包括：apply（挂钩并设置速度）、set（调整速度无需重新挂钩）、restore（取消挂钩并恢复原始函数）。速度范围 0.01–100 倍。共挂钩 6 个 API：GetTickCount64、GetTickCount、QueryPerformanceCounter、QueryPerformanceFrequency（速度=0 时除零保护→1.0）、timeGetTime（winmm.dll）、GetSystemTimeAsFileTime。三区 W^X 分配架构（代码/蹦床/数据分离，从不同时可写可执行）。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
 | `memory_write_history` | 撤销或重做最近一次内存写入操作。 |
 | `memory_heap_enumerate` | 通过 Toolhelp32 快照枚举目标进程中的所有堆和堆块，返回堆列表、块数量、块大小以及整体统计信息。 |
 | `memory_heap_stats` | 获取详细的堆统计信息，包括大小分布桶（0-64B、64B-1KB、1-64KB、64KB-1MB、&gt;1MB）、碎片率和各类汇总指标。 |
@@ -90,7 +90,7 @@
 | `memory_reverse_mwt` | 逆向内存访问追踪——给定代码地址，找出该指令访问的数据地址。使用 Capstone 反汇编并解析 RIP 相对/绝对内存操作数。memory_find_accesses 的逆操作。 |
 | `memory_trace_code` | Ultimap 风格 INT3 代码路径追踪。在函数入口设置 INT3（push rbp 启发式），自动重装，聚合命中计数。最大 30 秒/10000 次命中。仅 Win32。 |
 | `memory_pointer_map` | 保存/加载/比对指针映射。save 将指针链结果序列化为 .ptr.json，load 反序列化，compare 交叉比对 2 份以上映射，保留所有映射中都存在的链。 |
-| `memory_assemble` | 将汇编指令转为机器码。支持 Keystone 引擎（keystone.dll）和内置回退（NOP/RET/INT3/PUSH/POP/MOV/XOR/ADD/SUB/INC/DEC）。assemble_at 直接写入目标进程。需要 JSHOOK_INJECTION_ENABLE=1。仅 Win32。 |
+| `memory_assemble` | 将汇编指令转为机器码。支持 Keystone 引擎（keystone.dll）和内置回退（NOP/RET/INT3/PUSH/POP/MOV/XOR/ADD/SUB/INC/DEC）。assemble_at 直接写入目标进程，需要 JSHOOK_INJECTION_ENABLE=1；assemble（仅汇编）与 dryRun 预览不受门控。仅 Win32。 |
 | `memory_auto_assemble` | 执行 Cheat Engine 风格 Auto Assembler 脚本的 [ENABLE] 段。支持 ALLOC/DEALLOC/LABEL/REGISTERSYMBOL/AOBSCAN/ASSERT/CREATETHREAD/DEFINE/FULLACCESS/READMEM/WRITEMEM。INCLUDE 和 LOADBINARY 被拒绝。返回 disableScript 供后续禁用。仅 Win32。 |
 | `memory_auto_assemble_disable` | 执行 Auto Assembler 脚本的 [DISABLE] 段。DEALLOC 最后执行（CE 约定）。仅 Win32。 |
 | `memory_remote` | 连接/断开远程 jshookmcp 实例。connect 建立 WebSocket 连接，forward 转发工具调用，disconnect 断开。支持认证令牌和指数退避重连。 |

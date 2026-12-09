@@ -19,6 +19,8 @@ describe('IntegrityHandlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // memory_speedhack hooks the target process's timer APIs: opt in.
+    process.env.JSHOOK_INJECTION_ENABLE = '1';
     Object.keys(mockspeedhackEngine).forEach((key) => delete mockspeedhackEngine[key]);
     Object.keys(mockheapAnalyzer).forEach((key) => delete mockheapAnalyzer[key]);
     Object.keys(mockpeAnalyzer).forEach((key) => delete mockpeAnalyzer[key]);

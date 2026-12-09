@@ -98,6 +98,8 @@ describe('handlers.impl.core.runtime.inject', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // inject_dll / inject_shellcode write to another process: opt in.
+    process.env.JSHOOK_INJECTION_ENABLE = '1';
     handler = new ProcessToolHandlersRuntime();
     global.fetch = vi.fn() as typeof fetch;
     state.connect.mockResolvedValue({
@@ -114,6 +116,30 @@ describe('handlers.impl.core.runtime.inject', () => {
   });
 
   describe('injection handlers', () => {
+    it('handleInjectDll rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      state.injectDll.mockClear();
+
+      const result = await handler.handleInjectDll({ pid: 1234, dllPath: 'C:\\test.dll' });
+      const response = JSON.parse(result.content[0]!.text);
+
+      expect(response.success).toBe(false);
+      expect(String(response.error ?? response.message)).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(state.injectDll).not.toHaveBeenCalled();
+    });
+
+    it('handleInjectShellcode rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      state.injectShellcode.mockClear();
+
+      const result = await handler.handleInjectShellcode({ pid: 1234, shellcode: '90C3' });
+      const response = JSON.parse(result.content[0]!.text);
+
+      expect(response.success).toBe(false);
+      expect(String(response.error ?? response.message)).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(state.injectShellcode).not.toHaveBeenCalled();
+    });
+
     it('handleInjectDll delegates to memoryManager', async () => {
       state.injectDll.mockResolvedValue({ success: true, remoteThreadId: 42 });
 

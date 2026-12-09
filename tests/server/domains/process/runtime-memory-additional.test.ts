@@ -88,6 +88,8 @@ describe('ProcessToolHandlersMemory — additional coverage', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // memory_write / memory_batch_write are gated behind the injection opt-in.
+    process.env.JSHOOK_INJECTION_ENABLE = '1';
     state.auditEntries.length = 0;
 
     state.checkAvailability.mockResolvedValue({ available: true });
@@ -234,6 +236,19 @@ describe('ProcessToolHandlersMemory — additional coverage', () => {
   // ── handleMemoryWrite ────────────────────────────────────────
 
   describe('handleMemoryWrite', () => {
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      state.writeMemory.mockResolvedValue({ success: true, bytesWritten: 2, error: undefined });
+
+      const body = parseJson<ProcessFindResponse>(
+        await handler.handleMemoryWrite({ pid: 1234, address: '0x2000', data: 'AABB' }),
+      );
+
+      expect(body.success).toBe(false);
+      expect(String(body.error ?? body.message)).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(state.writeMemory).not.toHaveBeenCalled();
+    });
+
     it('returns success on valid write', async () => {
       state.writeMemory.mockResolvedValue({ success: true, bytesWritten: 2, error: undefined });
 
@@ -693,6 +708,21 @@ describe('ProcessToolHandlersMemory — additional coverage', () => {
   // ── handleMemoryBatchWrite ───────────────────────────────────
 
   describe('handleMemoryBatchWrite', () => {
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      state.batchMemoryWrite.mockResolvedValue({ success: true, results: [] });
+
+      const body = parseJson<ProcessFindResponse>(
+        await handler.handleMemoryBatchWrite({
+          pid: 1234,
+          patches: [{ address: '0x2000', data: 'AABB' }],
+        }),
+      );
+
+      expect(body.success).toBe(false);
+      expect(String(body.error ?? body.message)).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(state.batchMemoryWrite).not.toHaveBeenCalled();
+    });
     it('returns batch write results', async () => {
       state.batchMemoryWrite.mockResolvedValue({
         success: true,

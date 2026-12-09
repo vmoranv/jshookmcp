@@ -11,6 +11,14 @@ import { body, expectSuccess, type BenchSuite } from '../harness';
 const handlers = new ProcessToolHandlers();
 
 /**
+ * memory_write / memory_batch_write are gated behind JSHOOK_INJECTION_ENABLE.
+ * These cases assert the WRITE contract (failed open echoes dataLength, empty
+ * batch is a no-op), so they opt in to reach that code path rather than
+ * short-circuiting on the gate.
+ */
+process.env.JSHOOK_INJECTION_ENABLE = '1';
+
+/**
  * A PID far outside the range any live process can occupy, so the "target
  * unreachable" contracts below can never collide with a real process.
  */
