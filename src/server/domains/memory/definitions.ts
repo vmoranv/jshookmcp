@@ -541,7 +541,8 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
           `timeGetTime/GetSystemTimeAsFileTime) to scale process time via an in-process SSE2 trampoline. ` +
           `time via an in-process SSE2 trampoline. Actions: apply (hook + set speed), set (adjust ` +
           `speed without re-hooking), restore (unhook and restore original functions). Speed range ` +
-          `0.01–100x; values outside this range are rejected to avoid destabilising the target.`,
+          `0.01–100x; values outside this range are rejected to avoid destabilising the target. ` +
+          `Hooks the target process's time APIs, so it requires JSHOOK_INJECTION_ENABLE=1.`,
       )
       .enum('action', ['apply', 'set', 'restore'], 'Speedhack action')
       .number('pid', 'Target process ID (optional when a browser session is attached)')
@@ -1273,6 +1274,7 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
           'fallback opcode table for common instructions (NOP, RET, INT3, PUSH/POP, MOV, XOR, ADD, SUB, INC, DEC). ' +
           'assemble: compile ASM string to hex bytes. ' +
           'assemble_at: assemble + write directly to target process memory at address (destructive, audit trail recorded). ' +
+          'assemble_at requires JSHOOK_INJECTION_ENABLE=1; assemble and dryRun preview do not. ' +
           'Separate multiple instructions with semicolons or newlines. Max 256 instructions, 4096 assembled bytes.',
       )
       .enum('action', ['assemble', 'assemble_at'], 'Operation mode')

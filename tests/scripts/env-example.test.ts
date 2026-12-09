@@ -71,15 +71,7 @@ const dynamicReaderContracts = new Map<string, readonly string[]>([
     ['JSHOOK_INJECTION_ENABLE'],
   ],
   [
-    'src/server/domains/memory/handlers/hooks.ts:readEnvString:INJECTION_ENV_GATE',
-    ['JSHOOK_INJECTION_ENABLE'],
-  ],
-  [
-    'src/server/domains/memory/handlers/readwrite.ts:readEnvString:INJECTION_ENV_GATE',
-    ['JSHOOK_INJECTION_ENABLE'],
-  ],
-  [
-    'src/server/domains/process/handlers/memory-operations.ts:readEnvString:INJECTION_ENV_GATE',
+    'src/server/domains/shared/injection-gate.ts:readEnvString:INJECTION_ENV_GATE',
     ['JSHOOK_INJECTION_ENABLE'],
   ],
   // Plugin-owned settings intentionally form an open namespace rather than a

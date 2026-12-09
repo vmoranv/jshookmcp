@@ -14,6 +14,7 @@ import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import { argEnum, argNumber, argString } from '@server/domains/shared/parse-args';
 import { logger } from '@utils/logger';
 import { readEnvString } from '@src/config/environment';
+import { assertInjectionEnabled } from '@server/domains/shared/injection-gate';
 import { MemoryAuditTrail } from '@modules/process/memory/AuditTrail';
 import {
   requirePositiveIntArg,
@@ -35,24 +36,14 @@ async function getConditionEvaluator() {
 const TOOL_BREAKPOINT = 'memory_breakpoint';
 const TOOL_PATCH_NOP = 'memory_patch_nop';
 const TOOL_PATCH_UNDO = 'memory_patch_undo';
+const TOOL_PATCH_BYTES = 'memory_patch_bytes';
 const TOOL_CODE_CAVES = 'memory_code_caves';
 const TOOL_ALLOCATE = 'memory_allocate';
+const TOOL_FREE = 'memory_free';
 const TOOL_INJECT_SHELLCODE = 'memory_inject_shellcode';
 const TOOL_INJECT_DLL = 'memory_inject_dll';
 const TOOL_CALL_STACK = 'memory_call_stack';
 const TOOL_PROCESS_CONTROL = 'memory_process_control';
-
-const INJECTION_ENV_GATE = 'JSHOOK_INJECTION_ENABLE';
-
-function assertInjectionEnabled(): void {
-  if (readEnvString(INJECTION_ENV_GATE, '') !== '1') {
-    throw new Error(
-      `Code injection tools require ${INJECTION_ENV_GATE}=1 environment variable. ` +
-        `Set this to enable memory_allocate, memory_free, memory_inject_shellcode, ` +
-        `memory_inject_dll, memory_patch_bytes, memory_patch_nop, and memory_patch_undo.`,
-    );
-  }
-}
 
 /** x64 exposes only 4 hardware debug registers (DR0-DR3). */
 const HW_BREAKPOINT_MAX = 4;
@@ -414,7 +405,7 @@ export class HookHandlers {
 
   async handlePatchBytes(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_PATCH_BYTES);
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const bytes = validateBytesArray(args.bytes, 'bytes');
@@ -450,7 +441,7 @@ export class HookHandlers {
 
   async handlePatchNop(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_PATCH_NOP);
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const count = requirePositiveIntArg(args.count, 'count', TOOL_PATCH_NOP);
@@ -492,7 +483,7 @@ export class HookHandlers {
 
   async handlePatchUndo(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_PATCH_UNDO);
       const patchId = requireStringArg(args.patchId, 'patchId', TOOL_PATCH_UNDO);
       const start = Date.now();
       try {
@@ -539,7 +530,7 @@ export class HookHandlers {
 
   async handleMemoryAllocate(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_ALLOCATE);
       const pid = await this.resolvePid(args.pid);
       const size = requirePositiveIntArg(args.size, 'size', TOOL_ALLOCATE);
       if (size <= 0 || size > 1024 * 1024 * 1024) {
@@ -581,7 +572,7 @@ export class HookHandlers {
 
   async handleMemoryFree(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_FREE);
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const start = Date.now();
@@ -617,7 +608,7 @@ export class HookHandlers {
 
   async handleInjectShellcode(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_INJECT_SHELLCODE);
       const pid = await this.resolvePid(args.pid);
       const shellcode = requireStringArg(args.shellcode, 'shellcode', TOOL_INJECT_SHELLCODE);
       const method = argString(args, 'method') ?? 'createremote';
@@ -681,7 +672,7 @@ export class HookHandlers {
 
   async handleInjectDll(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_INJECT_DLL);
       const pid = await this.resolvePid(args.pid);
       const dllPath = requireStringArg(args.dllPath, 'dllPath', TOOL_INJECT_DLL);
       const mode = argString(args, 'mode') ?? 'loadlibrary';

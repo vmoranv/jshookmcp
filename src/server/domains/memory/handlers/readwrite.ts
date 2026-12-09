@@ -9,19 +9,7 @@ import { logger } from '@utils/logger';
 import { MemoryAuditTrail } from '@modules/process/memory/AuditTrail';
 import { requireStringArg, validateHexAddress, validateValueForType } from './validation';
 import { requireKoffi } from '@native/koffi-loader';
-import { readEnvString } from '@src/config/environment';
-
-const INJECTION_ENV_GATE = 'JSHOOK_INJECTION_ENABLE';
-
-/** Writes and freezes mutate another process's memory; same opt-in gate as injection. */
-function assertInjectionEnabled(): void {
-  if (readEnvString(INJECTION_ENV_GATE, '') !== '1') {
-    throw new Error(
-      `Memory write tools require ${INJECTION_ENV_GATE}=1 environment variable. ` +
-        `Set this to enable memory_write_value, memory_freeze, and memory_batch_edit.`,
-    );
-  }
-}
+import { assertInjectionEnabled } from '@server/domains/shared/injection-gate';
 
 const TOOL_WRITE_VALUE = 'memory_write_value';
 const TOOL_FREEZE = 'memory_freeze';
@@ -144,7 +132,7 @@ export class ReadWriteHandlers {
 
   async handleWriteValue(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_WRITE_VALUE);
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const value = requireStringArg(args.value, 'value', TOOL_WRITE_VALUE);
@@ -189,7 +177,7 @@ export class ReadWriteHandlers {
 
   async handleFreeze(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_FREEZE);
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const value = requireStringArg(args.value, 'value', TOOL_FREEZE);
@@ -453,7 +441,7 @@ export class ReadWriteHandlers {
 
   async handleBatchEdit(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_BATCH_EDIT);
       const sessionId = requireStringArg(args.sessionId, 'sessionId', TOOL_BATCH_EDIT);
       const value = requireStringArg(args.value, 'value', TOOL_BATCH_EDIT);
       const valueType = argEnum(args, 'valueType', SCAN_VALUE_TYPES);

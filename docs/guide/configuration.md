@@ -303,13 +303,16 @@ MCP_BROWSER_FLEET_WORKERS_JSON=[{"id":"worker-a","endpoint":"http://10.0.0.11:30
 | --- | --- |
 | `memory_allocate` / `memory_free` | 远程分配 / 释放可执行内存 |
 | `memory_inject_shellcode` / `memory_inject_dll` | 远程线程执行 shellcode、DLL 注入（含 manual map） |
+| `inject_dll` / `inject_shellcode`（process 域） | 同上，process 域的另一套入口 |
 | `memory_patch_bytes` / `memory_patch_nop` / `memory_patch_undo` | 改写 / 还原目标进程已加载代码的字节 |
 | `memory_write_value` / `memory_freeze` / `memory_batch_edit` | 写入 / 持续回写 / 批量改写目标进程内存 |
 | `memory_write` / `memory_batch_write`（process 域） | 按地址写入原始数据 / 一次性写入多处补丁 |
+| `memory_assemble`（`action=assemble_at`） | 汇编并直接写入目标进程；`dryRun` 预览不受门控 |
+| `memory_speedhack` | 挂钩目标进程时间 API 以缩放时间 |
 
-只读工具（`memory_read_*`、`memory_scan_*`、`memory_dump`、`memory_pe_*` 等）不受影响。
+只读工具（`memory_read_*`、`memory_scan_*`、`memory_dump`、`memory_pe_*` 等）不受影响。调试器断点（`memory_breakpoint`）是**陷入**而非改写，同样不受门控。
 
-> **破坏性变更**：`memory_patch_bytes`、`memory_patch_nop`、`memory_patch_undo`、`memory_write_value`、`memory_freeze`、`memory_batch_edit`、`memory_write`、`memory_batch_write` 此前**无需**该变量即可调用，现统一要求 `JSHOOK_INJECTION_ENABLE=1`。若你的脚本依赖旧行为，请在 MCP 客户端配置的 `env` 字段或 `.env` 中补上 `JSHOOK_INJECTION_ENABLE=1`。
+> **破坏性变更**：`memory_patch_bytes`、`memory_patch_nop`、`memory_patch_undo`、`memory_write_value`、`memory_freeze`、`memory_batch_edit`、`memory_write`、`memory_batch_write`、`memory_assemble(assemble_at)`、`memory_speedhack`、`inject_dll`、`inject_shellcode` 此前**无需**该变量即可调用，现统一要求 `JSHOOK_INJECTION_ENABLE=1`。若你的脚本依赖旧行为，请在 MCP 客户端配置的 `env` 字段或 `.env` 中补上 `JSHOOK_INJECTION_ENABLE=1`。
 >
 > 这四个工具过去只有 `destructiveHint` 注解、没有环境门控，比已门控的 shellcode/DLL 注入更容易被误用；且 `pid` 可省略——附着浏览器会话时会回退到已附加的 Chrome renderer 进程。
 
