@@ -44,7 +44,7 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `page_reload` | Reload the current page. |
 | `page_back` | Navigate back in browser history. |
 | `page_forward` | Navigate forward in browser history. |
-| `page_list_frames` | List page frames for frame targeting. |
+| `page_list_frames` | List page frames with their URL, name, parent and cross-origin flag. frameId is an opaque identifier for display only — no tool accepts it. To target a frame, pass frameUrl (URL substring) or frameSelector (iframe CSS selector) to the page_* interaction tools instead. |
 | `page_click` | Click a page element by CSS selector. |
 | `page_type` | Type text into an element. |
 | `page_upload_files` | Upload one or more local files into an &lt;input type="file"&gt; element. |

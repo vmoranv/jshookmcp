@@ -178,9 +178,23 @@ export const processToolDefinitions: Tool[] = [
   tool('memory_list_regions', (t) =>
     t
       .desc(
-        'List all memory regions in a process with protection flags. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.',
+        'List memory regions in a process with state and protection flags. Free (unmapped) holes are skipped by default because they dominate a 64-bit address space and carry no useful data; the summary reports totals for every state. ' +
+          'If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. ' +
+          'The returned list is capped — check truncation.truncated and summary.totalRegions before assuming you have every region.',
       )
-      .number('pid', 'Target process ID (optional when a browser session is attached)'),
+      .number('pid', 'Target process ID (optional when a browser session is attached)')
+      .enum('state', ['COMMITTED', 'RESERVED', 'FREE'], 'Only return regions in this state')
+      .boolean('includeFree', 'Include FREE (unmapped) regions in the list (default false)', {
+        default: false,
+      })
+      .boolean('executableOnly', 'Only return executable regions (image/text segments)', {
+        default: false,
+      })
+      .number('maxRegions', 'Maximum regions to return (default 2000, capped at 10000)', {
+        default: 2000,
+        minimum: 1,
+        maximum: 10000,
+      }),
   ),
   tool('memory_audit_export', (t) =>
     t.desc('Export the in-memory audit trail for memory operations as JSON.'),

@@ -635,7 +635,15 @@ function parseConfigEnvironment(source: NodeJS.ProcessEnv): ParsedConfigEnvironm
       break;
     }
     for (const key of invalidKeys) {
-      delete candidate[key];
+      // Privacy fail-closed: a SUPPLIED-but-invalid exporter opt-out must not
+      // fall back to the schema default (`otlp`), which would silently export
+      // after the operator intended to disable it (e.g. `..._EXPORTER=nonee`).
+      // Mirror the trust-boundary flags below: treat invalid as disabled.
+      if (key === 'JSHOOK_OBSERVABILITY_EXPORTER') {
+        candidate[key] = 'none';
+      } else {
+        delete candidate[key];
+      }
     }
   }
 

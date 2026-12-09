@@ -76,6 +76,12 @@ const SENSITIVE_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
   'content',
   'params',
   '_meta',
+  // /events is a single global fan-out: session/connection identifiers would
+  // otherwise leak one tenant's activity to every other subscriber.
+  'sessionId',
+  'connectionId',
+  'clientId',
+  'requestId',
 ]);
 
 /**

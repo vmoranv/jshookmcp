@@ -13,6 +13,8 @@
  * they get the safe default for free.
  */
 
+import { redactSensitiveString } from '@utils/redaction';
+
 export type QueryTextPolicy = 'off' | 'truncated' | 'full';
 
 const DEFAULT_POLICY: QueryTextPolicy = 'truncated';
@@ -43,7 +45,11 @@ export function getGlobalQueryTextPolicy(): QueryTextPolicy {
 export function redactQueryText(query: string, policy: QueryTextPolicy = globalPolicy): string {
   if (policy === 'off') return '';
   if (policy === 'full') return query;
-  if (query.length <= TRUNCATION_LIMIT) return query;
-  const overflow = query.length - TRUNCATION_LIMIT;
-  return `${query.slice(0, TRUNCATION_LIMIT)}…(+${overflow})`;
+  // Redact provider-shaped secrets (API keys, tokens, URLs with credentials)
+  // BEFORE the length check: a 40-char token is short enough to survive the
+  // truncation threshold but is exactly what users paste into searches.
+  const redacted = redactSensitiveString(query);
+  if (redacted.length <= TRUNCATION_LIMIT) return redacted;
+  const overflow = redacted.length - TRUNCATION_LIMIT;
+  return `${redacted.slice(0, TRUNCATION_LIMIT)}…(+${overflow})`;
 }

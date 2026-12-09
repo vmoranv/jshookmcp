@@ -189,6 +189,7 @@ single-worker mode needs no additional setup.
 | `MCP_PLUGIN_SIGNATURE_REQUIRED` | Requires plugin signatures.                                       | stricter by default in production                                              |
 | `MCP_PLUGIN_STRICT_LOAD`        | Enables strict extension loading behavior.                        | stricter by default in production                                              |
 | `EXTENSION_REGISTRY_BASE_URL`   | Base URL for `browse_extension_registry` and `install_extension`. | no default; when unset both tools fail, so it must be configured explicitly    |
+| `JSHOOK_ALLOW_DANGEROUS_CAPABILITIES` | Allows host-code-execution tools: `install_extension`, `extension_install`, `extension_reload`, `reload_extensions`, `nemu_bind_*` / `nemu_session_load`, `frida_run_script`, `inject_dll` / `inject_shellcode` / `memory_inject_*`. Without it these tools return `code: PERMISSION`. | disabled by default; required for `install_extension` |
 
 ### 6. Bridges and platform endpoints
 

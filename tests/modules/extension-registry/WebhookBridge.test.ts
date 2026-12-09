@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebhookBridge } from '@modules/extension-registry/WebhookBridge';
 import { buildTestUrl } from '@tests/shared/test-urls';
 
+const isSsrfTargetMock = vi.fn(async (_url: string) => false);
+vi.mock('@utils/network/ssrf-policy', () => ({
+  isSsrfTarget: (url: string) => isSsrfTargetMock(url),
+}));
+
 describe('WebhookBridge', () => {
   let tempDir: string;
 
@@ -135,10 +140,10 @@ describe('WebhookBridge', () => {
     );
   });
 
-  it('registers and updates external callbacks by endpoint id', () => {
+  it('registers and updates external callbacks by endpoint id', async () => {
     const bridge = new WebhookBridge(tempDir);
 
-    bridge.registerExternalCallback(
+    await bridge.registerExternalCallback(
       'endpoint-1',
       buildTestUrl('initial', { suffix: 'example', path: 'hook' }),
     );
@@ -151,7 +156,7 @@ describe('WebhookBridge', () => {
       },
     ]);
 
-    bridge.registerExternalCallback(
+    await bridge.registerExternalCallback(
       'endpoint-1',
       buildTestUrl('updated', { suffix: 'example', path: 'hook' }),
     );
@@ -163,5 +168,18 @@ describe('WebhookBridge', () => {
         active: true,
       },
     ]);
+  });
+
+  it('rejects SSRF targets and non-http protocols for external callbacks', async () => {
+    const bridge = new WebhookBridge(tempDir);
+    isSsrfTargetMock.mockResolvedValueOnce(true);
+    await expect(
+      bridge.registerExternalCallback('endpoint-2', 'https://169.254.169.254/latest/meta-data'),
+    ).rejects.toThrow('private/reserved');
+    expect(bridge.listWebhooks()).toEqual([]);
+
+    await expect(
+      bridge.registerExternalCallback('endpoint-3', 'file:///etc/passwd'),
+    ).rejects.toThrow('protocol');
   });
 });

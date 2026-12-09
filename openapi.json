@@ -6959,6 +6959,15 @@
         "required": ["action"],
         "type": "object"
       },
+      "devtools_devtools_cdp_protocol": {
+        "properties": {
+          "domain": {
+            "description": "Optional CDP domain name, for example \"Network\" or \"Runtime\"",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "devtools_devtools_cdp_send": {
         "properties": {
           "allowDestructive": {
@@ -6975,6 +6984,11 @@
             "description": "CDP method parameters as a JSON object",
             "type": "object"
           },
+          "scope": {
+            "description": "CDP target scope. Defaults to page, with browser scope inferred for Browser, Target, and SystemInfo commands.",
+            "enum": ["page", "browser"],
+            "type": "string"
+          },
           "timeoutMs": {
             "default": 15000,
             "description": "Command timeout in milliseconds",
@@ -6984,6 +6998,42 @@
           }
         },
         "required": ["method"],
+        "type": "object"
+      },
+      "devtools_devtools_cdp_subscribe": {
+        "properties": {
+          "durationMs": {
+            "default": 3000,
+            "description": "Collection window in milliseconds",
+            "maximum": 30000,
+            "minimum": 50,
+            "type": "number"
+          },
+          "enableMethod": {
+            "description": "Optional CDP command to run before collecting, e.g. \"Network.enable\"",
+            "type": "string"
+          },
+          "events": {
+            "description": "CDP event names, e.g. [\"Network.requestWillBeSent\"]",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "default": 200,
+            "description": "Maximum events to retain (extras are counted as dropped)",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "number"
+          },
+          "scope": {
+            "description": "CDP target scope (default: page).",
+            "enum": ["page", "browser"],
+            "type": "string"
+          }
+        },
+        "required": ["events"],
         "type": "object"
       },
       "devtools_devtools_click": {
@@ -7511,14 +7561,21 @@
             "description": "How many levels of subtree listeners to include (DOMDebugger depth).",
             "type": "number"
           },
+          "detailLimit": {
+            "default": 20,
+            "description": "Maximum listeners to enrich with location or source details.",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
           "includeHandlerSource": {
             "default": false,
-            "description": "Evaluate the handler function source and return the listener body (one round trip per listener).",
+            "description": "Return handler source for up to detailLimit listeners (default 20, maximum 100).",
             "type": "boolean"
           },
           "includeLocation": {
             "default": false,
-            "description": "Resolve each handler [[FunctionLocation]] (extra CDP round trip per listener).",
+            "description": "Resolve handler [[FunctionLocation]] for up to detailLimit listeners (default 20, maximum 100).",
             "type": "boolean"
           },
           "pierce": {
@@ -17050,9 +17107,31 @@
       },
       "process_memory_list_regions": {
         "properties": {
+          "executableOnly": {
+            "default": false,
+            "description": "Only return executable regions (image/text segments)",
+            "type": "boolean"
+          },
+          "includeFree": {
+            "default": false,
+            "description": "Include FREE (unmapped) regions in the list (default false)",
+            "type": "boolean"
+          },
+          "maxRegions": {
+            "default": 2000,
+            "description": "Maximum regions to return (default 2000, capped at 10000)",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "number"
+          },
           "pid": {
             "description": "Target process ID (optional when a browser session is attached)",
             "type": "number"
+          },
+          "state": {
+            "description": "Only return regions in this state",
+            "enum": ["COMMITTED", "RESERVED", "FREE"],
+            "type": "string"
           }
         },
         "type": "object"
@@ -26995,7 +27074,7 @@
     },
     "/browser/page_list_frames": {
       "post": {
-        "description": "List page frames for frame targeting.",
+        "description": "List page frames with their URL, name, parent and cross-origin flag. frameId is an opaque identifier for display only — no tool accepts it. To target a frame, pass frameUrl (URL substring) or frameSelector (iframe CSS selector) to the page_* interaction tools instead.",
         "operationId": "page_list_frames",
         "requestBody": {
           "content": {
@@ -27019,7 +27098,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "List page frames for frame targeting.",
+        "summary": "List page frames with their URL, name, parent and cross-origin flag.",
         "tags": ["browser"],
         "x-domain": "browser"
       }
@@ -30708,9 +30787,40 @@
         "x-domain": "devtools"
       }
     },
+    "/devtools/devtools_cdp_protocol": {
+      "post": {
+        "description": "Inspect the exact CDP schema exposed by the active browser. Without domain, return supported domains and command/event names. With domain, return that domain’s complete live definition, including parameters, return values, events, and types. Uses the browser /json/protocol endpoint.",
+        "operationId": "devtools_cdp_protocol",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_cdp_protocol"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect the exact CDP schema exposed by the active browser.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
     "/devtools/devtools_cdp_send": {
       "post": {
-        "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Commands are allowlisted: read-only methods work by default; state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
+        "description": "Send a raw Chrome DevTools Protocol command to the active page and return the result. This is the escape hatch for CDP domains the dedicated tools do not wrap yet (Accessibility, CSS, DOMSnapshot, Storage, IndexedDB, LayerTree, Overlay, Media, WebAudio, SystemInfo, ...). Browser, Target, and SystemInfo commands use the browser target by default and reject page scope. Commands are allowlisted; read-only methods work by default, and state-changing methods require allowDestructive=true. `HeapProfiler.*` and `Runtime.*` are raw-passthrough domains: any method is accepted, and unknown/non-read methods require allowDestructive=true. Prefer the dedicated devtools_*/page_*/network_* tools when one exists — they validate arguments and shape the response.",
         "operationId": "devtools_cdp_send",
         "requestBody": {
           "content": {
@@ -30735,6 +30845,37 @@
           }
         },
         "summary": "Send a raw Chrome DevTools Protocol command to the active page and return the result.",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_cdp_subscribe": {
+      "post": {
+        "description": "Collect raw CDP events from the active target for a bounded window and return them verbatim. This is the receive-side counterpart to devtools_cdp_send: use it to observe any protocol event the dedicated monitors do not surface. Most domains emit nothing until enabled, so pass enableMethod (e.g. \"Network.enable\") to turn the domain on for the window. Events are read-only — there is no destructive tier — but the window and buffer are capped.",
+        "operationId": "devtools_cdp_subscribe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_cdp_subscribe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Collect raw CDP events from the active target for a bounded window and return them verbatim.",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -35645,7 +35786,7 @@
     },
     "/memory/memory_freeze": {
       "post": {
-        "description": "Freeze or unfreeze a memory address. Freeze continuously writes a value to prevent changes; unfreeze stops it.",
+        "description": "Freeze or unfreeze a memory address. Freeze continuously writes a value to prevent changes; unfreeze stops it. Freeze requires JSHOOK_INJECTION_ENABLE=1.",
         "operationId": "memory_freeze",
         "requestBody": {
           "content": {
@@ -36358,7 +36499,7 @@
     },
     "/memory/memory_patch_bytes": {
       "post": {
-        "description": "Write bytes to target process at address. Saves original bytes for undo. Use for runtime code patching.",
+        "description": "Write bytes to target process at address. Saves original bytes for undo. Use for runtime code patching. Requires JSHOOK_INJECTION_ENABLE=1.",
         "operationId": "memory_patch_bytes",
         "requestBody": {
           "content": {
@@ -36389,7 +36530,7 @@
     },
     "/memory/memory_patch_nop": {
       "post": {
-        "description": "NOP out instructions at address (replace with 0x90). Useful for disabling checks or jumps.",
+        "description": "NOP out instructions at address (replace with 0x90). Useful for disabling checks or jumps. Requires JSHOOK_INJECTION_ENABLE=1.",
         "operationId": "memory_patch_nop",
         "requestBody": {
           "content": {
@@ -37319,7 +37460,7 @@
     },
     "/memory/memory_write_value": {
       "post": {
-        "description": "Write a typed value to a memory address. Supports undo/redo via memory_write_history(action=undo|redo).",
+        "description": "Write a typed value to a memory address. Supports undo/redo via memory_write_history(action=undo|redo). Requires JSHOOK_INJECTION_ENABLE=1.",
         "operationId": "memory_write_value",
         "requestBody": {
           "content": {
@@ -37650,7 +37791,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 839 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 841 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -37674,7 +37815,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 839 tools across 38 capability domains.",
+        "summary": "Search 841 tools across 38 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -42082,7 +42223,7 @@
     },
     "/process/memory_list_regions": {
       "post": {
-        "description": "List all memory regions in a process with protection flags. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.",
+        "description": "List memory regions in a process with state and protection flags. Free (unmapped) holes are skipped by default because they dominate a 64-bit address space and carry no useful data; the summary reports totals for every state. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. The returned list is capped — check truncation.truncated and summary.totalRegions before assuming you have every region.",
         "operationId": "memory_list_regions",
         "requestBody": {
           "content": {
@@ -42106,7 +42247,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "List all memory regions in a process with protection flags.",
+        "summary": "List memory regions in a process with state and protection flags.",
         "tags": ["process"],
         "x-domain": "process"
       }

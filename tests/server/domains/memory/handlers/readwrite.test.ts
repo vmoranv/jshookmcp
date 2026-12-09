@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ReadWriteHandlers } from '../../../../../src/server/domains/memory/handlers/readwrite';
 import { MemoryAuditTrail } from '../../../../../src/modules/process/memory/AuditTrail';
 
@@ -42,6 +42,14 @@ describe('ReadWriteHandlers', () => {
   });
 
   describe('handleWriteValue', () => {
+    beforeEach(() => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
     it('returns success response on happy path', async () => {
       mockmemCtrl.writeValue = vi.fn().mockReturnValue({
         id: 'w1',
@@ -120,9 +128,29 @@ describe('ReadWriteHandlers', () => {
       expect(parsed.error).toContain('Invalid valueType');
       expect(mockmemCtrl.writeValue).not.toHaveBeenCalled();
     });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      mockmemCtrl.writeValue = vi.fn();
+
+      const response = await handlers.handleWriteValue(dummyArgs);
+      const parsed = JSON.parse((response.content[0] as any).text);
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockmemCtrl.writeValue).not.toHaveBeenCalled();
+    });
   });
 
   describe('handleFreeze', () => {
+    beforeEach(() => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
     it('returns success response on happy path', async () => {
       mockmemCtrl.freeze = vi.fn().mockReturnValue({ id: 'f1', address: '0x1' });
 
@@ -167,6 +195,18 @@ describe('ReadWriteHandlers', () => {
       const parsed = JSON.parse((response.content[0] as any).text);
       expect(parsed.success).toBe(false);
       expect(parsed.error).toContain('"value"');
+      expect(mockmemCtrl.freeze).not.toHaveBeenCalled();
+    });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      mockmemCtrl.freeze = vi.fn();
+
+      const response = await handlers.handleFreeze(dummyArgs);
+      const parsed = JSON.parse((response.content[0] as any).text);
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
       expect(mockmemCtrl.freeze).not.toHaveBeenCalled();
     });
   });
@@ -291,6 +331,7 @@ describe('ReadWriteHandlers', () => {
 
   describe('audit trail integration', () => {
     it('does not throw when no auditTrail is configured', async () => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
       handlers = new ReadWriteHandlers(mockmemCtrl, undefined, undefined, null);
       mockmemCtrl.writeValue = vi.fn().mockReturnValue({ id: 'w1', newValue: [1] });
       const response = await handlers.handleWriteValue(dummyArgs);

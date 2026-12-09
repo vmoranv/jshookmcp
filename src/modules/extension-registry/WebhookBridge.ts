@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isSsrfTarget } from '@utils/network/ssrf-policy';
 import { getExtensionRegistryDir } from '@utils/outputPaths';
 
 interface WebhookRecord {
@@ -50,8 +51,19 @@ export class WebhookBridge {
     this.initializeFromDisk();
   }
 
+  /** Reject anything that is not a public http(s) target (SSRF defense). */
+  private static async assertPublicUrl(url: string): Promise<void> {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Invalid webhook URL protocol: ${parsed.protocol}`);
+    }
+    if (await isSsrfTarget(parsed.toString())) {
+      throw new Error(`Webhook URL resolves to a private/reserved address: ${url}`);
+    }
+  }
+
   async registerWebhook(url: string, events: string[]): Promise<string> {
-    void new URL(url);
+    await WebhookBridge.assertPublicUrl(url);
 
     const record: WebhookRecord = {
       id: `webhook-${Date.now()}-${this.webhooks.size + 1}`,
@@ -71,6 +83,10 @@ export class WebhookBridge {
     );
 
     for (const record of deliveries) {
+      // Re-validate at delivery: the registration-time check cannot stop a
+      // hostname that re-resolves to a private address (DNS rebinding), and
+      // this fetch does not pin the resolved IP.
+      await WebhookBridge.assertPublicUrl(record.url);
       const response = await fetch(record.url, {
         method: 'POST',
         headers: {
@@ -105,7 +121,8 @@ export class WebhookBridge {
    * Used when webhook({ action: "create" }) registers an endpoint — the URL is stored
    * here so emitEvent() can forward events to external callbacks.
    */
-  registerExternalCallback(endpointId: string, url: string): void {
+  async registerExternalCallback(endpointId: string, url: string): Promise<void> {
+    await WebhookBridge.assertPublicUrl(url);
     const existing = this.webhooks.get(endpointId);
     if (existing) {
       existing.url = url;

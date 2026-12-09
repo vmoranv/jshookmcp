@@ -2,6 +2,7 @@
  * Shared types, interfaces and standalone helper functions for the process domain.
  */
 
+import { redactCommandLineArgs } from '@utils/redaction';
 import type { AuditEntry } from '@modules/process/memory/AuditTrail';
 
 // Re-export for consumers
@@ -11,6 +12,9 @@ export interface ProcessSummarySource {
   pid: number;
   name: string;
   executablePath?: string;
+  /** Full command line; the only way to tell a renderer from a GPU process. */
+  commandLine?: string;
+  parentPid?: number;
   windowTitle?: string;
   windowHandle?: string;
   memoryUsage?: number;
@@ -127,6 +131,28 @@ export function getOptionalBinaryEncoding(value: unknown): BinaryEncoding | unde
 export function getOptionalPositiveNumber(value: unknown): number | undefined {
   const size = Number(value);
   return Number.isFinite(size) && size > 0 ? size : undefined;
+}
+
+/** `process_find` command-line budget per process, in characters. */
+const PROCESS_FIND_COMMAND_LINE_MAX = 512;
+
+/**
+ * Head-truncate a command line for list output. The Chromium `--type=` switch
+ * and the executable path both live in the first few hundred characters, so a
+ * cut tail loses only flag noise — but say so, rather than silently returning
+ * a prefix that looks complete.
+ *
+ * Credentials are redacted *before* truncation: list output covers every
+ * matching process, and the kept prefix is where a `--password=` sits.
+ */
+export function truncateCommandLine(
+  value: string | undefined,
+  max = PROCESS_FIND_COMMAND_LINE_MAX,
+): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) return undefined;
+  const safe = redactCommandLineArgs(value);
+  if (safe.length <= max) return safe;
+  return `${safe.slice(0, max)}…(${safe.length - max} more chars; use process_get for the full command line)`;
 }
 
 export function normalizeBinaryEncoding(

@@ -10,8 +10,17 @@ interface Payload {
   domain?: string;
   destructive?: boolean;
   result?: unknown;
+  scope?: 'page' | 'browser';
+  protocolVersion?: unknown;
+  domains?: unknown[];
   code?: string;
   error?: string;
+  events?: string[];
+  durationMs?: number;
+  count?: number;
+  dropped?: number;
+  truncated?: boolean;
+  collected?: Array<{ event: string; params: unknown }>;
 }
 
 function createSession(send: DevtoolsCdpSession['send']): DevtoolsCdpSession {
@@ -22,16 +31,59 @@ function createSession(send: DevtoolsCdpSession['send']): DevtoolsCdpSession {
   };
 }
 
-function createPage(session: DevtoolsCdpSession): DevtoolsPage {
+/** Session whose `on` records listeners so a test can fire them by hand. */
+function createEventSession(send: DevtoolsCdpSession['send'] = vi.fn(async () => ({}))) {
+  const listeners = new Map<string, Array<(payload: unknown) => void>>();
+  const session: DevtoolsCdpSession & {
+    fire(event: string, payload: unknown): void;
+    offCalls: Array<[string, unknown]>;
+  } = {
+    send,
+    on: vi.fn((event: string, listener: (payload: unknown) => void) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+    }),
+    off: vi.fn((event: string, listener: (payload: unknown) => void) => {
+      session.offCalls.push([event, listener]);
+    }),
+    detach: vi.fn(async () => undefined),
+    offCalls: [],
+    fire: (event, payload) => {
+      for (const listener of listeners.get(event) ?? []) listener(payload);
+    },
+  };
+  return session;
+}
+
+function createPage(
+  session: DevtoolsCdpSession,
+  browserSession?: DevtoolsCdpSession,
+  wsEndpoint?: string,
+): DevtoolsPage {
+  const browser =
+    browserSession === undefined && wsEndpoint === undefined
+      ? undefined
+      : () => ({
+          ...(wsEndpoint === undefined ? {} : { wsEndpoint: () => wsEndpoint }),
+          ...(browserSession === undefined
+            ? {}
+            : { target: () => ({ createCDPSession: async () => browserSession }) }),
+        });
   return {
     url: () => TEST_URLS.root,
     createCDPSession: async () => session,
     evaluate: async () => undefined,
+    ...(browser === undefined ? {} : { browser }),
   };
 }
 
-function handlersWith(session: DevtoolsCdpSession) {
-  return new DevtoolsToolHandlers({ getPage: async () => createPage(session) });
+function handlersWith(
+  session: DevtoolsCdpSession,
+  browserSession?: DevtoolsCdpSession,
+  wsEndpoint?: string,
+) {
+  return new DevtoolsToolHandlers({
+    getPage: async () => createPage(session, browserSession, wsEndpoint),
+  });
 }
 
 async function call(
@@ -39,6 +91,20 @@ async function call(
   args: Record<string, unknown>,
 ): Promise<Payload> {
   return parseJson<Payload>(getResponseText(await handlers.handleDevtoolsCdpSend(args)));
+}
+
+async function callProtocol(
+  handlers: DevtoolsToolHandlers,
+  args: Record<string, unknown>,
+): Promise<Payload> {
+  return parseJson<Payload>(getResponseText(await handlers.handleDevtoolsCdpProtocol(args)));
+}
+
+async function callSubscribe(
+  handlers: DevtoolsToolHandlers,
+  args: Record<string, unknown>,
+): Promise<Payload> {
+  return parseJson<Payload>(getResponseText(await handlers.handleDevtoolsCdpSubscribe(args)));
 }
 
 describe('devtools_cdp_send', () => {
@@ -59,6 +125,84 @@ describe('devtools_cdp_send', () => {
     expect(payload.result).toEqual({ nodes: [{ nodeId: 1 }] });
     expect(send).toHaveBeenCalledWith('Accessibility.getFullAXTree', { depth: 2 });
     expect(session.detach).toHaveBeenCalled();
+  });
+
+  it('sends browser-scoped protocol methods through the browser target', async () => {
+    const pageSend = vi.fn(async () => ({}));
+    const browserSend = vi.fn(async () => ({ product: 'Chrome/135.0.0.0' }));
+    const pageSession = createSession(pageSend);
+    const browserSession = createSession(browserSend);
+    const handlers = handlersWith(pageSession, browserSession);
+
+    const payload = await call(handlers, {
+      method: 'Browser.getVersion',
+    });
+
+    expect(payload.success).toBe(true);
+    expect(payload.scope).toBe('browser');
+    expect(payload.result).toEqual({ product: 'Chrome/135.0.0.0' });
+    expect(browserSend).toHaveBeenCalledWith('Browser.getVersion', {});
+    expect(pageSend).not.toHaveBeenCalled();
+    expect(browserSession.detach).toHaveBeenCalled();
+    expect(pageSession.detach).not.toHaveBeenCalled();
+  });
+
+  it('rejects browser scope when the page has no browser-level target', async () => {
+    const handlers = handlersWith(createSession(vi.fn()));
+
+    const payload = await call(handlers, {
+      method: 'Browser.getVersion',
+      scope: 'browser',
+    });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('PREREQUISITE');
+  });
+
+  it('rejects page scope for browser-only protocol domains', async () => {
+    const getPage = vi.fn();
+    const handlers = new DevtoolsToolHandlers({ getPage });
+
+    const payload = await call(handlers, {
+      method: 'Target.getTargets',
+      scope: 'page',
+    });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('VALIDATION');
+    expect(getPage).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid timeout values before opening a CDP session', async () => {
+    const getPage = vi.fn();
+    const handlers = new DevtoolsToolHandlers({ getPage });
+
+    for (const timeoutMs of [99, 120001, 15000.5, '15000']) {
+      const payload = await call(handlers, {
+        method: 'Page.getFrameTree',
+        timeoutMs,
+      });
+
+      expect(payload.success).toBe(false);
+      expect(payload.code).toBe('VALIDATION');
+    }
+
+    expect(getPage).not.toHaveBeenCalled();
+  });
+
+  it('accepts timeout boundary values', async () => {
+    const session = createSession(vi.fn(async () => ({})));
+    const handlers = handlersWith(session);
+
+    for (const timeoutMs of [100, 120000]) {
+      const payload = await call(handlers, {
+        method: 'Page.getFrameTree',
+        timeoutMs,
+      });
+      expect(payload.success).toBe(true);
+    }
+
+    expect(session.detach).toHaveBeenCalledTimes(2);
   });
 
   it('rejects methods outside the allowlist', async () => {
@@ -144,5 +288,183 @@ describe('devtools_cdp_send', () => {
 
     expect(payload.success).toBe(false);
     expect(session.detach).toHaveBeenCalled();
+  });
+});
+
+describe('devtools_cdp_protocol', () => {
+  it('lists live CDP domains and returns full definitions by domain', async () => {
+    const protocol = {
+      version: { major: '1', minor: '3' },
+      domains: [
+        {
+          domain: 'Network',
+          version: '1.3',
+          commands: [{ name: 'enable', parameters: [{ name: 'maxTotalBufferSize' }] }],
+          events: [{ name: 'requestWillBeSent' }],
+          types: [{ id: 'RequestId', type: 'string' }],
+        },
+        {
+          domain: 'Runtime',
+          version: '1.3',
+          commands: [{ name: 'evaluate' }],
+          events: [],
+          types: [],
+        },
+      ],
+    };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(protocol)));
+    vi.stubGlobal('fetch', fetchMock);
+    const handlers = handlersWith(
+      createSession(vi.fn()),
+      undefined,
+      'ws://127.0.0.1:9222/devtools/browser/test',
+    );
+
+    try {
+      const summary = await callProtocol(handlers, {});
+      expect(summary.success).toBe(true);
+      expect(summary.protocolVersion).toEqual({ major: '1', minor: '3' });
+      expect(summary.domains).toEqual([
+        {
+          domain: 'Network',
+          version: '1.3',
+          deprecated: false,
+          commandNames: ['enable'],
+          eventNames: ['requestWillBeSent'],
+        },
+        {
+          domain: 'Runtime',
+          version: '1.3',
+          deprecated: false,
+          commandNames: ['evaluate'],
+          eventNames: [],
+        },
+      ]);
+
+      const selected = await callProtocol(handlers, { domain: 'Network' });
+      expect(selected.success).toBe(true);
+      expect(selected.domain).toEqual(protocol.domains[0]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects a protocol schema larger than the response limit', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { headers: { 'content-length': '8388609' } })),
+    );
+    const handlers = handlersWith(
+      createSession(vi.fn()),
+      undefined,
+      'ws://127.0.0.1:9222/devtools/browser/test',
+    );
+
+    try {
+      const payload = await callProtocol(handlers, {});
+      expect(payload.success).toBe(false);
+      expect(payload.code).toBe('RUNTIME');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('requires a browser WebSocket endpoint for live protocol discovery', async () => {
+    const handlers = handlersWith(createSession(vi.fn()));
+
+    const payload = await callProtocol(handlers, {});
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('PREREQUISITE');
+  });
+});
+
+describe('devtools_cdp_subscribe', () => {
+  it('collects raw events verbatim for the window and detaches listeners', async () => {
+    const session = createEventSession();
+    const handlers = handlersWith(session);
+
+    const pending = callSubscribe(handlers, {
+      events: ['Network.requestWillBeSent'],
+      durationMs: 60,
+    });
+    await vi.waitFor(() => expect(session.on).toHaveBeenCalled());
+    session.fire('Network.requestWillBeSent', { requestId: '1', request: { url: TEST_URLS.root } });
+
+    const payload = await pending;
+    expect(payload.success).toBe(true);
+    expect(payload.count).toBe(1);
+    expect(payload.dropped).toBe(0);
+    expect(payload.truncated).toBe(false);
+    expect(payload.collected).toEqual([
+      {
+        event: 'Network.requestWillBeSent',
+        params: { requestId: '1', request: { url: TEST_URLS.root } },
+      },
+    ]);
+    expect(session.offCalls).toHaveLength(1);
+    expect(session.detach).toHaveBeenCalled();
+  });
+
+  it('runs enableMethod before collecting', async () => {
+    const send = vi.fn(async () => ({}));
+    const session = createEventSession(send);
+    const handlers = handlersWith(session);
+
+    await callSubscribe(handlers, {
+      events: ['Network.responseReceived'],
+      enableMethod: 'Network.enable',
+      durationMs: 50,
+    });
+
+    expect(send).toHaveBeenCalledWith('Network.enable');
+  });
+
+  it('counts events past the limit as dropped instead of retaining them', async () => {
+    const session = createEventSession();
+    const handlers = handlersWith(session);
+
+    const pending = callSubscribe(handlers, {
+      events: ['Runtime.consoleAPICalled'],
+      durationMs: 60,
+      limit: 2,
+    });
+    await vi.waitFor(() => expect(session.on).toHaveBeenCalled());
+    for (let i = 0; i < 5; i += 1) session.fire('Runtime.consoleAPICalled', { index: i });
+
+    const payload = await pending;
+    expect(payload.count).toBe(2);
+    expect(payload.dropped).toBe(3);
+    expect(payload.truncated).toBe(true);
+  });
+
+  it('rejects malformed event names before opening a session', async () => {
+    const getPage = vi.fn();
+    const handlers = new DevtoolsToolHandlers({ getPage });
+
+    const payload = await callSubscribe(handlers, { events: ['Network requestWillBeSent'] });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('VALIDATION');
+    expect(getPage).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty event list and out-of-range windows', async () => {
+    const getPage = vi.fn();
+    const handlers = new DevtoolsToolHandlers({ getPage });
+
+    for (const args of [
+      { events: [] },
+      { events: ['Page.loadEventFired'], durationMs: 10 },
+      { events: ['Page.loadEventFired'], durationMs: 60000 },
+      { events: ['Page.loadEventFired'], limit: 0 },
+    ]) {
+      const payload = await callSubscribe(handlers, args);
+      expect(payload.success).toBe(false);
+      expect(payload.code).toBe('VALIDATION');
+    }
+
+    expect(getPage).not.toHaveBeenCalled();
   });
 });

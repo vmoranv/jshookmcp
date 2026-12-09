@@ -29,6 +29,11 @@
 // baseline entry whose declaration was removed. A check whose self-test only
 // proves the green path is worthless, so each of the three failure branches
 // gets its own case.
+//
+// T15 covers check 10: an off-channel site emitting a name ServerEventMap
+// already declares. T4 proves the same shape is a NOTE when the name is not a
+// bus event, so the two cases together pin down that the failure is driven by
+// the name collision and not by the call shape.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -278,6 +283,28 @@ const CASES = [
     patch: (source) => source.replace(BASELINE_DECLARATION, ''),
     expectExit: 1,
     expectInOutput: [BASELINE_SUBJECT],
+  },
+  {
+    id: 'T15',
+    what: 'fails an off-channel emission that shadows a DECLARED bus name (check 10)',
+    // The gap the bus scanner cannot close: a site whose file never names the
+    // bus contract AND whose receiver is not `eventBus` is off-channel, so
+    // check 2 never sees it. Emitting an already-declared bus name from there is
+    // either a bus emission escaping check 2 or a second channel silently
+    // shadowing a bus event — both must fail, not print as a note.
+    file: 'src/server/macros/MacroRunner.ts',
+    patch: (source) =>
+      source +
+      injected(
+        'export function __probe(ctx: { emitSpan(n: string, a?: unknown): void }): void {\n' +
+          "  ctx.emitSpan('browser:navigated', {});\n" +
+          '}',
+      ),
+    expectExit: 1,
+    expectInOutput: [
+      'browser:navigated',
+      'off-channel emissions use names that ServerEventMap already declares',
+    ],
   },
 ];
 

@@ -544,9 +544,76 @@ describe('NativeMemoryManager extended', () => {
         patternLength: 2,
         resultsFound: 1,
       });
+      // The unreadable 4-byte region was never considered; the one readable
+      // region was fully read.
+      expect(result.coverage).toEqual({
+        regionsConsidered: 1,
+        regionsScanned: 1,
+        regionsSkipped: 0,
+        regionsIncomplete: 0,
+        bytesScanned: 6,
+        resultsTruncated: 0,
+      });
       expect(state.mockProvider.readMemory).toHaveBeenCalledTimes(1);
       expect(state.mockProvider.queryRegion).toHaveBeenCalledTimes(3);
       expect(state.mockProvider.closeProcess).toHaveBeenCalled();
+    });
+
+    it('counts regions whose read throws as skipped instead of hiding them', async () => {
+      state.mockProvider.openProcess.mockReturnValue({ pid: 100, writeAccess: false });
+      state.mockProvider.queryRegion.mockImplementation((_handle, address) => {
+        if (address === 0n) {
+          return {
+            baseAddress: 0x1000n,
+            size: 8,
+            protection: state.PAGE.READWRITE,
+            state: 'committed',
+            type: 'private',
+            isReadable: true,
+            isWritable: true,
+            isExecutable: false,
+          };
+        }
+
+        if (address === 0x1008n) {
+          return {
+            baseAddress: 0x2000n,
+            size: 8,
+            protection: state.PAGE.READWRITE,
+            state: 'committed',
+            type: 'private',
+            isReadable: true,
+            isWritable: true,
+            isExecutable: false,
+          };
+        }
+
+        return null;
+      });
+      state.mockProvider.readMemory.mockImplementation((_handle, address) => {
+        if (address === 0x1000n) {
+          throw new Error('ERROR_PARTIAL_COPY');
+        }
+        return {
+          data: Buffer.from([0xaa, 0xbb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+          bytesRead: 8,
+        };
+      });
+
+      const manager = new NativeMemoryManager();
+      const result = await manager.scanMemory(100, 'AA BB', 'hex');
+
+      expect(result.success).toBe(true);
+      expect(result.addresses).toEqual(['0x2000']);
+      expect(result.coverage).toMatchObject({
+        regionsConsidered: 2,
+        regionsScanned: 1,
+        regionsSkipped: 1,
+        // The failed region is counted both as skipped (zero bytes) and as
+        // incomplete (the scan over it stopped partway).
+        regionsIncomplete: 1,
+        bytesScanned: 8,
+      });
     });
   });
 });

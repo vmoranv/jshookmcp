@@ -46,16 +46,21 @@ export const domToolDefinitions: Tool[] = [
       .boolean('pierce', 'Include listeners inside shadow trees / iframes.', { default: false })
       .boolean(
         'includeLocation',
-        'Resolve each handler [[FunctionLocation]] (extra CDP round trip per listener).',
+        'Resolve handler [[FunctionLocation]] for up to detailLimit listeners (default 20, maximum 100).',
         {
           default: false,
         },
       )
       .boolean(
         'includeHandlerSource',
-        'Evaluate the handler function source and return the listener body (one round trip per listener).',
+        'Return handler source for up to detailLimit listeners (default 20, maximum 100).',
         { default: false },
       )
+      .integer('detailLimit', 'Maximum listeners to enrich with location or source details.', {
+        minimum: 0,
+        maximum: 100,
+        default: 20,
+      })
       .readOnly()
       .openWorld(),
   ),

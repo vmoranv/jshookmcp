@@ -29,6 +29,11 @@ describe('redactQueryText', () => {
     expect(redactQueryText('hook fetch requests')).toBe('hook fetch requests');
   });
 
+  it('redacts provider-shaped secrets even when short enough to survive truncation', () => {
+    const token = `sk_live_${'a'.repeat(30)}`;
+    expect(redactQueryText(token)).not.toContain(token);
+  });
+
   it('full mode returns the query untouched', () => {
     const long = 'y'.repeat(200);
     expect(redactQueryText(long, 'full')).toBe(long);

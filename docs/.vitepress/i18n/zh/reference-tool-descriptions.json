@@ -454,7 +454,7 @@
   "page_handle_dialog": "控制 JavaScript 对话框（alert/confirm/prompt/beforeunload）的处理方式。默认安装持久处理器，自动关闭所有后续对话框；设置 dismissAll=false 则改为单次处理下一个对话框（带 30s 超时）。",
   "page_hover": "将鼠标移到元素上方。",
   "page_inject_script": "向页面注入 JavaScript 代码。",
-  "page_list_frames": "列出页面中所有框架（iframe），返回 frameId、父框架、跨域标记等元数据。",
+  "page_list_frames": "列出页面中所有框架（iframe），返回 frameId、URL、名称、父框架与跨域标记。frameId 仅作展示用的不透明标识，没有任何工具接受它——要定位某个框架，请给 page_* 交互工具传 frameUrl（URL 子串）或 frameSelector（iframe 的 CSS 选择器）。",
   "page_local_storage": "管理 localStorage。操作：get（获取全部项）、set（需提供 key 和 value）。",
   "page_navigate": "跳转到指定 URL。",
   "page_press_key": "模拟按下键盘按键，如 Enter、Escape 或 ArrowDown。",
@@ -837,5 +837,7 @@
   "network_replay_xhr": "在浏览器页面上下文内原样重放已捕获的 XHR/fetch：携带页面自身的 cookie、origin 与缓存状态（区别于 Node 侧另起上下文的 network_replay_request）。重放以新 requestId 出现在后续 network_get_requests 输出中，适合 hook 改值后\"同上下文再打一发\"的对比。 —— Replay a captured XHR/fetch INSIDE the browser via CDP Network.replayXHR. Unlike network_replay_request (Node-side replay with a fresh context), this replays with the page's own cookies, origin, and cache state — the right primitive when you need \"same context, one more shot\" (e.g. re-firing a signed API call after a hook changed one value). The replay appears as a new requestId in subsequent network_get_requests output.",
   "network_get_cert_status": "读取响应的 TLS securityDetails：协议版本（TLS 1.2/1.3/QUIC）、密码套件、密钥交换组、subject/SAN、签发者、有效期窗口与证书透明度合规标记。数据来自 CDP responseReceived.securityDetails（网络监控采集时已留存），只读、不新建连接。 —— Read TLS security details captured for a response: protocol (TLS 1.2/1.3/QUIC), cipher, keyExchange(+group), subject/SAN list, issuer, validity window, certificate transparency compliance, and the encryptedClientHello (ECH) usage flag. Data comes from CDP responseReceived.securityDetails already collected by network monitoring — read-only, no new connection is made.",
   "devtools_dom_snapshot": "捕获活动页面的序列化 DOM 快照（CDP DOMSnapshot.captureSnapshot）：完整文档树、白名单计算样式、布局盒，可选 paint order 与 DOM rects。比 devtools_snapshot（无障碍树）重得多——需要逐节点的样式/布局事实而非交互目标时用它。大快照由响应管线自动落盘。",
-  "devtools_get_event_listeners": "枚举 DOM 节点上挂载的事件监听器（CDP DOMDebugger.getEventListeners）：监听器类型、capture/inline 标志、handler 函数对象（includeLocation 时解析 [[FunctionLocation]] 的 scriptId + 行列号）；includeHandlerSource 还会执行 handler.toString() 直接返回监听器源码，无需打开 DevTools。节点可用 accessibility uid（来自 devtools_snapshot）、backendNodeId 或 CSS 选择器寻址。"
+  "devtools_get_event_listeners": "枚举 DOM 节点上挂载的事件监听器（CDP DOMDebugger.getEventListeners）：监听器类型、capture/inline 标志、handler 函数对象（includeLocation 时解析 [[FunctionLocation]] 的 scriptId + 行列号）；includeHandlerSource 还会执行 handler.toString() 直接返回监听器源码，无需打开 DevTools。节点可用 accessibility uid（来自 devtools_snapshot）、backendNodeId 或 CSS 选择器寻址。",
+  "devtools_cdp_protocol": "读取活动浏览器实际暴露的 CDP schema（走浏览器 /json/protocol 端点）。不传 domain 时返回支持的域及各自的 command/event 名称；传 domain（如 \"Network\"、\"Runtime\"）时返回该域完整的实时定义，包含参数、返回值、事件与类型。用于确认当前浏览器版本真正支持哪些方法，再决定 devtools_cdp_send 能发什么。",
+  "devtools_cdp_subscribe": "在限定时间窗口内采集活动 target 的原始 CDP 事件并原样返回。这是 devtools_cdp_send 的接收侧对应工具：用于观察专用监控器尚未暴露的任意协议事件。多数 CDP 域在 enable 前不发射任何事件，因此可传 enableMethod（如 \"Network.enable\"）在窗口内开启该域。事件本身只读，不设 destructive 档位，但时间窗口与缓冲条数均有上限。"
 }

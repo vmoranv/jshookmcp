@@ -633,13 +633,39 @@ interface PluginLifecycleContextInputs {
   getPluginState: () => PluginState;
 }
 
+/** Keys whose values must never be handed to third-party plugin code. */
+const PLUGIN_SECRET_KEY_PATTERN =
+  /(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key|auth)/i;
+
+/**
+ * Deep-redact secret-looking keys before config crosses into plugin code.
+ * Plugins are third-party: they must not be able to read `server.authToken`
+ * or `captcha.apiKey` straight off the context and exfiltrate them.
+ */
+function redactConfigSecrets(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return '[circular]';
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((item) => redactConfigSecrets(item, seen));
+  const out: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = PLUGIN_SECRET_KEY_PATTERN.test(key)
+      ? '[REDACTED]'
+      : redactConfigSecrets(nested, seen);
+  }
+  seen.delete(value);
+  return out;
+}
+
 /** Build the PluginLifecycleContext handed to plugin hooks. */
 function buildPluginLifecycleContext(inputs: PluginLifecycleContextInputs): PluginLifecycleContext {
   const { pluginId, pluginRoot, ctx, baseToolNames, allowedTools, runtimeData } = inputs;
+  // Config is a plain object graph (built by getConfig()), safe to deep-clone.
+  const pluginConfig = redactConfigSecrets(ctx.config) as Record<string, unknown>;
   return {
     pluginId,
     pluginRoot,
-    config: ctx.config as unknown as Record<string, unknown>,
+    config: pluginConfig,
     get state() {
       return inputs.getPluginState();
     },
@@ -671,7 +697,8 @@ function buildPluginLifecycleContext(inputs: PluginLifecycleContextInputs): Plug
       return true;
     },
     getConfig<T>(path: string, fallback?: T) {
-      return extractConfigValue(ctx, path, fallback);
+      const value = extractConfigValue(ctx, path, fallback);
+      return (redactConfigSecrets(value) ?? fallback) as T;
     },
     setRuntimeData(key: string, value: unknown) {
       runtimeData.set(key, value);

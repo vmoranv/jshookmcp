@@ -488,14 +488,10 @@ export class PageController {
     const frames = page.frames();
     const mainOrigin = safeFrameOrigin(mainFrame.url());
 
-    return frames.map((frame) => {
-      const frameId =
-        ((frame as unknown as Record<string, unknown>)['_id'] as string | undefined) || frame.url();
+    return frames.map((frame, index) => {
+      const frameId = readFrameId(frame) ?? `frame-${index}`;
       const parent = frame.parentFrame();
-      const parentId = parent
-        ? ((parent as unknown as Record<string, unknown>)['_id'] as string | undefined) ||
-          parent.url()
-        : null;
+      const parentId = parent ? (readFrameId(parent) ?? null) : null;
       const frameOrigin = safeFrameOrigin(frame.url());
 
       return {
@@ -884,6 +880,21 @@ function safeFrameOrigin(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Read Puppeteer's `@internal` frame id (the CDP frame id, or the BiDi browsing
+ * context id). It is absent from Frame.d.ts, so the cast keeps TypeScript quiet
+ * even if a future Puppeteer release renames or removes the field.
+ *
+ * shortcut: untyped `@internal` field access, never verified by the compiler.
+ * `tests/modules/collector/PageController.frame-id.test.ts` asserts the field
+ * still exists in the installed Puppeteer build, so an upgrade that removes it
+ * fails there instead of silently degrading to synthetic ids.
+ */
+function readFrameId(frame: Frame): string | undefined {
+  const id = (frame as unknown as Record<string, unknown>)['_id'];
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
 
 /** Structural type for pages with coverage API (Puppeteer / rebrowser-puppeteer). */

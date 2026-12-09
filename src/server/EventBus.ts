@@ -198,6 +198,9 @@ export interface ServerEventMap {
     progress: number;
     total?: number;
     timestamp: string;
+    /** Transport request id when emitted inside a tool call; routes the
+     * notification back to the originating session instead of broadcasting. */
+    relatedRequestId?: string | number;
   };
   /**
    * Task progress mirrored to SSE subscribers by `src/server/http/SseStream.ts`.
@@ -615,6 +618,7 @@ export function createProgressDebouncer(
         progress,
         total,
         timestamp: new Date().toISOString(),
+        relatedRequestId: getToolRequestContext()?.requestId ?? undefined,
       });
     }
   };
