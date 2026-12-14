@@ -7,7 +7,14 @@ import type { MCPServerContext } from '@server/MCPServer.context';
 import { R } from '@server/domains/shared/ResponseBuilder';
 import type { ToolResponse } from '@server/types';
 
+export interface WorkflowBrowserSessionAuth {
+  origin: string;
+  token: string | null;
+  cookies(url: string): Promise<Array<{ name: string; value: string }>>;
+}
+
 export interface WorkflowBrowserHandlers {
+  getActiveSessionAuth?(readToken: boolean): Promise<WorkflowBrowserSessionAuth>;
   handlePageEvaluate(args: Record<string, unknown>): Promise<ToolResponse>;
   handlePageNavigate(args: Record<string, unknown>): Promise<ToolResponse>;
   handlePageType(args: Record<string, unknown>): Promise<ToolResponse>;

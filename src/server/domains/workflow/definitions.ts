@@ -123,7 +123,9 @@ export const workflowToolDefinitions: Tool[] = [
   ),
   tool('api_probe_batch', (t) =>
     t
-      .desc('Batch-probe API endpoints in browser context with auto token injection and HTML skip.')
+      .desc(
+        'Batch-probe API endpoints with same-origin active-browser token/cookies, pinned DNS, and bounded response snippets. Requests run on the server; browser CORS does not apply.',
+      )
       .string(
         'baseUrl',
         'Base URL prefix (e.g. "https://chat.qwen.ai") — trailing slash will be stripped',
@@ -139,11 +141,11 @@ export const workflowToolDefinitions: Tool[] = [
         'HTTP method for all probes',
         { default: 'GET' },
       )
-      .object(
-        'headers',
-        { additionalProperties: { type: 'string' } },
-        'Additional HTTP headers to include in all requests',
-      )
+      .prop('headers', {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+        description: 'Additional HTTP headers to include in all requests',
+      })
       .string('bodyTemplate', 'JSON body string to send for POST/PUT/PATCH requests (optional)')
       .array(
         'includeBodyStatuses',
@@ -157,10 +159,10 @@ export const workflowToolDefinitions: Tool[] = [
       })
       .boolean(
         'autoInjectAuth',
-        'Auto-inject Bearer token from localStorage (token / active_token / access_token).',
+        'Auto-inject a same-origin Bearer token from the active browser localStorage (token / active_token / access_token), unless Authorization is explicitly provided.',
         { default: true },
       )
-      .number('concurrency', 'Max in-browser concurrent probes (1-32, default 6)', {
+      .number('concurrency', 'Max concurrent probes (1-32, default 6)', {
         default: 6,
         minimum: 1,
         maximum: 32,

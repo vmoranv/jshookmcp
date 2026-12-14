@@ -3,6 +3,13 @@ import { workflowToolDefinitions } from '@server/domains/workflow/definitions';
 
 interface ToolInputSchema {
   properties?: Record<string, { description?: string }>;
+  additionalProperties?: { type?: string };
+}
+
+interface ApiProbeInputSchema extends ToolInputSchema {
+  properties?: ToolInputSchema['properties'] & {
+    headers?: { type?: string; additionalProperties?: { type?: string } };
+  };
 }
 
 function toolDef(name: string) {
@@ -20,6 +27,14 @@ function propertyDescription(name: string, property: string): string {
 // descriptions must reflect what the handlers actually do, not what they
 // used to do before the bounded WorkflowRunStore removed prior-run output.
 describe('workflow tool definitions — description/implementation sync', () => {
+  it('api_probe_batch.headers accepts arbitrary string header names', () => {
+    const schema = toolDef('api_probe_batch').inputSchema as unknown as ApiProbeInputSchema;
+    expect(schema.properties?.headers).toEqual({
+      type: 'object',
+      additionalProperties: { type: 'string' },
+      description: 'Additional HTTP headers to include in all requests',
+    });
+  });
   it('workflow_run_inspect.lastSuccess describes a summary, not a full result', () => {
     const desc = toolDef('workflow_run_inspect').description ?? '';
     expect(desc).not.toContain('stepResults, spans, metrics');

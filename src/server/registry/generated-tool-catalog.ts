@@ -1604,7 +1604,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'api_probe_batch',
       description:
-        'Batch-probe API endpoints in browser context with auto token injection and HTML skip.',
+        'Batch-probe API endpoints with same-origin active-browser token/cookies, pinned DNS, and bounded response snippets. Requests run on the server; browser CORS does not apply.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1628,10 +1628,8 @@ export const GENERATED_TOOL_CATALOG = [
           },
           headers: {
             type: 'object',
-            properties: {
-              additionalProperties: {
-                type: 'string',
-              },
+            additionalProperties: {
+              type: 'string',
             },
             description: 'Additional HTTP headers to include in all requests',
           },
@@ -1657,12 +1655,12 @@ export const GENERATED_TOOL_CATALOG = [
           autoInjectAuth: {
             type: 'boolean',
             description:
-              'Auto-inject Bearer token from localStorage (token / active_token / access_token).',
+              'Auto-inject a same-origin Bearer token from the active browser localStorage (token / active_token / access_token), unless Authorization is explicitly provided.',
             default: true,
           },
           concurrency: {
             type: 'number',
-            description: 'Max in-browser concurrent probes (1-32, default 6)',
+            description: 'Max concurrent probes (1-32, default 6)',
             default: 6,
             minimum: 1,
             maximum: 32,

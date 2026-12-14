@@ -22110,7 +22110,7 @@
         "properties": {
           "autoInjectAuth": {
             "default": true,
-            "description": "Auto-inject Bearer token from localStorage (token / active_token / access_token).",
+            "description": "Auto-inject a same-origin Bearer token from the active browser localStorage (token / active_token / access_token), unless Authorization is explicitly provided.",
             "type": "boolean"
           },
           "baseUrl": {
@@ -22123,7 +22123,7 @@
           },
           "concurrency": {
             "default": 6,
-            "description": "Max in-browser concurrent probes (1-32, default 6)",
+            "description": "Max concurrent probes (1-32, default 6)",
             "maximum": 32,
             "minimum": 1,
             "type": "number"
@@ -22136,12 +22136,10 @@
             "type": "number"
           },
           "headers": {
-            "description": "Additional HTTP headers to include in all requests",
-            "properties": {
-              "additionalProperties": {
-                "type": "string"
-              }
+            "additionalProperties": {
+              "type": "string"
             },
+            "description": "Additional HTTP headers to include in all requests",
             "type": "object"
           },
           "includeBodyStatuses": {
@@ -48609,7 +48607,7 @@
     },
     "/workflow/api_probe_batch": {
       "post": {
-        "description": "Batch-probe API endpoints in browser context with auto token injection and HTML skip.",
+        "description": "Batch-probe API endpoints with same-origin active-browser token/cookies, pinned DNS, and bounded response snippets. Requests run on the server; browser CORS does not apply.",
         "operationId": "api_probe_batch",
         "requestBody": {
           "content": {
@@ -48633,7 +48631,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Batch-probe API endpoints in browser context with auto token injection and HTML skip.",
+        "summary": "Batch-probe API endpoints with same-origin active-browser token/cookies, pinned DNS, and bounded response snippets.",
         "tags": ["workflow"],
         "x-domain": "workflow"
       }

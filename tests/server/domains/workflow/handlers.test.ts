@@ -89,6 +89,7 @@ function buildReservedDocIpv4(): string {
 describe('WorkflowHandlers', () => {
   const deps = {
     browserHandlers: {
+      getActiveSessionAuth: vi.fn(),
       handlePageEvaluate: vi.fn(),
       handlePageNavigate: vi.fn(),
       handlePageClick: vi.fn(),
@@ -117,6 +118,11 @@ describe('WorkflowHandlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: null,
+      cookies: vi.fn(async () => []),
+    });
     mockPinnedRequest.mockReset().mockResolvedValue({
       status: 200,
       statusText: 'OK',
@@ -228,55 +234,216 @@ describe('WorkflowHandlers', () => {
     expect(body.error).toContain('baseUrl is required');
   });
 
-  it('builds api_probe_batch page code with concurrent probing', async () => {
-    (deps.browserHandlers.handlePageEvaluate as any).mockResolvedValue({
-      content: [{ type: 'text', text: JSON.stringify({ success: true, probed: 2, results: {} }) }],
+  it('probes APIs through the pinned transport and injects the same-origin browser token', async () => {
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: 'browser-token',
+      cookies: vi.fn(async () => [{ name: 'session', value: 'browser-cookie' }]),
     });
-
-    await handlers.handleApiProbeBatch({
-      baseUrl: TEST_URLS.root,
-      paths: ['/a', '/b'],
+    mockPinnedRequest.mockResolvedValue({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      text: '{"ok":true}',
+      truncated: false,
+    });
+    const body = parseJson<ApiProbeResponse>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a', '/b'],
+        method: 'GET',
+        concurrency: 2,
+      }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.probed).toBe(2);
+    expect(deps.browserHandlers.getActiveSessionAuth).toHaveBeenCalledWith(true);
+    expect(deps.browserHandlers.handlePageEvaluate).not.toHaveBeenCalled();
+    expect(mockPinnedRequest).toHaveBeenCalledTimes(2);
+    expect(mockPinnedRequest.mock.calls[0]![0].hostname).toBe(new URL(TEST_URLS.root).hostname);
+    expect(mockPinnedRequest.mock.calls[0]![1]).toMatchObject({
+      address: buildReservedDocIpv4(),
       method: 'GET',
+      headers: { Authorization: 'Bearer browser-token', Cookie: 'session=browser-cookie' },
+      truncate: true,
     });
-
-    expect(deps.browserHandlers.handlePageEvaluate).toHaveBeenCalledOnce();
-    const payload = (deps.browserHandlers.handlePageEvaluate as any).mock.calls[0]?.[0] as Record<
-      string,
-      unknown
-    >;
-    expect(String(payload.code)).toContain('Promise.all');
-    expect(String(payload.code)).toContain('concurrency');
-    // probeSleep is always injected as a utility fn; with defaults (0)
-    // it is defined but the `if (jitterMs > 0)` guard keeps it uncalled.
-    expect(String(payload.code)).toContain('probeSleep');
   });
 
-  it('injects concurrency/delayMs/jitterMs throttle knobs into api_probe_batch page code', async () => {
-    (deps.browserHandlers.handlePageEvaluate as any).mockResolvedValue({
-      content: [{ type: 'text', text: JSON.stringify({ success: true, probed: 1, results: {} }) }],
-    });
+  it.each([new URL(TEST_URLS.cdn).origin, 'null', '', undefined])(
+    'does not send automatic browser credentials for page origin %s',
+    async (origin) => {
+      const cookies = vi.fn(async () => [{ name: 'session', value: 'browser-cookie' }]);
+      deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+        origin,
+        token: 'browser-token',
+        cookies,
+      });
+      const body = parseJson<ApiProbeResponse>(
+        await handlers.handleApiProbeBatch({
+          baseUrl: TEST_URLS.root,
+          paths: ['/a'],
+        }),
+      );
+      expect(body.success).toBe(true);
+      const headers = mockPinnedRequest.mock.calls[0]![1].headers;
+      expect(headers).not.toHaveProperty('Authorization');
+      expect(headers).not.toHaveProperty('Cookie');
+      expect(cookies).not.toHaveBeenCalled();
+    },
+  );
 
+  it.each([new URL(TEST_URLS.root).origin, new URL(TEST_URLS.cdn).origin])(
+    'preserves explicit authorization for page origin %s',
+    async (origin) => {
+      deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+        origin,
+        token: 'browser-token',
+        cookies: vi.fn(async () => []),
+      });
+      const body = parseJson<ApiProbeResponse>(
+        await handlers.handleApiProbeBatch({
+          baseUrl: TEST_URLS.root,
+          paths: ['/a'],
+          headers: { authorization: 'Bearer explicit-token' },
+        }),
+      );
+      expect(body.success).toBe(true);
+      expect(deps.browserHandlers.getActiveSessionAuth).toHaveBeenCalledWith(false);
+      expect(mockPinnedRequest.mock.calls[0]![1].headers).toMatchObject({
+        authorization: 'Bearer explicit-token',
+      });
+      expect(mockPinnedRequest.mock.calls[0]![1].headers).not.toHaveProperty('Authorization');
+    },
+  );
+
+  it('leaves automatic token reading disabled while retaining same-origin cookies', async () => {
+    const cookies = vi.fn(async () => [{ name: 'session', value: 'browser-cookie' }]);
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: 'browser-token',
+      cookies,
+    });
     await handlers.handleApiProbeBatch({
       baseUrl: TEST_URLS.root,
       paths: ['/a'],
-      concurrency: 2,
-      delayMs: 150,
-      jitterMs: 50,
+      autoInjectAuth: false,
     });
+    expect(deps.browserHandlers.getActiveSessionAuth).toHaveBeenCalledWith(false);
+    expect(mockPinnedRequest.mock.calls[0]![1].headers).not.toHaveProperty('Authorization');
+    expect(mockPinnedRequest.mock.calls[0]![1].headers.Cookie).toBe('session=browser-cookie');
+    expect(cookies).toHaveBeenCalledWith(new URL('/a', TEST_URLS.root).toString());
+  });
 
-    const payload = (deps.browserHandlers.handlePageEvaluate as any).mock.calls[0]?.[0] as Record<
-      string,
-      unknown
-    >;
-    const code = String(payload.code);
-    expect(code).toContain('var concurrency');
-    expect(code).toContain('var delayMs');
-    expect(code).toContain('var jitterMs');
-    expect(code).toContain('Math.min(paths.length, 2)');
-    expect(code).toContain('delayMs = 150');
-    expect(code).toContain('jitterMs = 50');
-    expect(code).toContain('probeSleep');
-    expect(code).toContain('Math.random()');
+  it('times out API base DNS authorization before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    mockLookup.mockReturnValue(new Promise(() => {}));
+    const pending = handlers.handleApiProbeBatch({ baseUrl: TEST_URLS.root, paths: ['/a'] });
+    controller.abort(new Error('DNS authorization timed out'));
+    const body = parseJson<ApiProbeResponse>(await pending);
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('DNS authorization timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('times out browser authentication setup before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    deps.browserHandlers.getActiveSessionAuth.mockImplementation(() => {
+      controller.abort(new Error('Browser authentication timed out'));
+      return new Promise(() => {});
+    });
+    const body = parseJson<ApiProbeResponse>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+      }),
+    );
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('Browser authentication timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('times out endpoint DNS authorization before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    mockLookup
+      .mockResolvedValueOnce([{ address: buildReservedDocIpv4(), family: 4 }])
+      .mockImplementationOnce(() => {
+        controller.abort(new Error('Endpoint DNS timed out'));
+        return new Promise(() => {});
+      });
+    const body = parseJson<{ success: boolean; results: Record<string, { error: string }> }>(
+      await handlers.handleApiProbeBatch({ baseUrl: TEST_URLS.root, paths: ['/a'] }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.results['/a']!.error).toContain('Endpoint DNS timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('times out endpoint cookie reads before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: null,
+      cookies: vi.fn(() => {
+        controller.abort(new Error('Cookie read timed out'));
+        return new Promise(() => {});
+      }),
+    });
+    const body = parseJson<{ success: boolean; results: Record<string, { error: string }> }>(
+      await handlers.handleApiProbeBatch({ baseUrl: TEST_URLS.root, paths: ['/a'] }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.results['/a']!.error).toContain('Cookie read timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('caps API body reading and skips HTML or unrequested bodies', async () => {
+    mockPinnedRequest.mockImplementation(async (_url, options) => {
+      expect(options.maxBytes).toBe(12);
+      expect(options.readBody(200, { 'content-type': 'text/html' })).toBe(false);
+      expect(options.readBody(404, { 'content-type': 'application/json' })).toBe(false);
+      expect(options.readBody(200, { 'content-type': 'application/json' })).toBe(true);
+      return { status: 200, headers: {}, text: 'abcdef', truncated: true };
+    });
+    const body = parseJson<{ success: boolean; results: Record<string, { snippet: string }> }>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+        maxBodySnippetLength: 2,
+        autoInjectAuth: false,
+      }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.results['/a']!.snippet).toBe('ab...[truncated]');
+  });
+
+  it('rejects API redirects and hostname overrides', async () => {
+    mockPinnedRequest.mockResolvedValue({
+      status: 302,
+      headers: { location: 'http://127.0.0.1' },
+      text: '',
+    });
+    const body = parseJson<{ results: Record<string, { status: number; error: string }> }>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+        autoInjectAuth: false,
+      }),
+    );
+    expect(body.results['/a']!.status).toBe(-1);
+    expect(body.results['/a']!.error).toContain('Redirects are disabled');
+    const blocked = parseJson<ApiProbeResponse>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+        headers: { Host: 'other.example' },
+        autoInjectAuth: false,
+      }),
+    );
+    expect(blocked.success).toBe(false);
+    expect(mockPinnedRequest).toHaveBeenCalledOnce();
   });
 
   it('lists loaded extension workflows', async () => {

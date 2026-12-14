@@ -26,7 +26,7 @@ Composite workflow, script-library, and macro-orchestration domain; the main bui
 | --- | --- |
 | `page_script_register` | Register a named reusable JS snippet in the Script Library. Execute with page_script_run. |
 | `page_script_run` | Execute a named script from the Script Library with optional runtime params (__params__). |
-| `api_probe_batch` | Batch-probe API endpoints in browser context with auto token injection and HTML skip. |
+| `api_probe_batch` | Batch-probe API endpoints with same-origin active-browser token/cookies, pinned DNS, and bounded response snippets. Requests run on the server; browser CORS does not apply. |
 | `js_bundle_search` | Fetch a remote JS bundle and search it with named regex patterns, with caching and noise filtering. |
 | `list_extension_workflows` | List runtime-loaded extension workflows from plugins/ or workflows/ directories. |
 | `run_extension_workflow` | Execute an extension workflow by workflowId with optional config and timeout overrides. |
