@@ -94,7 +94,7 @@ const SENSITIVE_ARGV_WORDS: ReadonlySet<string> = new Set([
  * useful for classification (`--type=renderer` etc.).
  */
 export function redactCommandLineArgs(commandLine: string): string {
-  const tokens = commandLine.split(/(\s+)/);
+  const tokens = tokenizeCommandLine(commandLine);
   const out: string[] = [];
   let redactNext = false;
 
@@ -109,7 +109,8 @@ export function redactCommandLineArgs(commandLine: string): string {
       continue;
     }
 
-    const flagMatch = /^(--?|\/)([^=:]+)([=:])(.*)$/.exec(token);
+    const argument = token.replace(/^(["'])(.*)\1$/s, '$2');
+    const flagMatch = /^(--?|\/)([^=:]+)([=:])(.*)$/.exec(argument);
     if (flagMatch) {
       const [, prefix = '', name = '', separator = '', value = ''] = flagMatch;
       if (isSensitiveArgvName(name)) {
@@ -120,7 +121,7 @@ export function redactCommandLineArgs(commandLine: string): string {
       continue;
     }
 
-    if (/^(--?|\/)/.test(token) && isSensitiveArgvName(token.replace(/^(--?|\/)/, ''))) {
+    if (/^(--?|\/)/.test(argument) && isSensitiveArgvName(argument.replace(/^(--?|\/)/, ''))) {
       out.push(token);
       redactNext = true;
       continue;
@@ -130,6 +131,35 @@ export function redactCommandLineArgs(commandLine: string): string {
   }
 
   return out.join('');
+}
+
+/** Preserve argument boundaries without exposing fragments of quoted credentials. */
+function tokenizeCommandLine(commandLine: string): string[] {
+  const tokens: string[] = [];
+  let start = 0;
+  while (start < commandLine.length) {
+    const whitespace = /\s/.test(commandLine[start]!);
+    let end = start;
+    let quote = '';
+    let backslashes = 0;
+    while (end < commandLine.length) {
+      const char = commandLine[end]!;
+      if (whitespace) {
+        if (!/\s/.test(char)) break;
+      } else {
+        if (!quote && /\s/.test(char)) break;
+        if ((char === '"' || char === "'") && (quote === "'" || backslashes % 2 === 0)) {
+          if (!quote) quote = char;
+          else if (quote === char) quote = '';
+        }
+      }
+      backslashes = char === '\\' ? backslashes + 1 : 0;
+      end += 1;
+    }
+    tokens.push(commandLine.slice(start, end));
+    start = end;
+  }
+  return tokens;
 }
 
 function isSensitiveArgvName(name: string): boolean {
