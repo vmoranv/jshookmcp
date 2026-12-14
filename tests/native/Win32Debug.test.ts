@@ -379,12 +379,48 @@ describe('Win32Debug', () => {
         })
         .mockReturnValueOnce(0); // exits loop
 
+      vi.mocked(Win32API.GetLastError).mockReturnValueOnce(18);
       const threads = EnumerateProcessThreads(1234);
-      expect(threads).toContain(5678);
+      expect(threads).toEqual([5678]);
+      expect(Win32API.CloseHandle).toHaveBeenCalledWith(100n);
 
       // Snapshot failure
       mockSnapshot.mockReturnValueOnce(BigInt('0xFFFFFFFFFFFFFFFF'));
       expect(() => EnumerateProcessThreads(1234)).toThrow(/CreateToolhelp32Snapshot failed/);
+    });
+
+    it('returns an empty thread list only when Thread32First reports no more files', () => {
+      mockSnapshot.mockReturnValueOnce(100n);
+      mockFirst.mockReturnValueOnce(0);
+      vi.mocked(Win32API.GetLastError).mockReturnValueOnce(18);
+
+      expect(EnumerateProcessThreads(1234)).toEqual([]);
+      expect(mockNext).not.toHaveBeenCalled();
+      expect(Win32API.CloseHandle).toHaveBeenCalledWith(100n);
+    });
+
+    it('throws and closes the snapshot when Thread32First fails', () => {
+      mockSnapshot.mockReturnValueOnce(100n);
+      mockFirst.mockReturnValueOnce(0);
+      vi.mocked(Win32API.GetLastError).mockReturnValueOnce(5);
+
+      expect(() => EnumerateProcessThreads(1234)).toThrow('Thread32First failed. Error: 0x5');
+      expect(mockNext).not.toHaveBeenCalled();
+      expect(Win32API.CloseHandle).toHaveBeenCalledWith(100n);
+    });
+
+    it('rejects partial thread results when Thread32Next fails and closes the snapshot', () => {
+      mockSnapshot.mockReturnValueOnce(100n);
+      mockFirst.mockImplementationOnce((_snapshot: bigint, entry: Buffer) => {
+        entry.writeUInt32LE(1234, 0x0c);
+        entry.writeUInt32LE(5678, 0x08);
+        return 1;
+      });
+      mockNext.mockReturnValueOnce(0);
+      vi.mocked(Win32API.GetLastError).mockReturnValueOnce(6);
+
+      expect(() => EnumerateProcessThreads(1234)).toThrow('Thread32Next failed. Error: 0x6');
+      expect(Win32API.CloseHandle).toHaveBeenCalledWith(100n);
     });
 
     it('should openThreadForDebug successfully', () => {
