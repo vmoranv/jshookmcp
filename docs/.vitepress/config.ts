@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress';
-import { shared } from './shared';
-import { zh } from './zh';
-import { en } from './en';
+import { shared } from './shared.ts';
+import { zh } from './zh.ts';
+import { en } from './en.ts';
 
 const SITE_ORIGIN = 'https://vmoranv.github.io/jshookmcp';
 

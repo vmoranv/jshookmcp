@@ -1,5 +1,5 @@
 import type { DefaultTheme, LocaleSpecificConfig } from 'vitepress';
-import { referenceSidebarItems } from './sidebar-reference-en';
+import { referenceSidebarItems } from './sidebar-reference-en.ts';
 
 export const en = {
   lang: 'en-US',
