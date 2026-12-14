@@ -100,7 +100,7 @@ export class PackerDeobfuscator {
   } | null> {
     try {
       const sandboxResult = await this.sandbox.execute({
-        code: `return [${argsString}];`,
+        code: `(() => [${argsString}])()`,
         timeoutMs: PACKER_SANDBOX_TIMEOUT_MS,
       });
       if (!sandboxResult.ok) return null;
@@ -213,7 +213,7 @@ export class AAEncodeDeobfuscator {
 
     try {
       const sandboxResult = await this.sandbox.execute({
-        code: `return (${code})`,
+        code: `(() => (${code}))()`,
         timeoutMs: 5000,
       });
       const decoded = sandboxResult.ok ? sandboxResult.output : undefined;

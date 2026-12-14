@@ -111,7 +111,7 @@ describe('JSVMPDeobfuscator.restore', () => {
     );
 
     expect(sandbox.execute).toHaveBeenCalledWith({
-      code: 'var message = 1;\n$$$$; return $$$$()',
+      code: '(() => { var message = 1;\n$$$$; return $$$$(); })()',
       timeoutMs: 5000,
     });
     expect(result).toEqual({

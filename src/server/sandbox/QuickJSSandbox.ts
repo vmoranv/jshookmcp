@@ -5,10 +5,8 @@
  * runtime.  Each `execute()` call spins up a fresh runtime (no state
  * leakage across calls) with configurable timeout and memory limits.
  *
- * Provides stronger isolation than the existing Node.js vm-based
- * ExecutionSandbox because the guest code runs inside WebAssembly —
- * it cannot reach Node.js APIs, the filesystem, or the network even
- * if it escapes the QuickJS VM.
+ * The standalone ExecutionSandbox shares this QuickJS execution core so all
+ * untrusted snippets stay outside the Node.js realm.
  */
 
 import type { QuickJSHandle, QuickJSContext } from 'quickjs-emscripten';
@@ -22,18 +20,8 @@ import type {
 } from '@server/sandbox/types';
 import type { MCPBridge } from '@server/sandbox/MCPBridge';
 import { SANDBOX_HELPER_SOURCE } from '@server/sandbox/SandboxHelpers';
-import {
-  SANDBOX_EXEC_TIMEOUT_MS,
-  SANDBOX_MEMORY_LIMIT_MB,
-  SANDBOX_MAX_BRIDGE_CALLS,
-} from '@src/constants';
-
-const DEFAULT_TIMEOUT_MS = SANDBOX_EXEC_TIMEOUT_MS;
-const DEFAULT_MEMORY_LIMIT_BYTES = SANDBOX_MEMORY_LIMIT_MB * 1024 * 1024;
-
-type QuickJSModule = Awaited<ReturnType<typeof import('quickjs-emscripten').getQuickJS>>;
-
-let quickjsPromise: Promise<QuickJSModule> | null = null;
+import { SANDBOX_MAX_BRIDGE_CALLS } from '@src/constants';
+import { executeQuickJS } from '@modules/security/QuickJSExecutor';
 
 /**
  * Dispose every handle an evalCode result may carry.
@@ -47,13 +35,6 @@ function disposeEvalResult(result: unknown): void {
   const handles = result as { value?: QuickJSHandle; error?: QuickJSHandle };
   handles.value?.dispose();
   handles.error?.dispose();
-}
-
-function getQuickJS(): Promise<QuickJSModule> {
-  if (!quickjsPromise) {
-    quickjsPromise = import('quickjs-emscripten').then((m) => m.getQuickJS());
-  }
-  return quickjsPromise;
 }
 
 /**
@@ -92,30 +73,6 @@ function marshalToQuickJS(ctx: QuickJSContext, value: unknown): QuickJSHandle {
     }
     default:
       return ctx.newString(String(value));
-  }
-}
-
-/**
- * Unmarshal a QuickJS handle back to a host value.
- */
-function unmarshalFromQuickJS(ctx: QuickJSContext, handle: QuickJSHandle): unknown {
-  const ty = ctx.typeof(handle);
-  switch (ty) {
-    case 'undefined':
-      return undefined;
-    case 'number':
-      return ctx.getNumber(handle);
-    case 'string':
-      return ctx.getString(handle);
-    case 'boolean': {
-      return ctx.dump(handle);
-    }
-    case 'object': {
-      // Use dump for convenience — it handles arrays / objects recursively
-      return ctx.dump(handle);
-    }
-    default:
-      return ctx.dump(handle);
   }
 }
 
@@ -317,101 +274,14 @@ export class QuickJSSandbox {
     options: SandboxOptions = {},
     injectBridge: (ctx: QuickJSContext, logs: string[]) => void,
   ): Promise<SandboxResult> {
-    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const memoryLimitBytes = options.memoryLimitBytes ?? DEFAULT_MEMORY_LIMIT_BYTES;
-
-    const QuickJS = await getQuickJS();
-    const runtime = QuickJS.newRuntime();
-    runtime.setMemoryLimit(memoryLimitBytes);
-
-    const startTime = Date.now();
-    let timedOut = false;
-    runtime.setInterruptHandler(() => {
-      if (Date.now() - startTime > timeoutMs) {
-        timedOut = true;
-        return true;
-      }
-      return false;
-    });
-
-    const context = runtime.newContext();
-    const logs: string[] = [];
-
-    try {
-      this.injectConsole(context, logs);
+    return executeQuickJS(code, options, (context, logs) => {
       this.injectHelpers(context);
       injectBridge(context, logs);
 
       if (options.globals) {
         this.injectGlobals(context, options.globals);
       }
-
-      const result = context.evalCode(code, 'sandbox-eval.js');
-
-      if (result.error) {
-        const errorMsg = context.dump(result.error);
-        // Disposes the error handle and any value handle the engine produced
-        // alongside it — otherwise the value leaks for the runtime's lifetime.
-        disposeEvalResult(result);
-
-        if (timedOut) {
-          return {
-            ok: false,
-            error: 'Execution timed out',
-            timedOut: true,
-            durationMs: Date.now() - startTime,
-            logs,
-          };
-        }
-
-        return {
-          ok: false,
-          error: typeof errorMsg === 'object' ? JSON.stringify(errorMsg) : String(errorMsg),
-          timedOut: false,
-          durationMs: Date.now() - startTime,
-          logs,
-        };
-      }
-
-      const output = unmarshalFromQuickJS(context, result.value);
-      disposeEvalResult(result);
-
-      return { ok: true, output, timedOut: false, durationMs: Date.now() - startTime, logs };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-        timedOut,
-        durationMs: Date.now() - startTime,
-        logs,
-      };
-    } finally {
-      context.dispose();
-      runtime.dispose();
-    }
-  }
-
-  /**
-   * Inject a `console` object into the sandbox whose `log` method
-   * pushes stringified arguments into the captured `logs` array.
-   */
-  private injectConsole(ctx: QuickJSContext, logs: string[]): void {
-    const consoleObj = ctx.newObject();
-    const logFn = ctx.newFunction('log', (...args: QuickJSHandle[]) => {
-      const parts = args.map((a) => {
-        const val = unmarshalFromQuickJS(ctx, a);
-        return typeof val === 'string' ? val : JSON.stringify(val);
-      });
-      logs.push(parts.join(' '));
     });
-
-    ctx.setProp(consoleObj, 'log', logFn);
-    ctx.setProp(consoleObj, 'warn', logFn);
-    ctx.setProp(consoleObj, 'error', logFn);
-    ctx.setProp(ctx.global, 'console', consoleObj);
-
-    logFn.dispose();
-    consoleObj.dispose();
   }
 
   /**
