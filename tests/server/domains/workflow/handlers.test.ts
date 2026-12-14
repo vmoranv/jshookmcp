@@ -118,7 +118,7 @@ describe('WorkflowHandlers', () => {
     mockIsLoopbackHost.mockReturnValue(false);
     mockIsLoopbackHttpUrl.mockReturnValue(false);
     mockIsLocalSsrfBypassEnabled.mockReturnValue(false);
-    mockLookup.mockResolvedValue({ address: buildReservedDocIpv4(), family: 4 });
+    mockLookup.mockResolvedValue([{ address: buildReservedDocIpv4(), family: 4 }]);
     (deps.advancedHandlers.handleNetworkGetStats as any).mockResolvedValue({
       content: [
         { type: 'text', text: JSON.stringify({ success: true, stats: { totalRequests: 3 } }) },
@@ -402,7 +402,7 @@ describe('WorkflowHandlers', () => {
   });
 
   it('keeps https bundle fetches on hostname to preserve TLS validation', async () => {
-    mockLookup.mockResolvedValue({ address: buildReservedDocIpv4(), family: 4 });
+    mockLookup.mockResolvedValue([{ address: buildReservedDocIpv4(), family: 4 }]);
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
@@ -463,7 +463,7 @@ describe('WorkflowHandlers', () => {
       const fresh = new FreshWorkflowHandlers(
         deps as unknown as ConstructorParameters<typeof FreshWorkflowHandlers>[0],
       );
-      mockLookup.mockResolvedValue({ address: buildReservedDocIpv4(), family: 4 });
+      mockLookup.mockResolvedValue([{ address: buildReservedDocIpv4(), family: 4 }]);
       let rejectFetch: (error: Error) => void = () => {};
       fetchMock.mockReturnValue(
         new Promise((_, reject) => {
