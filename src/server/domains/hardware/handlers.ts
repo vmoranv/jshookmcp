@@ -410,16 +410,19 @@ export class HardwareToolHandlers {
       // HID child of the requested USB device, or an explicit limitation for
       // non-HID devices (mass storage, vendor-specific) on hosts where the
       // hub interface GUID is not registered.
-      const device = enumerateDevices(undefined, 2000).find(
-        (entry) => entry.instanceId === instanceId,
-      );
+      const devices = enumerateDevices(undefined, 2000);
+      const devicesByInstanceId = new Map<string, (typeof devices)[number]>();
+      for (const entry of devices) {
+        if (!devicesByInstanceId.has(entry.instanceId)) {
+          devicesByInstanceId.set(entry.instanceId, entry);
+        }
+      }
+      const device = devicesByInstanceId.get(instanceId);
       if (!device) {
         throw new ToolError('NOT_FOUND', `USB device instance id not found: ${instanceId}`);
       }
       const hidChildren = [instanceId, ...device.children]
-        .map((childId) =>
-          enumerateDevices(undefined, 2000).find((entry) => entry.instanceId === childId),
-        )
+        .map((childId) => devicesByInstanceId.get(childId))
         .filter((child): child is NonNullable<typeof child> => child !== undefined)
         .filter((child) => (child.className ?? '').toLowerCase().includes('hid'));
       if (hidChildren.length === 0) {

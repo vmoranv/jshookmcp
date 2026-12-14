@@ -39,7 +39,7 @@ Process, module, memory diagnostics, and controlled injection domain for host-le
 | `memory_scan_filtered` | Refine a previous memory scan with filtered addresses. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
 | `memory_batch_write` | Write multiple memory patches at once. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
 | `memory_dump_region` | Dump a process memory region to a binary file for offline analysis. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
-| `memory_list_regions` | List all memory regions in a process with protection flags. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. |
+| `memory_list_regions` | List memory regions in a process with state and protection flags. Free (unmapped) holes are skipped by default because they dominate a 64-bit address space and carry no useful data; the summary reports totals for every state. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. The returned list is capped — check truncation.truncated and summary.totalRegions before assuming you have every region. |
 | `memory_audit_export` | Export the in-memory audit trail for memory operations as JSON. |
 | `inject_dll` | Inject a DLL into a target process. Requires elevated privileges. Target process and payload are validated before injection. |
 | `inject_shellcode` | Allocate and execute raw shellcode in a target process. Requires elevated privileges. Target process and payload are validated before injection. |

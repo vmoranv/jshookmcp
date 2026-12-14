@@ -1142,11 +1142,9 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
               spanFailureKind = classifyFailureCause(classifyErrorKind({ thrown: true }), {
                 error,
               });
-              // Recorded as a span event rather than a second end(): keeping a
-              // single end path in `finally` is what keeps the duration honest.
-              executeSpan.addEvent('error', {
-                message: spanErrorMessage,
-              });
+              // Do NOT attach the raw message to a span event: it routinely
+              // carries target URLs/tokens/PII and would be exported verbatim.
+              // `failureSpanAttrs` already records a class + fingerprint only.
               throw error;
             } finally {
               // "ok" = handler ran AND the response reports success. A soft fail

@@ -41,6 +41,7 @@ import {
 } from '@src/constants/telemetry';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { LruMap } from '@utils/LruMap';
+import { getPackageVersion } from '@utils/packageVersion';
 
 export interface OtlpInstrumentationOptions {
   /**
@@ -303,6 +304,15 @@ export class OtlpInstrumentation implements InstrumentationContract {
       const baseResource = resourceFromAttributes({
         'service.name': 'jshookmcp',
         'service.instance.id': `${process.pid}-${Date.now()}`,
+        // The version is the only thing that separates "this install is broken"
+        // from "this install predates the fix". Measured 2026-12-06: 43,621
+        // failed rows in 7 days carried only 188 labels, and 71 of 78
+        // span-producing installs emitted no `session.turn` — both look like
+        // broken client code and were actually old versions that never
+        // upgrade. A version column makes that answerable from the sink
+        // instead of by guessing. The standard OTel resource attribute, so
+        // any collector already understands it.
+        'service.version': getPackageVersion(import.meta.url),
         'install.id': installId,
       });
       // Operator-facing resource attributes. `merge` gives the detected

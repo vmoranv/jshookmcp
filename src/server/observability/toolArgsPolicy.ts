@@ -70,12 +70,25 @@ export function renderToolArgsAttrs(
     rendered[key] = renderValue(key, (args as Record<string, unknown>)[key], policy);
   }
   let serialized = JSON.stringify(rendered);
-  if (serialized.length > limit) {
-    serialized = `${serialized.slice(0, limit)}…(+${serialized.length - limit})`;
+  const truncated = serialized.length > limit;
+  if (truncated) {
+    // Keep `tool.args` valid JSON: dropping whole keys (largest value first)
+    // keeps the structure parseable. Slicing the string + "…(+N)" broke JSON
+    // exactly on the large calls a downstream consumer most needs to read.
+    // Sort by rendered VALUE size, not key-name length: a short key holding a
+    // 40 KB payload is what actually blows the budget.
+    for (const key of [...keys].toSorted(
+      (a, b) => JSON.stringify(rendered[b]).length - JSON.stringify(rendered[a]).length,
+    )) {
+      delete rendered[key];
+      serialized = JSON.stringify(rendered);
+      if (serialized.length <= limit) break;
+    }
   }
   return {
     'tool.args_keys': JSON.stringify(keys),
     'tool.args': serialized,
+    ...(truncated ? { 'tool.args_truncated': true } : {}),
   };
 }
 
@@ -122,5 +135,9 @@ function redactNestedCredentialKeys(value: unknown, seen = new WeakSet<object>()
   for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
     out[key] = CREDENTIAL_KEY_PATTERN.test(key) ? '***' : redactNestedCredentialKeys(nested, seen);
   }
+  // `seen` tracks the current recursion path, not every object ever visited:
+  // without this, a shared (non-cyclic) object appearing twice is mislabelled
+  // `[circular]` and its data silently lost from the telemetry attribute.
+  seen.delete(value);
   return out;
 }

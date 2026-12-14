@@ -44,7 +44,16 @@ export const browserPageCoreTools: Tool[] = [
   tool('page_reload', (t) => t.desc('Reload the current page.').idempotent().openWorld()),
   tool('page_back', (t) => t.desc('Navigate back in browser history.').openWorld()),
   tool('page_forward', (t) => t.desc('Navigate forward in browser history.').openWorld()),
-  tool('page_list_frames', (t) => t.desc('List page frames for frame targeting.').query()),
+  tool('page_list_frames', (t) =>
+    t
+      .desc(
+        'List page frames with their URL, name, parent and cross-origin flag. ' +
+          'frameId is an opaque identifier for display only — no tool accepts it. ' +
+          'To target a frame, pass frameUrl (URL substring) or frameSelector (iframe CSS selector) ' +
+          'to the page_* interaction tools instead.',
+      )
+      .query(),
+  ),
   tool('page_click', (t) =>
     t
       .desc('Click a page element by CSS selector.')

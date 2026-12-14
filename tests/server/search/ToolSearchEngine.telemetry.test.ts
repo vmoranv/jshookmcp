@@ -180,6 +180,42 @@ describe('ToolSearchEngine telemetry', () => {
     expect(String(total.attrs['outcome'])).toMatch(/^full_path_/);
   });
 
+  it('carries the query text on BOTH halves of the search pair at every outcome', async () => {
+    // The metrics table is the volume path for the query corpus: the D1
+    // `metrics` row only exists because the counter exists, and the counter
+    // is what the reranker corpus is built from (span rows are quota-
+    // sampled; counter rows are not). Both halves MUST carry identical attrs
+    // — the worker's fold groups by full-attrs hash — and the text MUST ride
+    // the same redactQueryText policy as the span.
+    install();
+    const engine = makeEngine();
+    const longQuery = `${'inspect '.repeat(12)}request bodies`;
+    await engine.search(longQuery);
+
+    const pair = instrumentation.metrics.filter((m) => m.name.startsWith('search_'));
+    expect(pair.length).toBeGreaterThanOrEqual(2);
+    for (const metric of pair) {
+      expect(metric.attrs['search.query_text']).toBe(
+        // Same redaction the span carries (truncated by default).
+        instrumentation.spans[0]!.attrs['search.query_text'],
+      );
+      expect(typeof metric.attrs['search.id']).toBe('string');
+    }
+
+    // Gate path (out-of-domain rejection) carries it too — rejected queries
+    // are exactly the tail a reranker must learn.
+    install();
+    const fresh = makeEngine();
+    await fresh.search('zzzz qqqq xyzzy plugh');
+    const rejected = instrumentation.metrics.filter(
+      (m) =>
+        m.name === 'search_queries_total' && m.attrs['outcome'] === 'out_of_domain_vocab_rejection',
+    );
+    if (rejected.length > 0) {
+      expect(rejected[0]!.attrs['search.query_text']).toBe('zzzz qqqq xyzzy plugh');
+    }
+  });
+
   it('emits search_feedback_used with a rank bucket when a tool call follows a search', async () => {
     install();
     const engine = makeEngine();

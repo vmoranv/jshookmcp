@@ -100,6 +100,10 @@ Install official extensions via the `install_extension` tool:
 | `pl-qwen-mail-open-latest` | Open latest QQ Mail and extract body | `install_extension("plugin:pl-qwen-mail-open-latest")` |
 | `pl-temp-mail-open-latest` | Open latest temp-mail message | `install_extension("plugin:pl-temp-mail-open-latest")` |
 
+> **Prerequisites**: `install_extension` needs the extension registry base URL `EXTENSION_REGISTRY_BASE_URL` (empty by default; installing fails outright when unset). Set it in `.env` first, then run the install commands below.
+>
+> **Dangerous-capability switch**: `install_extension` runs `git clone` on the repository named by the registry and then executes its `install` / `build` scripts — host code execution — so it is denied by default (returns `code: PERMISSION`). Set `JSHOOK_ALLOW_DANGEROUS_CAPABILITIES=1` in `.env` and restart the server before calling it. Only enable it when you trust the registry you configured.
+
 After installing, use `list_extension_workflows()` / `run_extension_workflow()` to invoke them.
 
 ---

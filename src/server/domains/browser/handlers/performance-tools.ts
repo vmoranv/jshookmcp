@@ -69,6 +69,41 @@ interface TypeProfileScript {
   entries: TypeProfileEntry[];
 }
 
+/**
+ * A timing row is masked when the browser withheld every size field AND the
+ * response is cross-origin OR its measured timings are all zero. That is what
+ * a cross-origin response without Timing-Allow-Origin yields: the size fields
+ * are forced to 0 and the phase deltas collapse to 0, so `ttfb` computes to a
+ * fake 0 rather than being absent. Averaging those zeros would report a
+ * perfect TTFB.
+ *
+ * The three-size-fields test alone is NOT sufficient: a same-origin resource
+ * served with `Cache-Control: no-store` legitimately reports
+ * `transferSize/encodedBodySize/decodedBodySize === 0` (Chromium's
+ * "No timing allowed" / zero-length paths) while its timing deltas stay real
+ * and measurable. Those rows are genuine samples and must stay in the average.
+ */
+function isMaskedTimingRow(row: Record<string, unknown>): boolean {
+  if (row.transferSize !== 0 || row.encodedBodySize !== 0 || row.decodedBodySize !== 0) {
+    return false;
+  }
+  // An unparseable/absent origin cannot be classified as cross-origin, so fall
+  // back to the timing phases: masked entries report all-zero deltas.
+  if (row.sameOrigin === true) {
+    return isZeroTimingRow(row);
+  }
+  return true;
+}
+
+/** True when every measured phase of a Resource Timing entry is zero. */
+function isZeroTimingRow(row: Record<string, unknown>): boolean {
+  const phases = ['startTime', 'ttfb', 'download', 'dns', 'connect'];
+  return phases.every((key) => {
+    const value = row[key];
+    return typeof value !== 'number' || value === 0;
+  });
+}
+
 // ── PerformanceMonitor facade (Phase 2) ──
 //
 // Both browser_get_metrics / browser_trace_* / browser_cpu_profile_* and the
@@ -267,14 +302,26 @@ export async function handleBrowserResourceTiming(
     const resources = (await page.evaluate(
       (filterLower: string, withServerTiming: boolean): Array<Record<string, unknown>> => {
         const out: Array<Record<string, unknown>> = [];
+        const pageOrigin = location.origin;
         for (const e of performance.getEntriesByType('resource') as PerformanceResourceTiming[]) {
           const name = String(e.name ?? '');
           if (filterLower && !name.toLowerCase().includes(filterLower)) {
             continue;
           }
+          let origin = '';
+          try {
+            origin = new URL(name, pageOrigin).origin;
+          } catch {
+            origin = '';
+          }
           const row: Record<string, unknown> = {
             name,
             initiatorType: e.initiatorType,
+            // Resource Timing zeroes the size fields for cross-origin
+            // responses that omit Timing-Allow-Origin; surfacing the origin
+            // lets the caller tell "masked" from "actually zero bytes".
+            origin,
+            sameOrigin: origin !== '' && origin === pageOrigin,
             startTime: e.startTime,
             duration: e.duration,
             transferSize: e.transferSize,
@@ -302,7 +349,12 @@ export async function handleBrowserResourceTiming(
     )) as Array<Record<string, unknown>>;
 
     const limited = resources.slice(0, limit);
-    const timed = limited.filter((r) => typeof r.ttfb === 'number' && r.ttfb >= 0);
+
+    const masked = limited.filter(isMaskedTimingRow);
+    const timed = limited.filter(
+      (r) => !isMaskedTimingRow(r) && typeof r.ttfb === 'number' && (r.ttfb as number) >= 0,
+    );
+    const timingMasked = masked.length > 0 && timed.length === 0;
 
     return {
       success: true,
@@ -315,10 +367,27 @@ export async function handleBrowserResourceTiming(
         (s, r) => s + (typeof r.transferSize === 'number' ? (r.transferSize as number) : 0),
         0,
       ),
+      // null means "no usable timing sample", not "zero latency". An all-masked
+      // page is the common cause and is reported below.
       avgTtfbMs:
         timed.length > 0
           ? Math.round(timed.reduce((s, r) => s + (r.ttfb as number), 0) / timed.length)
           : null,
+      diagnostics: {
+        timingSamples: timed.length,
+        maskedResources: masked.length,
+        crossOriginResources: limited.filter((r) => r.sameOrigin === false).length,
+        timingMasked,
+        // Only stated when it actually applies — no speculation on pages whose
+        // timings are simply fine.
+        reason: timingMasked
+          ? 'All returned resources report zeroed size/timing fields. Resource Timing masks these for cross-origin responses that do not send Timing-Allow-Origin; the browser cannot measure them back. Per-resource `origin`/`sameOrigin` identifies which entries are affected.'
+          : undefined,
+        note:
+          masked.length > 0 && !timingMasked
+            ? 'Some resources are masked (cross-origin without Timing-Allow-Origin) and are excluded from avgTtfbMs.'
+            : undefined,
+      },
       resources: limited,
     };
   });

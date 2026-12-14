@@ -22,6 +22,7 @@ import { MemoryProtection } from './platform/types.js';
 import type { MemoryRegionInfo } from './platform/types.js';
 import type {
   MemoryRegion,
+  MemoryScanCoverage,
   ModuleInfo,
   NativeMemoryReadResult,
   NativeMemoryScanResult,
@@ -42,6 +43,14 @@ export type {
 const execAsync = promisify(exec);
 const SCAN_CHUNK_SIZE = 16 * 1024 * 1024;
 
+interface RegionScanOutcome {
+  matches: bigint[];
+  /** Bytes actually read. A short read must not count as full coverage. */
+  bytesScanned: number;
+  /** Sticky once any chunk read fails — the region was scanned only in part. */
+  incomplete: boolean;
+}
+
 export async function scanRegionInChunks(
   region: { baseAddress: bigint; regionSize: number },
   patternBytes: number[],
@@ -49,18 +58,50 @@ export async function scanRegionInChunks(
   readChunk: (address: bigint, size: number) => Promise<Buffer<ArrayBufferLike>>,
   chunkSize = SCAN_CHUNK_SIZE,
 ): Promise<bigint[]> {
+  return (await scanRegionInChunksWithCoverage(region, patternBytes, mask, readChunk, chunkSize))
+    .matches;
+}
+
+/**
+ * Scan one region chunk by chunk, reporting how much was really covered.
+ *
+ * A read that throws or returns fewer bytes than requested means part of the
+ * region was never examined. That has to surface: a zero-hit scan over a
+ * half-read region is not evidence that the pattern is absent, and reporting
+ * `regionSize` as scanned would claim coverage that never happened.
+ */
+async function scanRegionInChunksWithCoverage(
+  region: { baseAddress: bigint; regionSize: number },
+  patternBytes: number[],
+  mask: number[],
+  readChunk: (address: bigint, size: number) => Promise<Buffer<ArrayBufferLike>>,
+  chunkSize = SCAN_CHUNK_SIZE,
+): Promise<RegionScanOutcome> {
   if (patternBytes.length === 0 || region.regionSize < patternBytes.length || chunkSize <= 0) {
-    return [];
+    return { matches: [], bytesScanned: 0, incomplete: false };
   }
 
   const overlap = Math.max(patternBytes.length - 1, 0);
   let carryOver: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   const matches: bigint[] = [];
+  let bytesScanned = 0;
+  let incomplete = false;
 
   for (let chunkOffset = 0; chunkOffset < region.regionSize; chunkOffset += chunkSize) {
     const readSize = Math.min(chunkSize, region.regionSize - chunkOffset);
     const chunkAddress = region.baseAddress + BigInt(chunkOffset);
-    const chunk = await readChunk(chunkAddress, readSize);
+    let chunk: Buffer<ArrayBufferLike>;
+    try {
+      chunk = await readChunk(chunkAddress, readSize);
+    } catch {
+      // Unreadable chunk (guard page, region shrank, torn mapping): stop here
+      // and report the shortfall instead of pretending the region was covered.
+      incomplete = true;
+      break;
+    }
+    if (chunk.length < readSize) incomplete = true;
+    bytesScanned += chunk.length;
+
     const scanBuffer = carryOver.length > 0 ? Buffer.concat([carryOver, chunk]) : chunk;
     const chunkMatches = findPatternInBuffer(scanBuffer, patternBytes, mask);
 
@@ -69,7 +110,7 @@ export async function scanRegionInChunks(
       matches.push(region.baseAddress + BigInt(regionOffset));
     }
 
-    if (overlap === 0 || chunkOffset + readSize >= region.regionSize) {
+    if (incomplete || overlap === 0 || chunkOffset + readSize >= region.regionSize) {
       carryOver = Buffer.alloc(0);
       continue;
     }
@@ -78,7 +119,7 @@ export async function scanRegionInChunks(
     carryOver = scanBuffer.subarray(scanBuffer.length - carrySize);
   }
 
-  return matches;
+  return { matches, bytesScanned, incomplete };
 }
 
 // ── Native Memory Manager ──
@@ -311,6 +352,14 @@ export class NativeMemoryManager {
       const readableRegions: Array<{ baseAddress: bigint; regionSize: number }> = [];
       const handle = this.provider.openProcess(pid, false);
       let regionMatches: bigint[][] = [];
+      const coverage: MemoryScanCoverage = {
+        regionsConsidered: 0,
+        regionsScanned: 0,
+        regionsSkipped: 0,
+        regionsIncomplete: 0,
+        bytesScanned: 0,
+        resultsTruncated: 0,
+      };
 
       try {
         const bulk = this.provider.enumerateRegions?.(handle);
@@ -345,40 +394,43 @@ export class NativeMemoryManager {
         }
 
         const providerRef = this.provider;
-        regionMatches = await Promise.all(
+        const regionResults = await Promise.all(
           readableRegions.map((region) =>
-            cpuLimit(async () => {
-              try {
-                return await scanRegionInChunks(
-                  region,
-                  patternBytes,
-                  mask,
-                  async (addr, size) => (await providerRef.readMemory(handle, addr, size)).data,
-                );
-              } catch {
-                // Skip unreadable regions
-                return [];
-              }
-            }),
+            cpuLimit((): Promise<RegionScanOutcome> =>
+              scanRegionInChunksWithCoverage(
+                region,
+                patternBytes,
+                mask,
+                async (addr, size) => (await providerRef.readMemory(handle, addr, size)).data,
+              ),
+            ),
           ),
         );
+        regionMatches = regionResults.map((entry) => entry.matches);
+        coverage.regionsConsidered = readableRegions.length;
+        coverage.regionsScanned = regionResults.filter((entry) => entry.bytesScanned > 0).length;
+        coverage.regionsSkipped = coverage.regionsConsidered - coverage.regionsScanned;
+        coverage.bytesScanned = regionResults.reduce((sum, entry) => sum + entry.bytesScanned, 0);
+        // A region that parsed as readable but was read only in part (short
+        // read or mid-region failure) was not fully examined; count it as
+        // skipped rather than silently inflating the scanned total.
+        coverage.regionsIncomplete = regionResults.filter((entry) => entry.incomplete).length;
       } finally {
         this.provider.closeProcess(handle);
       }
 
+      // Count every hit before applying the result cap: summing only the rows
+      // consumed so far under-reports how many matches the truncation dropped.
+      const totalMatches = regionMatches.reduce((sum, matches) => sum + matches.length, 0);
       const addresses: string[] = [];
       for (const matches of regionMatches) {
         for (const foundAddr of matches) {
+          if (addresses.length >= maxResults) break;
           addresses.push(`0x${foundAddr.toString(16).toUpperCase()}`);
-          if (addresses.length >= maxResults) {
-            break;
-          }
         }
-
-        if (addresses.length >= maxResults) {
-          break;
-        }
+        if (addresses.length >= maxResults) break;
       }
+      coverage.resultsTruncated = Math.max(0, totalMatches - addresses.length);
 
       return {
         success: true,
@@ -387,6 +439,7 @@ export class NativeMemoryManager {
           patternLength: patternBytes.length,
           resultsFound: addresses.length,
         },
+        coverage,
       };
     } catch (error) {
       logger.error('Native memory scan failed', {

@@ -658,14 +658,24 @@ export class MCPServer implements MCPServerContext {
   private initEventSubscriptions(): void {
     this.eventBus.on('tool:progress', async (payload) => {
       try {
-        await this.server.server.notification({
-          method: 'notifications/progress',
-          params: {
-            progressToken: payload.progressToken,
-            progress: payload.progress,
-            total: payload.total,
+        // Progress tokens are request-scoped. Bind the notification to the
+        // originating request so the multiplexed HTTP transport routes it only
+        // to that session; a bare notification would broadcast to every client.
+        const options =
+          payload.relatedRequestId !== undefined
+            ? { relatedRequestId: payload.relatedRequestId }
+            : undefined;
+        await this.server.server.notification(
+          {
+            method: 'notifications/progress',
+            params: {
+              progressToken: payload.progressToken,
+              progress: payload.progress,
+              total: payload.total,
+            },
           },
-        });
+          options,
+        );
       } catch {
         // Swallow progress notification errors (e.g. broken transports)
       }

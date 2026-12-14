@@ -35,7 +35,7 @@ const RULES: readonly CapabilityRule[] = [
   },
   {
     capability: 'remote-code',
-    tool: /^extension_(?:install|reload)$/,
+    tool: /^(?:extension_(?:install|reload)|reload_extensions|install_extension)$/,
     why: 'imports extension code supplied by the caller (URL or path)',
   },
   {

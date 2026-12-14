@@ -9,6 +9,7 @@ import {
   type WorkflowHistoryPort,
 } from '@server/workflows/WorkflowHistoryPort';
 import { collectSuccessStats, parseToolPayload } from '@server/workflows/WorkflowDataBus';
+import { compileSafeRegex } from '@utils/safeRegExp';
 
 /**
  * How many most-recent runs the history predicates consider by default.
@@ -241,8 +242,12 @@ function evaluateVariableMatchesPredicate(
   if (typeof value !== 'string') {
     return false;
   }
+  const pattern = matchesMatch[2];
+  // Caller-supplied regex + large step output = ReDoS on the single event
+  // loop. Bound both and use the shared safe compiler.
+  if (pattern.length > 200 || value.length > 8192) return false;
   try {
-    return new RegExp(matchesMatch[2]).test(value);
+    return compileSafeRegex(pattern).test(value);
   } catch {
     return false;
   }

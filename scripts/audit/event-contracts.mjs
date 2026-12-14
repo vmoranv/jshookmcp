@@ -73,6 +73,11 @@
 //      "is every declared name emitted?". A declaration with no producer is a
 //      subscription target that can never fire. Eleven names are a REASONED
 //      baseline — see "DECLARED-BUT-UNEMITTED BASELINE" below.
+//  10. no off-channel (webhook/span/metric) emission may use a name that
+//      `ServerEventMap` already declares. The bus scanner cannot attribute such
+//      a site, so a collision means either a bus emission escaping check 2 or a
+//      second channel silently shadowing a bus event. Non-colliding off-channel
+//      names stay a note.
 //
 // ONE CHANNEL, NOT THREE
 // ----------------------
@@ -946,6 +951,38 @@ if (undeclaredProducers.length > 0) {
   });
 }
 
+// ── check 10: off-channel emissions that shadow a DECLARED bus name ─────────
+//
+// The scoping above is deliberately over-inclusive but not total: a call whose
+// file never names the bus contract AND whose receiver is not `eventBus` lands in
+// `offChannel` and is reported as a note, never a failure. That is right for
+// webhook/span/metric names, which must NOT be declared in ServerEventMap.
+//
+// It is wrong in one direction. If such a site emits a name that IS declared in
+// ServerEventMap, exactly one of two things is true and neither is acceptable:
+//
+//   - it is a real bus emission from a fifth helper spelling, so check 2 never
+//     saw it and it is undeclared-emission-free only by accident; or
+//   - it is a different channel reusing a bus name, so a subscriber to that bus
+//     event silently never fires while a webhook/span carries the same string.
+//
+// Both are the "silent half" this audit exists to catch, so a name collision is
+// a failure rather than a note. Non-colliding off-channel names stay a note.
+const shadowedBusNames = [...offChannel.keys()]
+  .filter((name) => declaredEvents.includes(name))
+  .toSorted();
+if (shadowedBusNames.length > 0) {
+  failures.push({
+    check: 'off-channel emissions use names that ServerEventMap already declares',
+    hint:
+      'a declared bus name emitted from a site the bus scanner cannot attribute ' +
+      'is either a bus emission escaping check 2 (add the bus contract reference ' +
+      'or route it through a typed bus helper) or a webhook/span name colliding ' +
+      'with a bus event (rename one of the two)',
+    shadowedBusNames,
+  });
+}
+
 // Refuse to judge a contract entry whose name the scanner cannot recognise.
 // Without this, such an entry would be reported as dead — a false positive that
 // blames the event for a limitation of the scanner.
@@ -1109,6 +1146,7 @@ const FAILURE_DETAIL_FORMATTERS = {
   orphanContracts: (entry) => entry.location,
   baselineNotDeclared: (entry) => `${entry.name} — ${entry.reason}`,
   baselineNowProduced: (entry) => `${entry.name} — produced at ${entry.sites}`,
+  shadowedBusNames: (name) => name,
 };
 
 // Sites on the dedicated bus helpers, where the event name is always a literal
@@ -1178,7 +1216,8 @@ if (!QUIET && offChannel.size > 0) {
   console.log(
     `\n[event-contracts] note: ${names.length} emit-shaped name(s) in src/ come from files that ` +
       'never reference the bus contract. These are other channels (webhooks, spans, metrics) ' +
-      'and are NOT judged against ServerEventMap:',
+      'and are NOT judged against ServerEventMap unless the name collides with a declared ' +
+      'bus event (check 10):',
   );
   for (const name of names) {
     const sites = offChannel.get(name);

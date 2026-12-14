@@ -18,6 +18,33 @@ export interface NativeMemoryScanResult {
     patternLength: number;
     resultsFound: number;
   };
+  /**
+   * Scan coverage. Absent when the backend cannot report it (the PowerShell
+   * fallback), so callers must distinguish "no data" from "zero regions".
+   * Without it a zero-hit scan is indistinguishable from a scan that could not
+   * read anything.
+   */
+  coverage?: MemoryScanCoverage;
+}
+
+export interface MemoryScanCoverage {
+  /** Regions the scanner considered readable and attempted to read. */
+  regionsConsidered: number;
+  /** Regions read and matched against the pattern. */
+  regionsScanned: number;
+  /** Regions dropped because the read threw (protection / unmapped pages). */
+  regionsSkipped: number;
+  /**
+   * Regions that were entered but not fully read — a chunk read threw, or the
+   * provider returned fewer bytes than requested. Their bytes still count
+   * toward `bytesScanned`, but the region was only partially covered, so a
+   * zero-hit result over an incomplete region proves less than it appears to.
+   */
+  regionsIncomplete: number;
+  /** Bytes actually read and compared. */
+  bytesScanned: number;
+  /** Number of matched addresses dropped by the result cap. */
+  resultsTruncated: number;
 }
 
 export interface MemoryRegion {

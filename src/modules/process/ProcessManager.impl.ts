@@ -6,8 +6,13 @@ import { logger } from '@utils/logger';
 import {
   DEBUG_PORT_CANDIDATES,
   DEFAULT_DEBUG_PORT,
+  PROCESS_CIM_OPERATION_TIMEOUT_SEC,
   PROCESS_EXEC_MAX_BUFFER_BYTES,
+  PROCESS_EXEC_TIMEOUT_MS,
+  PROCESS_IDENTITY_TICKS_TOLERANCE,
   PROCESS_LIST_MAX_BUFFER_BYTES,
+  PROCESS_SNAPSHOT_COMMAND_LINE_MAX_CHARS,
+  PROCESS_SNAPSHOT_TIMEOUT_MS,
   WIN_DEBUG_PORT_POLL_ATTEMPTS,
   WIN_DEBUG_PORT_POLL_INTERVAL_MS,
 } from '@src/constants';
@@ -44,9 +49,73 @@ interface ProcessSnapshot {
   all: ProcessInfo[];
 }
 
+/** One row of the `Get-Process` half of the snapshot JSON. */
+interface RawProcessRow {
+  Id?: number;
+  ProcessName?: string;
+  Path?: string;
+  MainWindowTitle?: string;
+  MainWindowHandle?: number;
+  CPU?: number;
+  WorkingSet64?: number;
+  /** `StartTime` as Windows FILETIME ticks — the process-creation identity. */
+  StartTicks?: number | null;
+}
+
+/** One row of the `Get-CimInstance Win32_Process` half of the snapshot JSON. */
+interface RawCommandLineRow {
+  ProcessId?: number;
+  ParentProcessId?: number;
+  CommandLine?: string | null;
+  /** `CreationDate` as Windows FILETIME ticks — same instant as `StartTicks`. */
+  CreationTicks?: number | null;
+}
+
+/** Snapshot payload shape produced by the merged PowerShell command. */
+interface RawProcessSnapshot {
+  processes?: RawProcessRow | RawProcessRow[];
+  commandLines?: RawCommandLineRow | RawCommandLineRow[];
+}
+
 /** Strip PowerShell-special characters from a pattern to prevent injection. */
 function sanitizePsPattern(s: string): string {
   return String(s || '').replace(/[`$"'{}();|<>@#%!\\\n\r]/g, '');
+}
+
+/**
+ * `ConvertTo-Json` collapses single-element and empty collections differently
+ * at every nesting level (a one-process machine yields an object, not an
+ * array), so every collection read out of a JSON payload goes through this.
+ */
+function toArray<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (value === null || value === undefined) return [];
+  return [value as T];
+}
+
+/**
+ * Do the `Get-Process` row and the `Win32_Process` row describe the same
+ * process *instance*?
+ *
+ * PID equality alone is not enough — Windows recycles process IDs, so joining
+ * on it can hand one process another's command line. Both halves project the
+ * creation instant as FILETIME ticks (`StartTime` vs `CreationDate`), which a
+ * recycled PID cannot match.
+ *
+ * The two timestamps are sampled independently and then round-tripped through
+ * JSON, which parses them as doubles: above 2^53 the granularity is ~16 ticks,
+ * and measured drift on Windows 11 is 0–16 ticks. `PROCESS_IDENTITY_TICKS_TOLERANCE`
+ * absorbs that while staying far below any real PID-reuse window.
+ *
+ * Missing timestamps mean the match cannot be proven, so it is refused.
+ */
+function sameProcessInstance(
+  startTicks: number | null | undefined,
+  creationTicks: number | null | undefined,
+): boolean {
+  if (typeof startTicks !== 'number' || typeof creationTicks !== 'number') return false;
+  if (!Number.isFinite(startTicks) || !Number.isFinite(creationTicks)) return false;
+  return Math.abs(startTicks - creationTicks) <= PROCESS_IDENTITY_TICKS_TOLERANCE;
 }
 
 /** Validate and normalize a PID value. Throws on invalid input. */
@@ -88,25 +157,84 @@ export class ProcessManager {
 
       let snapshot = this.processSnapshot;
       if (!snapshot || snapshot.expiresAt <= now) {
+        // `Get-Process` carries no command line, and a per-PID
+        // `Get-CimInstance` lookup would be N extra spawns, so both halves are
+        // collected in the same invocation. The command is passed inside a
+        // double-quoted -Command argument, so the script itself must not use
+        // double quotes anywhere.
+        //
+        // Three things keep one slow or unusual process from destroying the
+        // whole snapshot:
+        //  * `-OperationTimeoutSec` caps the WMI half. If it stalls, the CIM
+        //    query degrades to an empty set and the `Get-Process` rows still
+        //    come back — no command lines, but a usable process list.
+        //  * `CommandLine` is truncated inside the script at
+        //    PROCESS_SNAPSHOT_COMMAND_LINE_MAX_CHARS. Chromium renderers carry
+        //    several KB of feature flags each; unbounded, the serialized table
+        //    overflows the exec maxBuffer and the whole enumeration fails.
+        //  * Both halves project a creation timestamp (`StartTime` /
+        //    `CreationDate`, as FILETIME ticks). Windows recycles PIDs, so a
+        //    PID-only join can attach one process's command line to another
+        //    process that inherited the number; the ticks distinguish them.
         const psCommand =
-          `Get-Process -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path, ` +
-          `MainWindowTitle, MainWindowHandle, CPU, WorkingSet64 | ConvertTo-Json -Compress`;
+          `$p = Get-Process -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path, ` +
+          `MainWindowTitle, MainWindowHandle, CPU, WorkingSet64, ` +
+          `@{ n = 'StartTicks'; e = { try { $_.StartTime.ToFileTimeUtc() } catch { $null } } }; ` +
+          `$c = Get-CimInstance Win32_Process ` +
+          `-OperationTimeoutSec ${PROCESS_CIM_OPERATION_TIMEOUT_SEC} -ErrorAction SilentlyContinue | ` +
+          `Select-Object ProcessId, ParentProcessId, ` +
+          `@{ n = 'CreationTicks'; e = { try { $_.CreationDate.ToFileTimeUtc() } catch { $null } } }, ` +
+          `@{ n = 'CommandLine'; e = { if ($_.CommandLine -and $_.CommandLine.Length -gt ${PROCESS_SNAPSHOT_COMMAND_LINE_MAX_CHARS}) { ` +
+          `$_.CommandLine.Substring(0, ${PROCESS_SNAPSHOT_COMMAND_LINE_MAX_CHARS}) } else { $_.CommandLine } } }; ` +
+          `@{ processes = @($p); commandLines = @($c) } | ConvertTo-Json -Compress -Depth 4`;
 
         const { stdout } = await execAsync(
           `${this.powershellPath} -NoProfile -Command "${psCommand}"`,
-          { maxBuffer: PROCESS_LIST_MAX_BUFFER_BYTES, windowsHide: true },
+          {
+            maxBuffer: PROCESS_LIST_MAX_BUFFER_BYTES,
+            windowsHide: true,
+            timeout: PROCESS_SNAPSHOT_TIMEOUT_MS,
+          },
         );
 
         const lines = stdout.trim();
         const all: ProcessInfo[] = [];
         if (lines && lines !== 'null') {
-          const data = JSON.parse(lines);
-          const procList = Array.isArray(data) ? data : [data];
+          const data = JSON.parse(lines) as RawProcessSnapshot | null;
+          const procList = toArray<RawProcessRow>(data?.processes);
+          /** CIM rows keyed by PID, each carrying its own creation ticks. */
+          const commandLines = new Map<number, RawCommandLineRow>();
+          for (const entry of toArray<RawCommandLineRow>(data?.commandLines)) {
+            const pid = Number(entry?.ProcessId);
+            if (!Number.isFinite(pid)) continue;
+            commandLines.set(pid, entry);
+          }
+
           for (const proc of procList) {
+            const cim = typeof proc?.Id === 'number' ? commandLines.get(proc.Id) : undefined;
+            const cimMatchesProc =
+              cim !== undefined && sameProcessInstance(proc.StartTicks, cim.CreationTicks);
+            // Fields are attached only when the two halves provably describe
+            // the same process instance. A missing command line degrades one
+            // row; a wrong one misattributes a process.
+            const matchedCommandLine =
+              cimMatchesProc && typeof cim.CommandLine === 'string' && cim.CommandLine.trim() !== ''
+                ? cim.CommandLine
+                : undefined;
+            const matchedParentPid =
+              cimMatchesProc && typeof cim.ParentProcessId === 'number'
+                ? cim.ParentProcessId
+                : undefined;
             all.push({
-              pid: proc.Id,
-              name: proc.ProcessName,
+              pid: proc.Id as number,
+              name: proc.ProcessName as string,
               executablePath: proc.Path,
+              commandLine: matchedCommandLine,
+              parentPid: matchedParentPid,
+              windowTitle: proc.MainWindowTitle,
+              windowHandle: proc.MainWindowHandle?.toString(),
+              cpuUsage: proc.CPU,
+              memoryUsage: proc.WorkingSet64,
             });
           }
         }
@@ -127,8 +255,16 @@ export class ProcessManager {
       logger.info(`Found ${filtered.length} processes matching '${normalizedPattern}'`);
       return filtered;
     } catch (error) {
+      // A failed enumeration is NOT an empty process list: returning [] would
+      // report "no such process" to a caller whose real problem is a wedged or
+      // missing PowerShell. Surface it instead — process_find turns this into
+      // success:false, and the Chromium discovery path degrades to its own
+      // partial result with the failure logged.
       logger.error(`Failed to find processes with pattern '${pattern}':`, error);
-      return [];
+      throw new Error(
+        `Failed to enumerate processes: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
   }
 
@@ -145,7 +281,11 @@ export class ProcessManager {
 
       const { stdout } = await execAsync(
         `${this.powershellPath} -NoProfile -Command "${psCommand}"`,
-        { maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES, windowsHide: true },
+        {
+          maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
+          windowsHide: true,
+          timeout: PROCESS_EXEC_TIMEOUT_MS,
+        },
       );
 
       if (!stdout.trim() || stdout.trim() === 'null') {
@@ -178,7 +318,11 @@ export class ProcessManager {
 
       const { stdout } = await execAsync(
         `${this.powershellPath} -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}" -TargetPid ${pid}`,
-        { maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES, windowsHide: true },
+        {
+          maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
+          windowsHide: true,
+          timeout: PROCESS_EXEC_TIMEOUT_MS,
+        },
       );
 
       if (!stdout.trim() || stdout.trim() === 'null') {
@@ -246,7 +390,11 @@ export class ProcessManager {
 
       const { stdout } = await execAsync(
         `${this.powershellPath} -NoProfile -Command "${psCommand}"`,
-        { maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES, windowsHide: true },
+        {
+          maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
+          windowsHide: true,
+          timeout: PROCESS_EXEC_TIMEOUT_MS,
+        },
       );
 
       if (!stdout.trim() || stdout.trim() === 'null') {
@@ -287,7 +435,11 @@ export class ProcessManager {
 
       const { stdout } = await execAsync(
         `${this.powershellPath} -NoProfile -Command "${psCommand}"`,
-        { maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES, windowsHide: true },
+        {
+          maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
+          windowsHide: true,
+          timeout: PROCESS_EXEC_TIMEOUT_MS,
+        },
       );
 
       if (stdout.trim() && stdout.trim() !== 'null') {
@@ -319,7 +471,11 @@ export class ProcessManager {
         'Select-Object -First 1 OwningProcess | ConvertTo-Json -Compress';
       const { stdout } = await execAsync(
         `${this.powershellPath} -NoProfile -Command "${psCommand}"`,
-        { maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES, windowsHide: true },
+        {
+          maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
+          windowsHide: true,
+          timeout: PROCESS_EXEC_TIMEOUT_MS,
+        },
       );
 
       if (!stdout.trim() || stdout.trim() === 'null') {

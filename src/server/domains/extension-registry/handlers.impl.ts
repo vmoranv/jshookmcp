@@ -251,7 +251,17 @@ export class ExtensionRegistryHandlers {
     const baseUrl = `http://localhost:${server.getPort()}${webhookPath}`;
     const externalUrl = argString(args, 'url');
     if (externalUrl) {
-      bridge.registerExternalCallback(endpointId, externalUrl);
+      try {
+        await bridge.registerExternalCallback(endpointId, externalUrl);
+      } catch (error) {
+        // Do not leave the endpoint registered: its callback was refused, so a
+        // later dispatch would fail somewhere the caller cannot connect to it.
+        server.removeEndpoint(endpointId);
+        return asJsonResponse({
+          success: false,
+          error: `Invalid external callback URL: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
     }
 
     return asJsonResponse({

@@ -1,6 +1,7 @@
 /**
  * Extension lifecycle helpers — import, cleanup, config extraction, list building.
  */
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { clearDomainTtl } from '@server/MCPServer.activation.ttl';
 import { logger } from '@utils/logger';
@@ -26,7 +27,9 @@ export function extractConfigValue<T = unknown>(
 
 export function createFreshImportUrl(modulePath: string, kind: 'plugin' | 'workflow'): string {
   const moduleUrl = new URL(pathToFileURL(modulePath).href);
-  moduleUrl.searchParams.set('reloadTs', String(Date.now()));
+  // Unique per reload: Date.now() collided for two reloads in the same ms, and
+  // every distinct URL stays in ESM's module map for the process lifetime.
+  moduleUrl.searchParams.set('reloadId', randomUUID());
   logger.debug(`[extensions] Loading fresh ${kind} module: ${modulePath}`);
   return moduleUrl.href;
 }

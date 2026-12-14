@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HookHandlers } from '../../../../../src/server/domains/memory/handlers/hooks';
 import { MemoryAuditTrail } from '../../../../../src/modules/process/memory/AuditTrail';
 
@@ -203,6 +203,14 @@ describe('HookHandlers', () => {
   });
 
   describe('handlePatchBytes', () => {
+    beforeEach(() => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
     it('returns success response on happy path', async () => {
       mockinjector.patchBytes = vi.fn().mockReturnValue({ id: 'p1', address: '0x1' });
 
@@ -260,9 +268,29 @@ describe('HookHandlers', () => {
       expect(parsed.error).toContain('bytes must be a non-empty array');
       expect(mockinjector.patchBytes).not.toHaveBeenCalled();
     });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      mockinjector.patchBytes = vi.fn();
+
+      const response = await handlers.handlePatchBytes(dummyArgs);
+      const parsed = JSON.parse((response.content[0] as any).text);
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockinjector.patchBytes).not.toHaveBeenCalled();
+    });
   });
 
   describe('handlePatchNop', () => {
+    beforeEach(() => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
     it('returns success response on happy path', async () => {
       mockinjector.nopBytes = vi.fn().mockReturnValue({ id: 'p2', address: '0x1' });
 
@@ -303,6 +331,18 @@ describe('HookHandlers', () => {
       expect(entries).toHaveLength(1);
       expect(entries[0].operation).toBe('patch_nop');
       expect(entries[0].size).toBe(4);
+    });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      mockinjector.nopBytes = vi.fn();
+
+      const response = await handlers.handlePatchNop(dummyArgs);
+      const parsed = JSON.parse((response.content[0] as any).text);
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockinjector.nopBytes).not.toHaveBeenCalled();
     });
   });
 

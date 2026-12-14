@@ -44,7 +44,7 @@
 | `page_reload` | 重新加载当前页面。 |
 | `page_back` | 后退到上一个页面。 |
 | `page_forward` | 前进到下一个页面。 |
-| `page_list_frames` | 列出页面中所有框架（iframe），返回 frameId、父框架、跨域标记等元数据。 |
+| `page_list_frames` | 列出页面中所有框架（iframe），返回 frameId、URL、名称、父框架与跨域标记。frameId 仅作展示用的不透明标识，没有任何工具接受它——要定位某个框架，请给 page_* 交互工具传 frameUrl（URL 子串）或 frameSelector（iframe 的 CSS 选择器）。 |
 | `page_click` | 点击页面上的元素。 |
 | `page_type` | 在输入框中输入文字。 |
 | `page_upload_files` | 向 &lt;input type="file"&gt; 元素上传一个或多个本地文件。 |

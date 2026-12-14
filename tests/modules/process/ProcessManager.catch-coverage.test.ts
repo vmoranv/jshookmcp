@@ -7,7 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * ProcessManager.coverage.test.ts, or ProcessManager.edge-cases.test.ts:
  *
  * Windows platform — all methods with catch blocks:
- * - findProcesses: execAsync throws → catch returns []
+ * - findProcesses: execAsync throws → catch rethrows (a failed enumeration is
+ *   not an empty process list; callers must see success:false, not 0 results)
  * - getProcessByPid: execAsync throws (beyond NaN/0 already covered)
  * - getProcessWindows: execAsync throws (beyond NaN already covered)
  * - getProcessCommandLine: execAsync throws (beyond NaN already covered)
@@ -90,20 +91,29 @@ describe('ProcessManager (Windows) - catch-block and EPERM coverage', () => {
   // ── findProcesses: outer catch block ──────────────────────────────────────
 
   describe('findProcesses', () => {
-    it('returns [] when execAsync throws (non-JSON error)', async () => {
+    it('rethrows when execAsync throws (non-JSON error)', async () => {
       state.execAsync.mockRejectedValue(new Error('powershell crashed'));
       const manager = new ProcessManager();
-      const results = await manager.findProcesses('test');
-      expect(results).toEqual([]);
+      await expect(manager.findProcesses('test')).rejects.toThrow(
+        /Failed to enumerate processes: powershell crashed/,
+      );
     });
 
-    it('returns [] when ps command fails with EPERM', async () => {
+    it('rethrows when the ps command fails with EPERM', async () => {
       const err = new Error('Access is denied') as any;
       err.code = 'EPERM';
       state.execAsync.mockRejectedValue(err);
       const manager = new ProcessManager();
-      const results = await manager.findProcesses('chrome');
-      expect(results).toEqual([]);
+      await expect(manager.findProcesses('chrome')).rejects.toThrow(
+        /Failed to enumerate processes/,
+      );
+    });
+
+    it('preserves the original error as cause', async () => {
+      const original = new Error('Get-CimInstance timed out');
+      state.execAsync.mockRejectedValue(original);
+      const manager = new ProcessManager();
+      await expect(manager.findProcesses('test')).rejects.toMatchObject({ cause: original });
     });
   });
 

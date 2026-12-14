@@ -48,7 +48,8 @@ function assertInjectionEnabled(): void {
   if (readEnvString(INJECTION_ENV_GATE, '') !== '1') {
     throw new Error(
       `Code injection tools require ${INJECTION_ENV_GATE}=1 environment variable. ` +
-        `Set this to enable memory_allocate, memory_free, memory_inject_shellcode, and memory_inject_dll.`,
+        `Set this to enable memory_allocate, memory_free, memory_inject_shellcode, ` +
+        `memory_inject_dll, memory_patch_bytes, and memory_patch_nop.`,
     );
   }
 }
@@ -413,6 +414,7 @@ export class HookHandlers {
 
   async handlePatchBytes(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled();
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const bytes = validateBytesArray(args.bytes, 'bytes');
@@ -448,6 +450,7 @@ export class HookHandlers {
 
   async handlePatchNop(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled();
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const count = requirePositiveIntArg(args.count, 'count', TOOL_PATCH_NOP);

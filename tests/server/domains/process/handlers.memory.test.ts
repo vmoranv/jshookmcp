@@ -183,6 +183,68 @@ describe('handlers.impl.core.runtime.memory', () => {
     });
   });
 
+  it('forwards scan coverage so a zero-hit result is not read as proof of absence', async () => {
+    state.getProcessByPid.mockResolvedValue({ pid: 1234, name: 'game.exe' });
+    state.scanMemory.mockResolvedValue({
+      success: true,
+      addresses: [],
+      stats: { patternLength: 4, resultsFound: 0 },
+      coverage: {
+        regionsConsidered: 120,
+        regionsScanned: 118,
+        regionsSkipped: 2,
+        bytesScanned: 4_194_304,
+        resultsTruncated: 0,
+      },
+    });
+
+    const body = parseJson<ProcessFindResponse>(
+      await handler.handleMemoryScan({ pid: 1234, pattern: 'DE AD BE EF', patternType: 'hex' }),
+    );
+
+    expect(body.success).toBe(true);
+    expect(body.addresses).toEqual([]);
+    expect(body.pid).toBe(1234);
+    expect(body.stats).toEqual({ patternLength: 4, resultsFound: 0 });
+    expect(body.coverageAvailable).toBe(true);
+    expect(body.coverage).toMatchObject({ regionsConsidered: 120, regionsSkipped: 2 });
+    expect(body.coverageHint).toBeUndefined();
+  });
+
+  it('discloses that coverage is unavailable on the fallback backend', async () => {
+    state.getProcessByPid.mockResolvedValue({ pid: 1234, name: 'game.exe' });
+    // The PowerShell fallback has no region counters, so no `coverage` key.
+    state.scanMemory.mockResolvedValue({
+      success: true,
+      addresses: [],
+      stats: { patternLength: 2, resultsFound: 0 },
+    });
+
+    const body = parseJson<ProcessFindResponse>(
+      await handler.handleMemoryScan({ pid: 1234, pattern: 'AA', patternType: 'hex' }),
+    );
+
+    expect(body.success).toBe(true);
+    expect(body.coverage).toBeNull();
+    expect(body.coverageAvailable).toBe(false);
+    expect(String(body.coverageHint)).toContain('not evidence that the pattern is absent');
+  });
+
+  it('echoes the resolved pid in memory_list_regions output', async () => {
+    state.enumerateRegions.mockResolvedValue({
+      success: true,
+      regions: [{ baseAddress: '0x1000', size: 4096, state: 'MEM_COMMIT', protect: 'RW-' }],
+    });
+
+    const body = parseJson<ProcessFindResponse>(
+      await handler.handleMemoryListRegions({ pid: 1234 }),
+    );
+
+    expect(body.success).toBe(true);
+    expect(body.pid).toBe(1234);
+    expect(body.count).toBe(1);
+  });
+
   it('exports and clears audit entries when requested', async () => {
     await handler.handleMemoryRead({ pid: 0, address: '0x9999', size: 4 });
     expect(state.auditEntries).toHaveLength(1);

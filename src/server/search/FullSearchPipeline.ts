@@ -78,6 +78,14 @@ export interface FullSearchPipelineInput {
   searchStartTime: number;
   telemetrySpan: SpanLike;
   searchId: string;
+  /**
+   * The redacted query text + ids shared by every `search_queries_total` /
+   * `search_latency_ms` datapoint this pipeline emits. The counter is the
+   * volume path into the metrics table — carrying the text HERE is what makes
+   * the query corpus exist at all (the span stream is quota-sampled; the
+   * counter is not).
+   */
+  queryAttrs: Record<string, string>;
   stages: StageTimings;
 }
 
@@ -178,5 +186,6 @@ function emitGateTelemetry(state: FullSearchPipelineState, outcome: FullSearchGa
   });
   getGlobalInstrumentation().emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
     outcome,
+    ...state.queryAttrs,
   });
 }

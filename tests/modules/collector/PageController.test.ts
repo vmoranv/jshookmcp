@@ -228,6 +228,64 @@ describe('PageController', () => {
     });
   });
 
+  describe('listFrames', () => {
+    const frame = (id: unknown, url: string, parent?: unknown) => ({
+      ...(id === undefined ? {} : { _id: id }),
+      url: () => url,
+      name: () => '',
+      parentFrame: () => parent ?? null,
+    });
+
+    it('reports the Puppeteer frame id when present', async () => {
+      const main = frame('FRAME-A', TEST_URLS.root);
+      page.mainFrame.mockReturnValue(main);
+      page.frames.mockReturnValue([main]);
+
+      const [only] = await controller.listFrames();
+
+      expect(only?.frameId).toBe('FRAME-A');
+      expect(only?.parentFrameId).toBeNull();
+    });
+
+    it('falls back to a synthetic id when _id is missing', async () => {
+      const main = frame(undefined, TEST_URLS.root);
+      const child = frame(undefined, withPath(TEST_URLS.cdn, 'embed'), main);
+      page.mainFrame.mockReturnValue(main);
+      page.frames.mockReturnValue([main, child]);
+
+      const frames = await controller.listFrames();
+
+      // A URL is not a unique key, so the fallback must not be the URL.
+      expect(frames.map((entry) => entry.frameId)).toEqual(['frame-0', 'frame-1']);
+      expect(frames[1]?.parentFrameId).toBeNull();
+    });
+
+    it('falls back when _id is present but not a usable string', async () => {
+      const main = frame(null, TEST_URLS.root);
+      const child = frame(42, withPath(TEST_URLS.cdn, 'embed'), main);
+      page.mainFrame.mockReturnValue(main);
+      page.frames.mockReturnValue([main, child]);
+
+      const frames = await controller.listFrames();
+
+      expect(frames.map((entry) => entry.frameId)).toEqual(['frame-0', 'frame-1']);
+    });
+
+    it('links a child to its parent frame id', async () => {
+      const main = frame('FRAME-A', TEST_URLS.root);
+      const child = frame('FRAME-B', withPath(TEST_URLS.cdn, 'embed'), main);
+      page.mainFrame.mockReturnValue(main);
+      page.frames.mockReturnValue([main, child]);
+
+      const frames = await controller.listFrames();
+
+      expect(frames[0]?.frameId).toBe('FRAME-A');
+      expect(frames[1]?.frameId).toBe('FRAME-B');
+      expect(frames[1]?.parentFrameId).toBe('FRAME-A');
+      expect(frames[1]?.crossOrigin).toBe(true);
+    });
+  });
+
   it('emulateDevice rejects unsupported device names', async () => {
     await expect(controller.emulateDevice('BlackBerry Classic')).rejects.toThrow(
       'Unsupported device',

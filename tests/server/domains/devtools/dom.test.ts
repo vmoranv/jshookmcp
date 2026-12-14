@@ -73,6 +73,10 @@ interface ListenersPayload extends BasePayload {
   nodeId?: number;
   objectId?: string;
   count?: number;
+  detailLimit?: number;
+  detailsAvailable?: number;
+  detailsFetched?: number;
+  detailsTruncated?: boolean;
   listeners?: Array<{
     type: string;
     useCapture: boolean;
@@ -267,6 +271,11 @@ describe('devtools_get_event_listeners', () => {
 
   it('resolves an accessibility uid through the backend-node bridge', async () => {
     const fake = createFakeSession(async (method) => {
+      // DOM.pushNodesByBackendIdsToFrontend operates on "the current document",
+      // so the bridge must ask for one first on the fresh ephemeral session.
+      if (method === 'DOM.getDocument') {
+        return { root: { nodeId: 1 } };
+      }
       if (method === 'DOM.pushNodesByBackendIdsToFrontend') {
         return { nodeIds: [42] };
       }
@@ -290,6 +299,64 @@ describe('devtools_get_event_listeners', () => {
     expect(payload.nodeId).toBe(42);
     expect(payload.objectId).toBe('node-42');
     expect(payload.count).toBe(0);
+
+    const methods = fake.send.mock.calls.map((invocation) => invocation[0]);
+    expect(methods.indexOf('DOM.getDocument')).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf('DOM.getDocument')).toBeLessThan(
+      methods.indexOf('DOM.pushNodesByBackendIdsToFrontend'),
+    );
+    // Without an objectGroup the listener handlers are dropped as ephemeral.
+    const resolveCall = fake.send.mock.calls.find(
+      (invocation) => invocation[0] === 'DOM.resolveNode',
+    );
+    expect(typeof asParams(resolveCall?.[1]).objectGroup).toBe('string');
+    expect(String(asParams(resolveCall?.[1]).objectGroup).length).toBeGreaterThan(0);
+  });
+
+  it('asks for the document before bridging a backendNodeId too', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.pushNodesByBackendIdsToFrontend') return { nodeIds: [99] };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'node-99' } };
+      if (method === 'DOMDebugger.getEventListeners') return { listeners: [] };
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(handleDevtoolsGetEventListeners, ctx, {
+      backendNodeId: 555,
+    });
+
+    expect(payload.success).toBe(true);
+    expect(payload.nodeId).toBe(99);
+    const methods = fake.send.mock.calls.map((invocation) => invocation[0]);
+    // indexOf() is -1 for a missing call, and -1 < 0 would satisfy the
+    // ordering assertion without either method having run — pin presence first.
+    const documentIndex = methods.indexOf('DOM.getDocument');
+    const bridgeIndex = methods.indexOf('DOM.pushNodesByBackendIdsToFrontend');
+    expect(documentIndex).toBeGreaterThanOrEqual(0);
+    expect(bridgeIndex).toBeGreaterThanOrEqual(0);
+    expect(documentIndex).toBeLessThan(bridgeIndex);
+  });
+
+  it('reports NOT_FOUND when CDP cannot expose a document root', async () => {
+    const fake = createFakeSession();
+    const { ctx, page } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(
+      handleDevtoolsGetEventListeners,
+      withUidMap(ctx, page),
+      { uid: 'ax-1' },
+    );
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('NOT_FOUND');
+    // Never attempt the bridge without a document.
+    expect(fake.send).toHaveBeenCalledWith('DOM.getDocument', { depth: 0 });
+    expect(fake.send).not.toHaveBeenCalledWith(
+      'DOM.pushNodesByBackendIdsToFrontend',
+      expect.anything(),
+    );
   });
 
   it('fails when the node cannot be resolved to a runtime object', async () => {
@@ -321,6 +388,62 @@ describe('devtools_get_event_listeners', () => {
 
     expect(payload.success).toBe(false);
     expect(payload.code).toBe('NOT_FOUND');
+    expect(fake.send).not.toHaveBeenCalled();
+  });
+
+  it('limits optional listener details while preserving every summary', async () => {
+    const fake = createFakeSession(async (method) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') return { nodeId: 7 };
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'node-7' } };
+      if (method === 'DOMDebugger.getEventListeners') {
+        return {
+          listeners: [
+            { type: 'click', useCapture: false, handler: { objectId: 'h1' } },
+            { type: 'keydown', useCapture: false, handler: { objectId: 'h2' } },
+            { type: 'submit', useCapture: false },
+          ],
+        };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { type: 'string', value: 'function () {}' } };
+      }
+      return {};
+    });
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(handleDevtoolsGetEventListeners, ctx, {
+      selector: '#submit',
+      includeHandlerSource: true,
+      detailLimit: 1,
+    });
+
+    expect(payload.success).toBe(true);
+    expect(payload.count).toBe(3);
+    expect(payload.listeners).toHaveLength(3);
+    expect(payload.listeners?.[0]?.handlerSource).toBe('function () {}');
+    expect(payload.listeners?.[1]?.handlerSource).toBeUndefined();
+    expect(payload.listeners?.[2]?.type).toBe('submit');
+    expect(payload.detailLimit).toBe(1);
+    expect(payload.detailsAvailable).toBe(2);
+    expect(payload.detailsFetched).toBe(1);
+    expect(payload.detailsTruncated).toBe(true);
+    expect(
+      fake.send.mock.calls.filter((invocation) => invocation[0] === 'Runtime.callFunctionOn'),
+    ).toHaveLength(1);
+  });
+
+  it('rejects detail limits outside the supported range before opening CDP', async () => {
+    const fake = createFakeSession();
+    const { ctx } = createContext(fake.session);
+
+    const payload = await call<ListenersPayload>(handleDevtoolsGetEventListeners, ctx, {
+      selector: '#submit',
+      detailLimit: 101,
+    });
+
+    expect(payload.success).toBe(false);
+    expect(payload.code).toBe('VALIDATION');
     expect(fake.send).not.toHaveBeenCalled();
   });
 

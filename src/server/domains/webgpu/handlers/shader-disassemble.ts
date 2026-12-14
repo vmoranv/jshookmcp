@@ -10,6 +10,7 @@ import {
   computeSpirvStats,
 } from '@modules/webgpu/SpirvParser';
 import type { MCPServerContext } from '@server/domains/shared/registry';
+import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
 import type { WebGPUDomainDependencies, ShaderMetadata } from '../types';
 
 interface ShaderAst {
@@ -203,6 +204,7 @@ export class ShaderDisassembleHandler {
       progressToken: token,
       progress,
       timestamp: new Date().toISOString(),
+      relatedRequestId: getToolRequestContext()?.requestId ?? undefined,
     });
   }
 }

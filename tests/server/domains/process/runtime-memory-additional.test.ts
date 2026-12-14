@@ -1,5 +1,8 @@
-// @ts-expect-error — auto-suppressed [TS1484]
-import { parseJson, ProcessFindResponse } from '@tests/server/domains/shared/mock-factories';
+import type {
+  ProcessFindResponse,
+  MemoryListRegionsResponse,
+} from '@tests/server/domains/shared/mock-factories';
+import { parseJson } from '@tests/server/domains/shared/mock-factories';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -889,6 +892,175 @@ describe('ProcessToolHandlersMemory — additional coverage', () => {
 
       expect(body.success).toBe(false);
       expect(body.error).toBe('Enumeration failed');
+    });
+
+    it('skips FREE holes by default and summarises every state', async () => {
+      state.enumerateRegions.mockResolvedValue({
+        success: true,
+        regions: [
+          { baseAddress: '0x1000', size: 4096, state: 'COMMITTED', protection: 'RX' },
+          { baseAddress: '0x2000', size: 8192, state: 'COMMITTED', protection: 'RW' },
+          { baseAddress: '0x4000', size: 0x1_0000_0000, state: 'FREE', protection: 'NOACCESS' },
+          { baseAddress: '0x5000', size: 2048, state: 'RESERVED', protection: 'R' },
+        ],
+      });
+
+      const body = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234 }),
+      );
+
+      expect(body.success).toBe(true);
+      // The 4 GiB FREE hole must not appear in the list...
+      expect(body.regions).toHaveLength(3);
+      expect(body.regions?.some((region) => (region as { state?: string }).state === 'FREE')).toBe(
+        false,
+      );
+      // ...but it must be accounted for in the totals.
+      expect(body.summary?.totalRegions).toBe(4);
+      expect(body.summary?.totalBytes).toBe(4096 + 8192 + 0x1_0000_0000 + 2048);
+      expect(body.summary?.byState?.['FREE']).toEqual({
+        regions: 1,
+        bytes: 0x1_0000_0000,
+      });
+      expect(body.summary?.byState?.['COMMITTED']).toEqual({ regions: 2, bytes: 4096 + 8192 });
+      expect(body.summary?.executableRegions).toBe(1);
+      expect(body.summary?.truncated).toBe(false);
+      expect(body.truncation?.truncated).toBe(false);
+    });
+
+    it('treats the PowerShell COMMIT/RESERVE spelling as COMMITTED/RESERVED', async () => {
+      state.enumerateRegions.mockResolvedValue({
+        success: true,
+        regions: [
+          { baseAddress: '0x1000', size: 4096, state: 'Commit', protection: 'RW' },
+          { baseAddress: '0x2000', size: 4096, state: 'Reserve', protection: 'RW' },
+        ],
+      });
+
+      const body = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234, state: 'COMMITTED' }),
+      );
+
+      expect(body.regions).toHaveLength(1);
+      expect(body.summary?.byState?.['RESERVED']).toEqual({ regions: 1, bytes: 4096 });
+    });
+
+    it('includes FREE regions on request and filters by executable', async () => {
+      state.enumerateRegions.mockResolvedValue({
+        success: true,
+        regions: [
+          { baseAddress: '0x1000', size: 4096, state: 'COMMITTED', protection: 'RX' },
+          { baseAddress: '0x2000', size: 4096, state: 'COMMITTED', protection: 'RW' },
+          { baseAddress: '0x3000', size: 4096, state: 'FREE', protection: 'NOACCESS' },
+        ],
+      });
+
+      const withFree = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234, includeFree: true }),
+      );
+      expect(withFree.regions).toHaveLength(3);
+
+      const executable = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234, executableOnly: true }),
+      );
+      expect(executable.regions).toHaveLength(1);
+      expect(executable.summary?.totalRegions).toBe(3);
+    });
+
+    it('caps the returned list and flags the truncation', async () => {
+      const regions = Array.from({ length: 12 }, (_unused, index) => ({
+        baseAddress: `0x${(index * 0x1000).toString(16)}`,
+        size: 4096,
+        state: 'COMMITTED',
+        protection: 'RW',
+      }));
+      state.enumerateRegions.mockResolvedValue({ success: true, regions });
+
+      const body = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234, maxRegions: 5 }),
+      );
+
+      expect(body.regions).toHaveLength(5);
+      expect(body.truncation?.truncated).toBe(true);
+      expect(body.truncation?.matchedRegions).toBe(12);
+      expect(body.summary?.returnedRegions).toBe(5);
+      expect(body.summary?.totalRegions).toBe(12);
+    });
+
+    it('derives state from the protection string when the backend reports none (macOS vmmap)', async () => {
+      state.enumerateRegions.mockResolvedValue({
+        success: true,
+        regions: [
+          { baseAddress: '0x1000', size: 4096, protect: 'rw-', isReadable: true },
+          { baseAddress: '0x2000', size: 4096, protect: 'r-x', isReadable: true },
+          { baseAddress: '0x3000', size: 4096, protect: '---' },
+        ],
+      });
+
+      const body = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234 }),
+      );
+
+      // The all-dash gap is an unmapped hole, so it lands in FREE (and is
+      // filtered out of the list by default) rather than becoming UNKNOWN.
+      expect(body.summary?.byState?.['COMMITTED']).toEqual({ regions: 2, bytes: 8192 });
+      expect(body.summary?.byState?.['FREE']).toEqual({ regions: 1, bytes: 4096 });
+      expect(body.regions).toHaveLength(2);
+
+      const committedOnly = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234, state: 'COMMITTED' }),
+      );
+      expect(committedOnly.regions).toHaveLength(2);
+    });
+
+    it('counts writable+executable mappings regardless of protection-string casing', async () => {
+      state.enumerateRegions.mockResolvedValue({
+        success: true,
+        regions: [
+          { baseAddress: '0x1000', size: 4096, state: 'COMMITTED', protection: 'rwx' },
+          {
+            baseAddress: '0x2000',
+            size: 4096,
+            state: 'COMMITTED',
+            protection: 'PAGE_EXECUTE_READWRITE',
+          },
+          { baseAddress: '0x3000', size: 4096, state: 'COMMITTED', protection: 'RWX' },
+          { baseAddress: '0x4000', size: 4096, state: 'COMMITTED', protection: 'r-x' },
+        ],
+      });
+
+      const body = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234 }),
+      );
+
+      // All four are executable (`PAGE_EXECUTE_READWRITE` carries the X via
+      // `EXECUTE`); only the three writable ones count as W+X.
+      expect(body.summary?.executableRegions).toBe(4);
+      expect(body.summary?.writableExecutableRegions).toBe(3);
+    });
+
+    it('reports a source-side enumerator cap separately from the handler slice', async () => {
+      state.enumerateRegions.mockResolvedValue({
+        success: true,
+        truncated: true,
+        regions: [
+          { baseAddress: '0x1000', size: 4096, state: 'COMMITTED', protection: 'RW' },
+          { baseAddress: '0x2000', size: 4096, state: 'COMMITTED', protection: 'RW' },
+        ],
+      });
+
+      const body = parseJson<MemoryListRegionsResponse>(
+        await handler.handleMemoryListRegions({ pid: 1234 }),
+      );
+
+      // Both regions fit under maxRegions, so the list is complete for what the
+      // enumerator returned — but the enumeration itself was cut short.
+      expect(body.regions).toHaveLength(2);
+      expect(body.truncation?.truncated).toBe(true);
+      expect(body.truncation?.sourceTruncated).toBe(true);
+      expect(body.truncation?.matchedRegions).toBe(2);
+      expect(body.truncation?.hint).toContain('source limit');
+      expect(body.summary?.truncated).toBe(true);
     });
   });
 

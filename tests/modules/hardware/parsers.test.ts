@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseSmbios } from '@modules/hardware/parsers/smbios';
+import { decodeHidDescriptorItems } from '@modules/hardware/parsers/hid-descriptor';
 import {
   acpiChecksumValid,
   ecamAddress,
@@ -74,6 +75,36 @@ describe('parseSmbios', () => {
     const table = parseSmbios(Buffer.concat([header, payload]));
     expect(table.structures.map((structure) => structure.type)).toEqual([100]);
     expect(table.limitations.join(' ')).toMatch(/trailing/u);
+  });
+});
+
+describe('decodeHidDescriptorItems', () => {
+  it('decodes short items using their type and tag', () => {
+    expect(decodeHidDescriptorItems('05010902a101')).toMatchObject([
+      { kind: 'global', label: 'usage-page', valueHex: '0x1', rawHex: '0501' },
+      { kind: 'local', label: 'usage', valueHex: '0x2', rawHex: '0902' },
+      { kind: 'main', label: 'collection', valueHex: '0x1', rawHex: 'a101' },
+    ]);
+  });
+
+  it('decodes report id and report count global items', () => {
+    expect(decodeHidDescriptorItems('85019503')).toMatchObject([
+      { kind: 'global', label: 'report-id', valueHex: '0x1' },
+      { kind: 'global', label: 'report-count', valueHex: '0x3' },
+    ]);
+  });
+
+  it('decodes long-item payloads and preserves reserved item values', () => {
+    expect(decodeHidDescriptorItems('fe02aabbccfd34')).toMatchObject([
+      { kind: 'long', tag: 0xaa, valueHex: 'bbcc', rawHex: 'fe02aabbcc' },
+      { kind: 'reserved', tag: 15, valueHex: '0x34', rawHex: 'fd34' },
+    ]);
+  });
+
+  it('rejects malformed hexadecimal and truncated items', () => {
+    for (const hex of ['0', 'gg', '8101fe01aa', 'fe01', 'fe02aabb']) {
+      expect(() => decodeHidDescriptorItems(hex)).toThrow();
+    }
   });
 });
 

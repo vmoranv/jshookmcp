@@ -58,4 +58,17 @@ describe('dangerous capability gate', () => {
     expect(payload.capability).toBe('arbitrary-js');
     expect(String(payload.remediation)).toContain(ALLOW_DANGEROUS_CAPABILITIES_ENV);
   });
+
+  it('gates every shipped tool that installs caller-supplied extension code on the host', () => {
+    // Drift guard: `install_extension` clones a caller-named git repo and runs
+    // its install/build scripts, so it needs the same opt-in as its siblings.
+    for (const name of [
+      'extension_install',
+      'extension_reload',
+      'reload_extensions',
+      'install_extension',
+    ]) {
+      expect(classifyDangerousCapability(name), name).toBe('remote-code');
+    }
+  });
 });

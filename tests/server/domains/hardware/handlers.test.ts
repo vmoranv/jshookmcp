@@ -210,6 +210,36 @@ describe('HardwareToolHandlers', () => {
     expect(body.code).toBe('PREREQUISITE');
   });
 
+  it('enumerates a USB tree once and resolves HID children from the same snapshot', async () => {
+    const instanceId = 'USB\\ROOT_HUB30';
+    const childId = 'USB\\ROOT_HUB30\\HID_1';
+    vi.mocked(setupapi.enumerateDevices).mockReturnValue([
+      device({
+        instanceId,
+        description: 'USB device',
+        hardwareIds: ['USB\\VID_1234&PID_5678'],
+        children: [childId],
+      }),
+      device({
+        instanceId: childId,
+        description: 'HID device',
+        className: 'HIDClass',
+        hardwareIds: ['HID\\VID_1234&PID_5678'],
+      }),
+    ]);
+    const handlers = new HardwareToolHandlers();
+
+    const response = await handlers.handleUsbDescriptors({ instanceId });
+    const body = parse(getResponseText(response));
+
+    expect(body.success).toBe(true);
+    expect(body.hidChildren).toMatchObject([
+      { instanceId: childId, vendorId: '1234', productId: '5678', className: 'HIDClass' },
+    ]);
+    expect(setupapi.enumerateDevices).toHaveBeenCalledTimes(1);
+    expect(setupapi.enumerateDevices).toHaveBeenCalledWith(undefined, 2000);
+  });
+
   it('rejects USB descriptor reads for non-USB instance ids', async () => {
     const handlers = new HardwareToolHandlers();
     const response = await handlers.handleUsbDescriptors({ instanceId: 'PCI\\VEN_8086' });

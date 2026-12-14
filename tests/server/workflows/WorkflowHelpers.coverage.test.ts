@@ -375,6 +375,19 @@ describe('workflows helpers coverage', () => {
           ctx,
         ),
       ).toBe(false);
+
+      // A nested quantifier slipped past the old regex guard and hung the loop.
+      expect(
+        await evaluatePredicate(
+          {
+            kind: 'branch',
+            id: 'matches-redos',
+            predicateId: 'variable_matches_fetch.name_((a|a)+)*',
+            whenTrue: toolStep('t16', 'tool.alpha'),
+          },
+          ctx,
+        ),
+      ).toBe(false);
     });
 
     it('throws for unknown predicate ids', async () => {
