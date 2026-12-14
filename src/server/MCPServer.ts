@@ -52,6 +52,7 @@ import { registerServerResources } from '@server/MCPServer.resources';
 import { registerServerPrompts } from '@server/MCPServer.prompts';
 import type {
   DomainInstanceAccessors,
+  DomainInstances,
   DomainMap,
   MCPServerContext,
 } from '@server/MCPServer.context';
@@ -235,6 +236,63 @@ export class MCPServer implements MCPServerContext {
   }
 
   // Declarations do not emit fields; runtime accessors are installed below.
+  declare collector: DomainInstances['collector'];
+  declare pageController: DomainInstances['pageController'];
+  declare domInspector: DomainInstances['domInspector'];
+  declare scriptManager: DomainInstances['scriptManager'];
+  declare debuggerManager: DomainInstances['debuggerManager'];
+  declare runtimeInspector: DomainInstances['runtimeInspector'];
+  declare consoleMonitor: DomainInstances['consoleMonitor'];
+  declare browserHandlers: DomainInstances['browserHandlers'];
+  declare devtoolsHandlers: DomainInstances['devtoolsHandlers'];
+  declare v8InspectorHandlers: DomainInstances['v8InspectorHandlers'];
+  declare tlsInspectorHandlers: DomainInstances['tlsInspectorHandlers'];
+  declare skiaCaptureHandlers: DomainInstances['skiaCaptureHandlers'];
+  declare binaryInstrumentHandlers: DomainInstances['binaryInstrumentHandlers'];
+  declare nativeEmulatorHandlers: DomainInstances['nativeEmulatorHandlers'];
+  declare binarySecretsHandlers: DomainInstances['binarySecretsHandlers'];
+  declare apkPackerHandlers: DomainInstances['apkPackerHandlers'];
+  declare adbBridgeHandlers: DomainInstances['adbBridgeHandlers'];
+  declare mojoIpcHandlers: DomainInstances['mojoIpcHandlers'];
+  declare syscallHookHandlers: DomainInstances['syscallHookHandlers'];
+  declare protocolAnalysisHandlers: DomainInstances['protocolAnalysisHandlers'];
+  declare extensionRegistryHandlers: DomainInstances['extensionRegistryHandlers'];
+  declare crossDomainHandlers: DomainInstances['crossDomainHandlers'];
+  declare dartInspectorHandlers: DomainInstances['dartInspectorHandlers'];
+  declare webgpuHandlers: DomainInstances['webgpuHandlers'];
+  declare debuggerHandlers: DomainInstances['debuggerHandlers'];
+  declare advancedHandlers: DomainInstances['advancedHandlers'];
+  declare aiHookHandlers: DomainInstances['aiHookHandlers'];
+  declare hookPresetHandlers: DomainInstances['hookPresetHandlers'];
+  declare deobfuscator: DomainInstances['deobfuscator'];
+  declare advancedDeobfuscator: DomainInstances['advancedDeobfuscator'];
+  declare astOptimizer: DomainInstances['astOptimizer'];
+  declare obfuscationDetector: DomainInstances['obfuscationDetector'];
+  declare analyzer: DomainInstances['analyzer'];
+  declare cryptoDetector: DomainInstances['cryptoDetector'];
+  declare hookManager: DomainInstances['hookManager'];
+  declare coreAnalysisHandlers: DomainInstances['coreAnalysisHandlers'];
+  declare coreMaintenanceHandlers: DomainInstances['coreMaintenanceHandlers'];
+  declare extensionManagementHandlers: DomainInstances['extensionManagementHandlers'];
+  declare sandboxHandlers: DomainInstances['sandboxHandlers'];
+  declare processHandlers: DomainInstances['processHandlers'];
+  declare workflowHandlers: DomainInstances['workflowHandlers'];
+  declare macroHandlers: DomainInstances['macroHandlers'];
+  declare wasmHandlers: DomainInstances['wasmHandlers'];
+  declare streamingHandlers: DomainInstances['streamingHandlers'];
+  declare encodingHandlers: DomainInstances['encodingHandlers'];
+  declare antidebugHandlers: DomainInstances['antidebugHandlers'];
+  declare graphqlHandlers: DomainInstances['graphqlHandlers'];
+  declare platformHandlers: DomainInstances['platformHandlers'];
+  declare sourcemapHandlers: DomainInstances['sourcemapHandlers'];
+  declare transformHandlers: DomainInstances['transformHandlers'];
+  declare coordinationHandlers: DomainInstances['coordinationHandlers'];
+  declare sharedStateBoardHandlers: DomainInstances['sharedStateBoardHandlers'];
+  declare traceRecorder: DomainInstances['traceRecorder'];
+  declare traceHandlers: DomainInstances['traceHandlers'];
+  declare evidenceHandlers: DomainInstances['evidenceHandlers'];
+  declare instrumentationHandlers: DomainInstances['instrumentationHandlers'];
+  declare proxyHandlers: DomainInstances['proxyHandlers'];
 
   constructor(config: Config, runtimeOptions: MCPServerRuntimeOptions = {}) {
     this.config = config;
