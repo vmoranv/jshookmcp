@@ -1,5 +1,7 @@
 name: PR Quality Gate
 
+# The repository event policy allowlists this metadata-only workflow for pull_request_target.
+# Keep it pinned and do not check out or execute pull request code here.
 on:
   pull_request_target:
     types: [opened, reopened, synchronize, edited, ready_for_review]
