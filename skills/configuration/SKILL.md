@@ -316,13 +316,14 @@ These tools rewrite the memory of **another process**, so they require `JSHOOK_I
 | `inject_dll` / `inject_shellcode` (process domain) | The same, via the process domain's own entry points |
 | `memory_patch_bytes` / `memory_patch_nop` / `memory_patch_undo` | Rewrite / restore bytes of the target process's already-loaded code |
 | `memory_write_value` / `memory_freeze` / `memory_batch_edit` | Write to / continuously rewrite / batch-rewrite target process memory |
+| `memory_write_history(action=undo/redo)` | Undo or replay a memory write in the target process |
 | `memory_write` / `memory_batch_write` (process domain) | Write raw data at an address / write several patches at once |
 | `memory_assemble` (`action=assemble_at`) | Assemble and write directly to the target process; `dryRun` preview is not gated |
 | `memory_speedhack` | Hook the target process's time APIs to scale its clock |
 
 Read-only tools (`memory_read_*`, `memory_scan_*`, `memory_dump`, `memory_pe_*`, …) are unaffected. Debugger breakpoints (`memory_breakpoint`) trap rather than rewrite, so they are not gated either.
 
-> **Breaking change**: `memory_patch_bytes`, `memory_patch_nop`, `memory_patch_undo`, `memory_write_value`, `memory_freeze`, `memory_batch_edit`, `memory_write`, `memory_batch_write`, `memory_assemble(assemble_at)`, `memory_speedhack`, `inject_dll` and `inject_shellcode` previously ran **without** this variable and now require `JSHOOK_INJECTION_ENABLE=1`. If your scripts relied on the old behaviour, add `JSHOOK_INJECTION_ENABLE=1` to the `env` block of your MCP client config, or to `.env`.
+> **Breaking change**: `memory_patch_bytes`, `memory_patch_nop`, `memory_patch_undo`, `memory_write_value`, `memory_write_history(undo/redo)`, `memory_freeze`, `memory_batch_edit`, `memory_write`, `memory_batch_write`, `memory_assemble(assemble_at)`, `memory_speedhack`, `inject_dll` and `inject_shellcode` previously ran **without** this variable and now require `JSHOOK_INJECTION_ENABLE=1`. If your scripts relied on the old behaviour, add `JSHOOK_INJECTION_ENABLE=1` to the `env` block of your MCP client config, or to `.env`.
 >
 > Those four carried only a `destructiveHint` annotation and no environment gate, which made them strictly easier to misuse than the gated shellcode/DLL tools. `pid` is also optional: with a browser session attached it falls back to the attached Chrome renderer process.
 
