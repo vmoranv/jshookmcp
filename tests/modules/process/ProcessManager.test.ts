@@ -177,10 +177,11 @@ describe('ProcessManager', () => {
     expect(spawnArgs.some((a) => a.startsWith('--user-data-dir='))).toBe(true);
     expect(result?.pid).toBe(5000);
 
-    // Listener-PID lookup must be a syntactically valid PowerShell pipeline
-    // (a missing space would concatenate the -ErrorAction value with Select-Object).
+    // Feed the connection results into Select-Object before serializing the listener PID.
     const [command, options] = state.execAsync.mock.calls[0] as [string, unknown];
-    expect(command).toContain('-State Listen -ErrorAction SilentlyContinue Select-Object -First 1');
+    expect(command).toContain(
+      '-State Listen -ErrorAction SilentlyContinue | Select-Object -First 1',
+    );
     expect(options).toEqual({
       maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,
       windowsHide: true,
@@ -246,7 +247,7 @@ describe('ProcessManager', () => {
 
     expect(port).toBe(9222);
     const [command, options] = state.execAsync.mock.calls[0] as [string, unknown];
-    expect(command).toContain('-ErrorAction SilentlyContinue Select-Object LocalPort');
+    expect(command).toContain('-ErrorAction SilentlyContinue | Select-Object LocalPort');
     expect(command).toContain('Get-NetTCPConnection -OwningProcess 77');
     expect(options).toEqual({
       maxBuffer: PROCESS_EXEC_MAX_BUFFER_BYTES,

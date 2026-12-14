@@ -430,7 +430,7 @@ export class ProcessManager {
       }
 
       const psCommand =
-        `Get-NetTCPConnection -OwningProcess ${pid} -State Listen -ErrorAction SilentlyContinue ` +
+        `Get-NetTCPConnection -OwningProcess ${pid} -State Listen -ErrorAction SilentlyContinue | ` +
         'Select-Object LocalPort | ConvertTo-Json -Compress';
 
       const { stdout } = await execAsync(
@@ -467,7 +467,7 @@ export class ProcessManager {
   private async findPidByListeningPort(port: number): Promise<number | null> {
     try {
       const psCommand =
-        `Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue ` +
+        `Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ` +
         'Select-Object -First 1 OwningProcess | ConvertTo-Json -Compress';
       const { stdout } = await execAsync(
         `${this.powershellPath} -NoProfile -Command "${psCommand}"`,
