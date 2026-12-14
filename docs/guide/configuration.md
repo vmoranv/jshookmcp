@@ -304,7 +304,7 @@ MCP_BROWSER_FLEET_WORKERS_JSON=[{"id":"worker-a","endpoint":"http://10.0.0.11:30
 | 工具 | 作用 |
 | --- | --- |
 | `memory_allocate` / `memory_free` | 远程分配 / 释放可执行内存 |
-| `memory_inject_shellcode` / `memory_inject_dll` | 远程线程执行 shellcode、DLL 注入（含 manual map） |
+| `memory_inject_shellcode` / `memory_inject_dll` | 远程线程执行 shellcode、LoadLibrary DLL 注入；ManualMapInjector 执行入口当前 fail-closed，PE 解析仍可离线使用 |
 | `inject_dll` / `inject_shellcode`（process 域） | 同上，process 域的另一套入口 |
 | `memory_patch_bytes` / `memory_patch_nop` / `memory_patch_undo` | 改写 / 还原目标进程已加载代码的字节 |
 | `memory_write_value` / `memory_freeze` / `memory_batch_edit` | 写入 / 持续回写 / 批量改写目标进程内存 |

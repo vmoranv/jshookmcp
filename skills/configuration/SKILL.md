@@ -312,7 +312,7 @@ These tools rewrite the memory of **another process**, so they require `JSHOOK_I
 | Tool | Effect |
 | --- | --- |
 | `memory_allocate` / `memory_free` | Allocate / free executable memory in a remote process |
-| `memory_inject_shellcode` / `memory_inject_dll` | Remote-thread shellcode execution, DLL injection (including manual map) |
+| `memory_inject_shellcode` / `memory_inject_dll` | Remote-thread shellcode execution and LoadLibrary DLL injection; ManualMapInjector execution currently fails closed while offline PE parsing remains available |
 | `inject_dll` / `inject_shellcode` (process domain) | The same, via the process domain's own entry points |
 | `memory_patch_bytes` / `memory_patch_nop` / `memory_patch_undo` | Rewrite / restore bytes of the target process's already-loaded code |
 | `memory_write_value` / `memory_freeze` / `memory_batch_edit` | Write to / continuously rewrite / batch-rewrite target process memory |
