@@ -66,6 +66,34 @@ describe('redactCommandLineArgs', () => {
     );
   });
 
+  it.each([
+    ['svc.exe --password "secret phrase" --verbose', 'svc.exe --password [REDACTED] --verbose'],
+    ["svc.exe --token 'secret phrase' --verbose", 'svc.exe --token [REDACTED] --verbose'],
+    ['svc.exe --password="secret phrase" --verbose', 'svc.exe --password=[REDACTED] --verbose'],
+    ['svc.exe /pwd:"secret phrase" /S', 'svc.exe /pwd:[REDACTED] /S'],
+    ['svc.exe "--password=secret phrase" --verbose', 'svc.exe --password=[REDACTED] --verbose'],
+    ['svc.exe --password "unfinished secret', 'svc.exe --password [REDACTED]'],
+    [
+      String.raw`svc.exe --password "secret \"phrase\" value" --verbose`,
+      'svc.exe --password [REDACTED] --verbose',
+    ],
+    [
+      String.raw`svc.exe --password "secret\\" --token other`,
+      'svc.exe --password [REDACTED] --token [REDACTED]',
+    ],
+    [
+      String.raw`svc.exe --password secret\ --token other`,
+      'svc.exe --password [REDACTED] --token [REDACTED]',
+    ],
+  ])('redacts the complete credential in %s', (commandLine, expected) => {
+    expect(redactCommandLineArgs(commandLine)).toBe(expected);
+  });
+
+  it('preserves quoted executable paths and ordinary quoted arguments', () => {
+    const commandLine = String.raw`"C:\Program Files\svc.exe" --label="some words" --verbose`;
+    expect(redactCommandLineArgs(commandLine)).toBe(commandLine);
+  });
+
   it('returns command lines without switches untouched', () => {
     const commandLine = 'C:/Windows/System32/notepad.exe C:/notes.txt';
 

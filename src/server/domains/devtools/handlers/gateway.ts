@@ -170,11 +170,19 @@ export async function handleDevtoolsCdpSubscribe(
       );
     }
     const scope = argEnum(args, 'scope', CDP_SCOPES) ?? 'page';
-    const enableMethod = argString(args, 'enableMethod');
+    const enableMethod = argString(args, 'enableMethod')?.trim();
     if (enableMethod !== undefined && !CDP_EVENT_PATTERN.test(enableMethod.trim())) {
       throw new ToolError(
         'VALIDATION',
         `Invalid enableMethod "${enableMethod}". Use "Domain.method".`,
+      );
+    }
+
+    if (enableMethod !== undefined && !READ_ONLY_CDP_METHODS.has(enableMethod)) {
+      throw new ToolError(
+        'PERMISSION',
+        `CDP enable method "${enableMethod}" is not in the read-only allowlist.`,
+        { details: { method: enableMethod } },
       );
     }
 
@@ -200,7 +208,7 @@ export async function handleDevtoolsCdpSubscribe(
           // Most CDP domains emit nothing until enabled; the caller names the
           // enable command because which one applies is domain-specific.
           if (enableMethod !== undefined) {
-            await session.send(enableMethod.trim());
+            await withTimeout(session.send(enableMethod), 15_000, enableMethod);
           }
           const { promise, resolve } = Promise.withResolvers<void>();
           const timer = setTimeout(resolve, durationMs);

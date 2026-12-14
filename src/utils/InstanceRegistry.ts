@@ -72,9 +72,12 @@ async function withRegistrationLock<T>(callback: () => Promise<T>): Promise<T> {
       await mkdir(registrationLockPath());
       break;
     } catch (error) {
-      if (
-        !(typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST')
-      ) {
+      if (!(
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'EEXIST'
+      )) {
         // Best-effort telemetry: an inaccessible lock dir (EACCES/ENOSPC/EROFS,
         // or a file occupying the path) must not abort server startup.
         logger.warn(

@@ -69,14 +69,12 @@ interface ProtocolHit {
  * exactly (first hit wins). */
 const PAYLOAD_PROBES: Array<(ctx: FingerprintContext) => ProtocolHit | null> = [
   ({ clean, tlsRecordLen, hasCompleteTlsRecord }) => {
-    if (
-      !(
-        hasCompleteTlsRecord &&
-        tlsRecordLen >= PROTO_TLS_MIN_RECORD_LEN &&
-        readU8(clean, 0) === 0x16 &&
-        readU8(clean, 5) === 0x01
-      )
-    ) {
+    if (!(
+      hasCompleteTlsRecord &&
+      tlsRecordLen >= PROTO_TLS_MIN_RECORD_LEN &&
+      readU8(clean, 0) === 0x16 &&
+      readU8(clean, 5) === 0x01
+    )) {
       return null;
     }
     return {

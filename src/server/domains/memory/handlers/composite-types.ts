@@ -310,18 +310,16 @@ function detectVector3(fields: StructField[], results: CompositeTypeDetection[])
     const f0 = fields[i]!;
     const f1 = fields[i + 1]!;
     const f2 = fields[i + 2]!;
-    if (
-      !(
-        f0.type === 'float' &&
-        f0.size === 4 &&
-        f1.type === 'float' &&
-        f1.size === 4 &&
-        f2.type === 'float' &&
-        f2.size === 4 &&
-        f1.offset === f0.offset + 4 &&
-        f2.offset === f1.offset + 4
-      )
-    ) {
+    if (!(
+      f0.type === 'float' &&
+      f0.size === 4 &&
+      f1.type === 'float' &&
+      f1.size === 4 &&
+      f2.type === 'float' &&
+      f2.size === 4 &&
+      f1.offset === f0.offset + 4 &&
+      f2.offset === f1.offset + 4
+    )) {
       continue;
     }
     // Check if names suggest vector components

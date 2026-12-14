@@ -421,6 +421,46 @@ describe('devtools_cdp_subscribe', () => {
     expect(send).toHaveBeenCalledWith('Network.enable');
   });
 
+  it('rejects destructive enable methods before opening a session', async () => {
+    const getPage = vi.fn();
+    const handlers = new DevtoolsToolHandlers({ getPage });
+
+    for (const enableMethod of [
+      'Browser.close',
+      'Network.clearBrowserCookies',
+      'Runtime.evaluate',
+    ]) {
+      const payload = await callSubscribe(handlers, {
+        events: ['Network.requestWillBeSent'],
+        enableMethod,
+        durationMs: 50,
+      });
+      expect(payload.success).toBe(false);
+      expect(payload.code).toBe('PERMISSION');
+    }
+    expect(getPage).not.toHaveBeenCalled();
+  });
+
+  it('cleans up listeners and the session when enabling times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createEventSession(vi.fn(() => new Promise(() => {})));
+      const pending = callSubscribe(handlersWith(session), {
+        events: ['Network.requestWillBeSent'],
+        enableMethod: 'Network.enable',
+        durationMs: 50,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const payload = await pending;
+      expect(payload.success).toBe(false);
+      expect(payload.code).toBe('TIMEOUT');
+      expect(session.offCalls).toHaveLength(1);
+      expect(session.detach).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('counts events past the limit as dropped instead of retaining them', async () => {
     const session = createEventSession();
     const handlers = handlersWith(session);
