@@ -419,12 +419,7 @@ export function registerSingleTool(
       },
     );
 
-    if (builtTool.execution) {
-      const sdkInternalMap = (ctx.server as any).registeredTools;
-      if (sdkInternalMap && sdkInternalMap[toolDef.name]) {
-        sdkInternalMap[toolDef.name].execution = builtTool.execution;
-      }
-    }
+    if (builtTool.execution) registeredTool.execution = builtTool.execution;
 
     installCachedToolListHandler(ctx);
 
@@ -451,12 +446,7 @@ export function registerSingleTool(
     },
   );
 
-  if (builtTool.execution) {
-    const sdkInternalMap = (ctx.server as any).registeredTools;
-    if (sdkInternalMap && sdkInternalMap[toolDef.name]) {
-      sdkInternalMap[toolDef.name].execution = builtTool.execution;
-    }
-  }
+  if (builtTool.execution) registeredTool.execution = builtTool.execution;
 
   installCachedToolListHandler(ctx);
 
