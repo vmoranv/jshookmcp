@@ -9,9 +9,15 @@ import { createCodeCollectorMock, parseJson } from '@tests/server/domains/shared
 import { TEST_URLS, withPath } from '@tests/shared/test-urls';
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const globalFetch = vi.fn();
-
-global.fetch = globalFetch as unknown as typeof fetch;
+const { pinnedRequest } = vi.hoisted(() => ({ pinnedRequest: vi.fn() }));
+vi.mock('@utils/network/pinned-request', () => ({ requestPinnedText: pinnedRequest }));
+vi.mock('node:dns/promises', () => ({
+  lookup: vi.fn(async (hostname: string) => {
+    if (hostname === 'metadata' || hostname === 'metadata.google.internal')
+      throw new Error('ENOTFOUND');
+    return [{ address: '93.184.216.34', family: 4 }];
+  }),
+}));
 
 function encodeVlqUnsigned(value: number): string {
   if (!Number.isInteger(value) || value < 0) {
@@ -38,7 +44,7 @@ function encodeVlqSigned(value: number): string {
 
 describe('ECMA-426 Source Map V4 — VLQ decoding', () => {
   beforeEach(() => {
-    globalFetch.mockReset();
+    pinnedRequest.mockReset();
   });
 
   describe('decodeVlqSegment (signed)', () => {
@@ -112,9 +118,10 @@ describe('ECMA-426 Source Map V4 — VLQ decoding', () => {
         ].join(','),
       };
 
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: async () => JSON.stringify(map),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(map),
       });
 
       const result = parseJson<any>(
@@ -152,9 +159,10 @@ describe('ECMA-426 Source Map V4 — VLQ decoding', () => {
         ].join(','),
       };
 
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: async () => JSON.stringify(map),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(map),
       });
 
       const result = parseJson<any>(
