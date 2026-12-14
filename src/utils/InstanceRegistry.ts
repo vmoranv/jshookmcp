@@ -35,6 +35,28 @@ function recordPath(pid: number): string {
 
 const registrationLockPath = () => resolve(instancesDir(), '.register-lock');
 
+const exitCleanupPaths = new Map<number, Set<string>>();
+
+function cleanupInstanceRecordsOnExit(): void {
+  for (const paths of exitCleanupPaths.values()) {
+    for (const path of paths) {
+      try {
+        unlinkSync(path);
+      } catch {
+        // Explicit shutdown may already have removed the record.
+      }
+    }
+  }
+  exitCleanupPaths.clear();
+}
+
+function registerExitCleanup(pid: number, path: string): void {
+  if (exitCleanupPaths.size === 0) process.once('exit', cleanupInstanceRecordsOnExit);
+  const paths = exitCleanupPaths.get(pid) ?? new Set<string>();
+  paths.add(path);
+  exitCleanupPaths.set(pid, paths);
+}
+
 /** Acquire-wait ceiling for the registration lock (ops-adjustable, tests shrink it). */
 function registrationLockTimeoutMs(): number {
   const raw = Number(readEnvString('JSHOOK_REGISTRATION_LOCK_TIMEOUT_MS', '5000'));
@@ -249,18 +271,16 @@ export async function registerServerInstance(options?: {
       );
     }
 
-    process.once('exit', () => {
-      try {
-        unlinkSync(recordPath(self.pid));
-      } catch {
-        // The async shutdown path may already have removed it.
-      }
-    });
+    registerExitCleanup(self.pid, recordPath(self.pid));
 
     return { self, livePeers: postPeers, liveCount: postLiveCount, warned, blocked: false };
   });
 }
 
 export async function unregisterServerInstance(pid = process.pid): Promise<void> {
-  await unlink(recordPath(pid)).catch(() => undefined);
+  const paths = exitCleanupPaths.get(pid) ?? new Set<string>();
+  paths.add(recordPath(pid));
+  exitCleanupPaths.delete(pid);
+  if (exitCleanupPaths.size === 0) process.removeListener('exit', cleanupInstanceRecordsOnExit);
+  await Promise.all([...paths].map((path) => unlink(path).catch(() => undefined)));
 }

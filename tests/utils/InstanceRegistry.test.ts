@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +13,8 @@ describe('utils/InstanceRegistry', () => {
   });
 
   afterEach(async () => {
+    const { unregisterServerInstance } = await import('@utils/InstanceRegistry');
+    await unregisterServerInstance();
     delete process.env.JSHOOK_STATE_DIR;
     vi.unstubAllEnvs();
     await rm(stateDir, { recursive: true, force: true });
@@ -37,6 +39,51 @@ describe('utils/InstanceRegistry', () => {
     expect(await listLiveInstances(process.pid)).toEqual([]);
 
     await unregisterServerInstance();
+  });
+
+  it('reuses one exit listener across repeated registration and releases it on unregister', async () => {
+    vi.doMock('@src/constants', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@src/constants')>()),
+      JSHOOK_INSTANCE_WARN_AT: 99,
+      JSHOOK_MAX_INSTANCES: 0,
+    }));
+    const { registerServerInstance, unregisterServerInstance } =
+      await import('@utils/InstanceRegistry');
+    const baseline = process.listenerCount('exit');
+    for (let index = 0; index < 12; index += 1) await registerServerInstance();
+    expect(process.listenerCount('exit')).toBe(baseline + 1);
+    await unregisterServerInstance();
+    expect(process.listenerCount('exit')).toBe(baseline);
+    await unregisterServerInstance();
+    expect(process.listenerCount('exit')).toBe(baseline);
+    await registerServerInstance();
+    expect(process.listenerCount('exit')).toBe(baseline + 1);
+    await unregisterServerInstance();
+    expect(process.listenerCount('exit')).toBe(baseline);
+  });
+
+  it('cleans the registered record paths after the configured state directory changes', async () => {
+    vi.doMock('@src/constants', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@src/constants')>()),
+      JSHOOK_INSTANCE_WARN_AT: 99,
+      JSHOOK_MAX_INSTANCES: 0,
+    }));
+    const { registerServerInstance, unregisterServerInstance } =
+      await import('@utils/InstanceRegistry');
+    const baseline = process.listenerCount('exit');
+    await registerServerInstance();
+    const originalPath = join(stateDir, 'instances', process.pid + '.json');
+    expect(JSON.parse(await readFile(originalPath, 'utf8')).pid).toBe(process.pid);
+    const secondDir = join(stateDir, 'second');
+    process.env.JSHOOK_STATE_DIR = secondDir;
+    await registerServerInstance();
+    const secondPath = join(secondDir, 'instances', process.pid + '.json');
+    expect(JSON.parse(await readFile(secondPath, 'utf8')).pid).toBe(process.pid);
+    expect(process.listenerCount('exit')).toBe(baseline + 1);
+    await unregisterServerInstance();
+    await expect(readFile(originalPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(secondPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(process.listenerCount('exit')).toBe(baseline);
   });
 
   it('reaps malformed and stale records', async () => {
