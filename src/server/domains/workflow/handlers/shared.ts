@@ -43,6 +43,8 @@ export interface ScriptEntry {
 interface BundleCacheEntry {
   text: string;
   cachedAt: number;
+  /** Every URL visited by the request, including the original URL. */
+  authorizationUrls?: string[];
 }
 
 const BUILTIN_SCRIPT_ENTRIES = [
@@ -165,18 +167,18 @@ export function evictBundleCache(state: WorkflowSharedState): void {
   const now = Date.now();
   for (const [k, v] of state.bundleCache) {
     if (now - v.cachedAt >= WORKFLOW_CONSTANTS.BUNDLE_CACHE_TTL_MS) {
-      state.bundleCacheBytes -= v.text.length;
+      state.bundleCacheBytes -= Buffer.byteLength(v.text, 'utf8');
       state.bundleCache.delete(k);
     }
   }
   while (
-    state.bundleCache.size >= WORKFLOW_CONSTANTS.MAX_BUNDLE_CACHE ||
+    state.bundleCache.size > WORKFLOW_CONSTANTS.MAX_BUNDLE_CACHE ||
     state.bundleCacheBytes > WORKFLOW_CONSTANTS.MAX_BUNDLE_CACHE_BYTES
   ) {
     const oldest = state.bundleCache.keys().next().value;
     if (oldest !== undefined) {
       const entry = state.bundleCache.get(oldest);
-      if (entry) state.bundleCacheBytes -= entry.text.length;
+      if (entry) state.bundleCacheBytes -= Buffer.byteLength(entry.text, 'utf8');
       state.bundleCache.delete(oldest);
     } else break;
   }

@@ -9,7 +9,8 @@ import {
 } from '@src/constants';
 import { argString, argBool, argNumber } from '@server/domains/shared/parse-args';
 import { R, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
-import { fetchWithTimeout } from '@utils/network/fetch';
+import { requestPinnedText, type PinnedTextResponse } from '@utils/network/pinned-request';
+import { awaitWithSignal } from '@utils/async';
 import type { WorkflowSharedState } from './shared';
 import { WORKFLOW_CONSTANTS, evictBundleCache } from './shared';
 import { parseWorkflowNetworkPolicy, authorizeWorkflowUrl } from './network-policy';
@@ -51,97 +52,93 @@ export class AccountHandlers {
     }
     if (!policyResult.policy) return R.fail(policyResult.error).json();
     const networkPolicy = policyResult.policy;
+    const signal = AbortSignal.timeout(WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS);
 
     const MAX_BUNDLE_SIZE = WORKFLOW_JS_BUNDLE_MAX_SIZE_BYTES;
     const MAX_REDIRECTS = WORKFLOW_JS_BUNDLE_MAX_REDIRECTS;
 
-    const safeFetch = async (targetUrl: string, signal: AbortSignal): Promise<Response> => {
+    const safeFetch = async (
+      targetUrl: string,
+    ): Promise<{ response: PinnedTextResponse; authorizationUrls: string[] }> => {
+      const authorizationUrls: string[] = [];
       let currentUrl = targetUrl;
-      for (let hops = 0; hops < MAX_REDIRECTS; hops++) {
-        const authorization = await authorizeWorkflowUrl(currentUrl, networkPolicy, {
-          label: hops === 0 ? 'bundle URL' : 'redirect target',
-          allowRedirectHosts: hops > 0,
-          rewriteHttpHostToResolvedIp: true,
-        });
-        const resp = await fetchWithTimeout(
-          authorization.fetchUrl,
-          {
-            signal,
-            redirect: 'manual',
-            headers: authorization.headers,
-          },
-          WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS,
+      for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+        const authorization = await awaitWithSignal(
+          () =>
+            authorizeWorkflowUrl(currentUrl, networkPolicy, {
+              label: hops === 0 ? 'bundle URL' : 'redirect target',
+              allowRedirectHosts: hops > 0,
+            }),
+          signal,
         );
-        if (resp.status >= 300 && resp.status < 400) {
-          const location = resp.headers.get('location');
-          if (!location) throw new Error(`Redirect ${resp.status} without Location header`);
+        authorizationUrls.push(currentUrl);
+        signal.throwIfAborted();
+        const response = await requestPinnedText(authorization.parsedUrl, {
+          address: authorization.resolvedIp!,
+          signal,
+          timeoutMs: WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS,
+          maxBytes: MAX_BUNDLE_SIZE,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.location;
+          if (!location) throw new Error(`Redirect ${response.status} without Location header`);
+          if (hops === MAX_REDIRECTS) throw new Error(`Too many redirects (>${MAX_REDIRECTS})`);
           currentUrl = new URL(location, currentUrl).toString();
           continue;
         }
-        return resp;
+        return { response, authorizationUrls };
       }
       throw new Error(`Too many redirects (>${MAX_REDIRECTS})`);
     };
 
     let bundleText: string;
     let fromCache = false;
-
     try {
-      if (cacheBundle) {
-        const cached = this.state.bundleCache.get(url);
-        if (
-          cached &&
-          !forceRefresh &&
-          Date.now() - cached.cachedAt < WORKFLOW_CONSTANTS.BUNDLE_CACHE_TTL_MS
-        ) {
-          bundleText = cached.text;
-          fromCache = true;
-        } else {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(
-            () => controller.abort(),
-            WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS,
+      const cached = cacheBundle ? this.state.bundleCache.get(url) : undefined;
+      if (
+        cached &&
+        !forceRefresh &&
+        Date.now() - cached.cachedAt < WORKFLOW_CONSTANTS.BUNDLE_CACHE_TTL_MS
+      ) {
+        // Reauthorize the entire cached redirect path under the current policy.
+        for (const [hop, authorizedUrl] of (cached.authorizationUrls ?? [url]).entries()) {
+          await awaitWithSignal(
+            () =>
+              authorizeWorkflowUrl(authorizedUrl, networkPolicy, {
+                label: hop === 0 ? 'bundle URL' : 'redirect target',
+                allowRedirectHosts: hop > 0,
+              }),
+            signal,
           );
-          try {
-            const resp = await safeFetch(url, controller.signal);
-            if (!resp.ok)
-              return R.fail(`Fetch failed: ${resp.status} ${resp.statusText}`)
-                .merge({ url })
-                .json();
-            bundleText = await resp.text();
-            if (bundleText.length > MAX_BUNDLE_SIZE) {
-              return R.fail(
-                `Response too large: ${bundleText.length} bytes exceeds ${MAX_BUNDLE_SIZE} limit`,
-              )
-                .merge({ url })
-                .json();
-            }
-            evictBundleCache(this.state);
-            this.state.bundleCache.set(url, { text: bundleText, cachedAt: Date.now() });
-            this.state.bundleCacheBytes += bundleText.length;
-          } finally {
-            clearTimeout(timeoutId);
-          }
         }
+        bundleText = cached.text;
+        if (this.state.bundleCache.get(url) === cached) {
+          this.state.bundleCache.delete(url);
+          this.state.bundleCache.set(url, cached);
+        }
+        fromCache = true;
       } else {
-        const controller = new AbortController();
-        // Non-cached path must honor the same env-tunable timeout as the
-        // cached path (previously hardcoded 30_000 bypassed the env knob).
-        const timeoutId = setTimeout(() => controller.abort(), WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS);
-        try {
-          const resp = await safeFetch(url, controller.signal);
-          if (!resp.ok)
-            return R.fail(`Fetch failed: ${resp.status} ${resp.statusText}`).merge({ url }).json();
-          bundleText = await resp.text();
-          if (bundleText.length > MAX_BUNDLE_SIZE) {
-            return R.fail(
-              `Response too large: ${bundleText.length} bytes exceeds ${MAX_BUNDLE_SIZE} limit`,
-            )
-              .merge({ url })
-              .json();
+        const { response, authorizationUrls } = await safeFetch(url);
+        if (response.status < 200 || response.status >= 300) {
+          return R.fail(`Fetch failed: ${response.status} ${response.statusText}`)
+            .merge({ url })
+            .json();
+        }
+        bundleText = response.text;
+        if (cacheBundle) {
+          // Another request may have refreshed or evicted this URL while fetching.
+          const previous = this.state.bundleCache.get(url);
+          if (previous) {
+            this.state.bundleCacheBytes -= Buffer.byteLength(previous.text, 'utf8');
+            this.state.bundleCache.delete(url);
           }
-        } finally {
-          clearTimeout(timeoutId);
+          this.state.bundleCache.set(url, {
+            text: bundleText,
+            cachedAt: Date.now(),
+            authorizationUrls,
+          });
+          this.state.bundleCacheBytes += Buffer.byteLength(bundleText, 'utf8');
+          evictBundleCache(this.state);
         }
       }
     } catch (fetchError) {
@@ -153,7 +150,7 @@ export class AccountHandlers {
     return R.ok()
       .merge({
         bundleUrl: url,
-        bundleSize: bundleText.length,
+        bundleSize: Buffer.byteLength(bundleText, 'utf8'),
         cached: fromCache,
         patternsSearched: patterns.length,
         results,
