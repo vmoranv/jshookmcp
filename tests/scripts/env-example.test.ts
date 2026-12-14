@@ -45,7 +45,6 @@ const dynamicReaderContracts = new Map<string, readonly string[]>([
     'src/modules/binary-secrets/constants.ts:readEnvIntegerList:key',
     ['BINARY_SECRETS_DEFAULT_KEY_LENGTHS'],
   ],
-  ['src/native/ManualMapInjector.ts:readEnvString:INJECTION_ENV_GATE', ['JSHOOK_INJECTION_ENABLE']],
   [
     'src/native/syscall/AntiAnalysis.ts:readEnvBoolean:name',
     ['JSHOOK_SKIP_ANTI_ANALYSIS', 'JSHOOK_ANTI_ANALYSIS_STRICT'],
