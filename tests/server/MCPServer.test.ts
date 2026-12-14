@@ -1262,6 +1262,26 @@ describe('MCPServer', () => {
     expect(mockStartHttp).toHaveBeenCalled();
   });
 
+  it.each([
+    'nativeEmulatorHandlers',
+    'dartInspectorHandlers',
+    'webgpuHandlers',
+    'traceRecorder',
+    'traceHandlers',
+    'proxyHandlers',
+  ])('keeps the %s compatibility property in sync with the domain map', (key) => {
+    const server = new MCPServer(baseConfig);
+    const property = server as unknown as Record<string, unknown>;
+    const handler = { id: key };
+    server.setDomainInstance(key, handler);
+    expect(property[key]).toBe(handler);
+    const replacement = { id: 'replacement' };
+    property[key] = replacement;
+    expect(server.getDomainInstance(key)).toBe(replacement);
+    property[key] = undefined;
+    expect(server.domainInstanceMap.has(key)).toBe(false);
+  });
+
   it('property setters logic for undefined correctly deletes domainInstanceMap entries', () => {
     const server = new MCPServer(baseConfig);
     server.collector = { id: 1 } as any;
