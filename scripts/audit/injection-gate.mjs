@@ -73,6 +73,8 @@ const WRITE_PRIMITIVES = [
   // `writeValue(`: the tool-name constants (`TOOL_WRITE_VALUE`) and template
   // strings containing the name would otherwise match as write sites.
   '.writeValue(',
+  'memCtrl.undo(',
+  'memCtrl.redo(',
   'memCtrl.freeze(',
   // speedhack hooks the target's time APIs in-process
   'speedhackEngine.apply(',
