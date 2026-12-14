@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createModernMcpServer } from '@server/MCPServer.modern';
 import {
   // cache defaults
   CACHE_HINT_DEFAULTS,
@@ -544,15 +545,59 @@ describe('breaking change 3 — inputResponses / requestState lifted from top-le
 });
 
 describe('breaking change 4 — CallToolResult.content is required on 2026-07-28, optional on 2025', () => {
-  // Wire-tightening delta: the behavior lives in the SDK's
-  // `projectCallToolResult` codec, not in this project — there is no
-  // local constant to pin without re-asserting a local literal. The
-  // actionable part for this repo (every tool handler emits `content`)
-  // is enforced by the generated-catalog contract, so this delta stays
-  // documentation-only until the modern entry consumes it.
-  it.todo(
-    'every registered tool result carries content (catalog-level contract, needs the modern entry wired)',
-  );
+  it('returns content for selected tools registered through the modern entry', async () => {
+    const selectedTools = [
+      {
+        name: 'modern_contract_with_schema',
+        description: 'Contract probe with an input schema',
+        inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
+      },
+      { name: 'modern_contract_without_schema', description: 'Contract probe without a schema' },
+    ];
+
+    const core = {
+      config: { mcp: { name: 'modern-contract-test', version: '1.0.0' } },
+      selectedTools,
+      taskManager: {},
+      extensionToolsByName: new Map(),
+      extensionPluginsById: new Map(),
+      extensionPluginRuntimeById: new Map(),
+      extensionWorkflowsById: new Map(),
+      extensionWorkflowRuntimeById: new Map(),
+      metaToolsByName: new Map(),
+      toolAutocompleteHandlers: new Map(),
+      activatedToolNames: new Set(),
+      activatedRegisteredTools: new Map(),
+      domainTtlEntries: new Map(),
+      enabledDomains: new Set(),
+      getDomainInstance: () => undefined,
+      setDomainInstance: () => undefined,
+      executeToolWithTracking: async () => undefined,
+    } as never;
+    const modern = createModernMcpServer(core, { era: 'modern' });
+    const registeredTools = Reflect.get(modern, '_registeredTools') as Record<
+      string,
+      { handler: (args: Record<string, unknown>) => Promise<unknown> }
+    >;
+
+    try {
+      for (const tool of selectedTools) {
+        const registered = registeredTools[tool.name];
+        expect(registered, `modern entry should register ${tool.name}`).toBeDefined();
+        const result = (await registered!.handler({})) as { content?: Array<{ type?: unknown }> };
+        expect(
+          Array.isArray(result.content),
+          `${tool.name} should return an MCP content array`,
+        ).toBe(true);
+        expect(
+          result.content?.length,
+          `${tool.name} should return non-empty content`,
+        ).toBeGreaterThan(0);
+      }
+    } finally {
+      await modern.close();
+    }
+  });
 });
 
 describe('breaking change 5 — MessageExtraInfo.classification mismatch rejects as -32022', () => {
