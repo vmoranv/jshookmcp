@@ -15940,7 +15940,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'inject_dll',
       description:
-        'Inject a DLL into a target process. Requires elevated privileges. Target process and payload are validated before injection.',
+        'Inject a DLL into a target process. Requires elevated privileges and JSHOOK_INJECTION_ENABLE=1. Target process and payload are validated before injection.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -15988,7 +15988,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'inject_shellcode',
       description:
-        'Allocate and execute raw shellcode in a target process. Requires elevated privileges. Target process and payload are validated before injection.',
+        'Allocate and execute raw shellcode in a target process. Requires elevated privileges and JSHOOK_INJECTION_ENABLE=1. Target process and payload are validated before injection.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -17632,7 +17632,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_assemble',
       description:
-        'Assemble x64 assembly instructions to machine code bytes (x64dbg inline assembler parity). Uses Keystone assembler via koffi FFI (keystone.dll) if available on Windows, with a built-in fallback opcode table for common instructions (NOP, RET, INT3, PUSH/POP, MOV, XOR, ADD, SUB, INC, DEC). assemble: compile ASM string to hex bytes. assemble_at: assemble + write directly to target process memory at address (destructive, audit trail recorded). Separate multiple instructions with semicolons or newlines. Max 256 instructions, 4096 assembled bytes.',
+        'Assemble x64 assembly instructions to machine code bytes (x64dbg inline assembler parity). Uses Keystone assembler via koffi FFI (keystone.dll) if available on Windows, with a built-in fallback opcode table for common instructions (NOP, RET, INT3, PUSH/POP, MOV, XOR, ADD, SUB, INC, DEC). assemble: compile ASM string to hex bytes. assemble_at: assemble + write directly to target process memory at address (destructive, audit trail recorded). assemble_at requires JSHOOK_INJECTION_ENABLE=1; assemble and dryRun preview do not. Separate multiple instructions with semicolons or newlines. Max 256 instructions, 4096 assembled bytes.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -17756,7 +17756,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_batch_edit',
       description:
-        'Write a value to ALL addresses in a scan session at once. Thin wrapper that iterates through the session address list and calls writeValue for each. Capped at 1000 addresses per call with a clear error when exceeded. Destructive — an audit trail entry is recorded for each write. Equivalent to GameGuardian\'s gg.editAll() or Cheat Engine\'s "Edit All".',
+        'Write a value to ALL addresses in a scan session at once. Thin wrapper that iterates through the session address list and calls writeValue for each. Capped at 1000 addresses per call with a clear error when exceeded. Destructive — an audit trail entry is recorded for each write. Equivalent to GameGuardian\'s gg.editAll() or Cheat Engine\'s "Edit All". Requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -17804,7 +17804,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_batch_write',
       description:
-        'Write multiple memory patches at once. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.',
+        'Write multiple memory patches at once. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. Requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -19452,7 +19452,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'memory_patch_undo',
-      description: 'Undo a previous patch by restoring the original bytes.',
+      description:
+        'Undo a previous patch by restoring the original bytes. Requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -20366,7 +20367,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_speedhack',
       description:
-        'Hook time APIs (GetTickCount64/GetTickCount/QueryPerformanceCounter/QueryPerformanceFrequency/timeGetTime/GetSystemTimeAsFileTime) to scale process time via an in-process SSE2 trampoline. time via an in-process SSE2 trampoline. Actions: apply (hook + set speed), set (adjust speed without re-hooking), restore (unhook and restore original functions). Speed range 0.01–100x; values outside this range are rejected to avoid destabilising the target.',
+        "Hook time APIs (GetTickCount64/GetTickCount/QueryPerformanceCounter/QueryPerformanceFrequency/timeGetTime/GetSystemTimeAsFileTime) to scale process time via an in-process SSE2 trampoline. time via an in-process SSE2 trampoline. Actions: apply (hook + set speed), set (adjust speed without re-hooking), restore (unhook and restore original functions). Speed range 0.01–100x; values outside this range are rejected to avoid destabilising the target. Hooks the target process's time APIs, so it requires JSHOOK_INJECTION_ENABLE=1.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -20809,7 +20810,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_write',
       description:
-        'Write data to process memory at a given address. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.',
+        'Write data to process memory at a given address. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. Requires JSHOOK_INJECTION_ENABLE=1.',
       inputSchema: {
         type: 'object',
         properties: {
