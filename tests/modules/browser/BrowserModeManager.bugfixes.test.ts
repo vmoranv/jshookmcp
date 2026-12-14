@@ -99,6 +99,8 @@ describe('BrowserModeManager mode-switch reference handling', () => {
     });
 
     const manager = new BrowserModeManager({ autoDetectCaptcha: true });
+    // Capture the user-facing prompt while the mocked detector completes immediately.
+    const stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const initialPage = await manager.newPage();
 
     const returned = await manager.goto(TEST_URLS.root, initialPage);
@@ -108,6 +110,9 @@ describe('BrowserModeManager mode-switch reference handling', () => {
     expect(returned).toBe(newPage);
     expect(manager.getCurrentPage()).toBe(newPage);
     expect(manager.isHeadlessMode()).toBe(false);
+    expect(launchMock).toHaveBeenCalledTimes(2);
+    expect(waitForCompletionMock).toHaveBeenCalledExactlyOnceWith(newPage, 300000);
+    expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining('CAPTCHA detected.'));
   });
 
   it('goto() returns the given page when no mode switch happens', async () => {
