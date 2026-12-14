@@ -18,10 +18,11 @@ import { join } from 'node:path';
 import { TLSKeyLogExtractor } from '@modules/tls-inspector';
 import { TlsInspectorHandlers } from '@server/domains/tls-inspector/handlers/handler-class';
 import { body, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { TEST_CERT_PEM, TEST_KEY_PEM } from '../../fixtures/tls-self-signed';
 
 const tmp = mkdtempSync(join(tmpdir(), 'jshook-bench-tlsfull-'));
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     rmSync(tmp, { recursive: true, force: true });
   } catch {

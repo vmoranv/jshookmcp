@@ -20,6 +20,7 @@ import type {
 } from '@server/domains/streaming/handlers/shared';
 import { getProjectRoot } from '@utils/outputPaths';
 import { body, expectSuccess, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildTestUrl } from '@tests/shared/test-urls';
@@ -223,7 +224,7 @@ function readCapture(displayPath: string): string {
 // The export tools create real files; clean up the ones this suite produced on
 // process exit so repeated runs leave no residue.
 const writtenCaptures: string[] = [];
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   for (const p of writtenCaptures) {
     try {
       rmSync(captureAbsolutePath(p), { force: true });

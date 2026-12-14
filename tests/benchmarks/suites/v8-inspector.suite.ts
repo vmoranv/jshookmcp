@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BenchSuite } from '../harness';
 import { body, expectSuccess } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 
 const mockDeps = {
   ctx: {
@@ -380,7 +381,7 @@ export const v8InspectorSuite: BenchSuite = {
           ],
         });
         writeFileSync(join(traceDir, 'turbo-hotLoop-0.json'), turboJson);
-        process.once('exit', () => {
+        registerBenchmarkCleanup(() => {
           try {
             rmSync(traceDir, { recursive: true, force: true });
           } catch {}

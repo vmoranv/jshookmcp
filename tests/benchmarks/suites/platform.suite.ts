@@ -11,6 +11,7 @@
  */
 import { PlatformToolHandlers } from '@server/domains/platform/handlers';
 import { body, expectSuccess, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { Script } from 'node:vm';
@@ -106,7 +107,7 @@ const fuseHardened = Buffer.concat([
 ]);
 const fuseTargetPath = join(tmp, 'electron-patch-target.bin');
 writeFileSync(fuseTargetPath, fuseHardened);
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     require('node:fs').rmSync(tmp, { recursive: true, force: true });
   } catch {

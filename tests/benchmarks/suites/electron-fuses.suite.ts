@@ -7,6 +7,7 @@
  */
 import { PlatformToolHandlers } from '@server/domains/platform/handlers';
 import { body, expectSuccess, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ const collector = { getActivePage: async () => null } as never;
 const handlers = new PlatformToolHandlers(collector);
 
 const tmp = mkdtempSync(join(tmpdir(), 'jshook-bench-fuses-'));
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     require('node:fs').rmSync(tmp, { recursive: true, force: true });
   } catch {

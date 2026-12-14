@@ -11,6 +11,7 @@
  */
 import { WasmToolHandlers } from '@server/domains/wasm/handlers';
 import { body, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ const MINIMAL_WASM = Buffer.from([
 const tmp = mkdtempSync(join(tmpdir(), 'jshook-bench-wasm-'));
 const wasmPath = join(tmp, 'answer.wasm');
 writeFileSync(wasmPath, MINIMAL_WASM);
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     require('node:fs').rmSync(tmp, { recursive: true, force: true });
   } catch {

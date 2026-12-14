@@ -13,6 +13,7 @@ import type { MCPServerContext } from '@server/MCPServer.context';
 import { TokenBudgetManager } from '@utils/TokenBudgetManager';
 import { UnifiedCacheManager } from '@utils/UnifiedCacheManager';
 import { body, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,7 +47,7 @@ const sandboxHandlers = new SandboxToolHandlers(extCtx);
 
 const snapTargetDir = mkdtempSync(join(tmpdir(), 'jshook-bench-snap-'));
 writeFileSync(join(snapTargetDir, 'state.txt'), 'version 1 content');
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     require('node:fs').rmSync(snapTargetDir, { recursive: true, force: true });
   } catch {}
