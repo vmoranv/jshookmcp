@@ -514,6 +514,9 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
 
   ctx.shutdownStarted = true;
   ctx.shutdownPromise = (async () => {
+    ctx.eventSubscriptionsStop?.();
+    ctx.eventSubscriptionsStop = null;
+
     // Release the artifact retention sweep wired in MCPServer.start() — every
     // shutdown path funnels through closeServer, so the unref'd timer is
     // stopped here exactly once (idempotent stop; a later start re-arms it).

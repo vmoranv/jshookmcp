@@ -656,7 +656,7 @@ export class MCPServer implements MCPServerContext {
 
   /** EventBus subscriptions: progress / evidence / pruning notifications. */
   private initEventSubscriptions(): void {
-    this.eventBus.on('tool:progress', async (payload) => {
+    const stopProgress = this.eventBus.on('tool:progress', async (payload) => {
       try {
         // Progress tokens are request-scoped. Bind the notification to the
         // originating request so the multiplexed HTTP transport routes it only
@@ -681,21 +681,27 @@ export class MCPServer implements MCPServerContext {
       }
     });
 
-    this.eventBus.on('evidence:updated', () => {
+    const stopEvidence = this.eventBus.on('evidence:updated', async () => {
       try {
-        void this.server.server.sendResourceUpdated({ uri: 'jshook://evidence/graph' });
+        await this.server.server.sendResourceUpdated({ uri: 'jshook://evidence/graph' });
       } catch {
         // Swallow resource updated notification errors
       }
     });
 
-    this.eventBus.on('activation:domain_pruned', (payload) => {
+    const stopPruning = this.eventBus.on('activation:domain_pruned', (payload) => {
       this.mcpLog.info('jshookmcp', {
         event: 'domain_pruned',
         domain: payload.domain,
         reason: payload.reason,
       });
     });
+
+    this.eventSubscriptionsStop = () => {
+      stopProgress();
+      stopEvidence();
+      stopPruning();
+    };
 
     this.server.server.setRequestHandler('completion/complete', async (request) => {
       try {

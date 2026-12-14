@@ -53,6 +53,8 @@ export interface ServerCore {
   unifiedCache: UnifiedCacheManager;
   detailedData: DetailedDataManager;
   eventBus: import('@server/EventBus').EventBus<import('@server/EventBus').ServerEventMap>;
+  /** Releases this server's notification subscriptions without clearing a shared bus. */
+  eventSubscriptionsStop?: (() => void) | null;
   /** Sampling delegation bridge — allows tools to request LLM inference from the client */
   samplingBridge: import('@server/LLMSamplingBridge').LLMSamplingBridge;
   /** Elicitation bridge — allows tools to request interactive user input from the client */

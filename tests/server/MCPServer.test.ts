@@ -87,6 +87,8 @@ vi.mock('@modelcontextprotocol/server', () => {
       setRequestHandler: vi.fn(),
       onclose: null,
       sendLoggingMessage: mocks.sendLoggingMessage,
+      notification: vi.fn(async () => undefined),
+      sendResourceUpdated: vi.fn(async () => undefined),
     };
     public prompt = vi.fn();
 
@@ -222,6 +224,7 @@ vi.mock('@src/server/registry/index', () => ({
 }));
 
 import { MCPServer } from '@server/MCPServer';
+import { createServerEventBus } from '@server/EventBus';
 import { estimateBrowserSessionToolCostMs } from '@server/MCPServer.execution';
 import { BrowserSessionCoordinator } from '@server/runtime/BrowserSessionCoordinator';
 import { InMemoryBrowserFleetLeaseStore } from '@server/runtime/BrowserFleetRouter';
@@ -772,6 +775,82 @@ describe('MCPServer', () => {
     expect((response.content[0] as any).text).toContain('alpha');
     expect(mocks.tokenBudget.recordToolCall).toHaveBeenCalledWith('tool_alpha', { x: 7 }, response);
     expect(server).toBeDefined();
+  });
+
+  it('releases only its own notification listeners when servers share an EventBus', async () => {
+    const eventBus = createServerEventBus();
+    const externalProgress = vi.fn();
+    const stopExternalProgress = eventBus.on('tool:progress', externalProgress);
+    const first = new MCPServer(baseConfig, { eventBus });
+    const second = new MCPServer(baseConfig, { eventBus });
+    const firstMcp = mocks.mcpInstances[0];
+    const secondMcp = mocks.mcpInstances[1];
+    const firstLog = vi.spyOn(first.mcpLog, 'info');
+    const secondLog = vi.spyOn(second.mcpLog, 'info');
+    const progress = {
+      progressToken: 'shared-progress',
+      progress: 1,
+      total: 2,
+      timestamp: new Date().toISOString(),
+      relatedRequestId: 42,
+    };
+    const evidence = { timestamp: progress.timestamp, reason: 'test' };
+    const pruning = { timestamp: progress.timestamp, domain: 'browser', reason: 'test' };
+
+    try {
+      expect(eventBus.listenerCount('tool:progress')).toBe(3);
+      expect(eventBus.listenerCount('evidence:updated')).toBe(2);
+      expect(eventBus.listenerCount('activation:domain_pruned')).toBe(2);
+      await eventBus.emit('tool:progress', progress);
+      await eventBus.emit('evidence:updated', evidence);
+      await eventBus.emit('activation:domain_pruned', pruning);
+      expect(firstMcp.server.notification).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'notifications/progress' }),
+        { relatedRequestId: 42 },
+      );
+      expect(firstMcp.server.sendResourceUpdated).toHaveBeenCalledOnce();
+      expect(firstLog).toHaveBeenCalledOnce();
+
+      await first.close();
+      await first.close();
+      expect(first.eventSubscriptionsStop).toBeNull();
+      expect(eventBus.listenerCount('tool:progress')).toBe(2);
+      expect(eventBus.listenerCount('evidence:updated')).toBe(1);
+      expect(eventBus.listenerCount('activation:domain_pruned')).toBe(1);
+      await eventBus.emit('tool:progress', progress);
+      await eventBus.emit('evidence:updated', evidence);
+      await eventBus.emit('activation:domain_pruned', pruning);
+      expect(firstMcp.server.notification).toHaveBeenCalledOnce();
+      expect(firstMcp.server.sendResourceUpdated).toHaveBeenCalledOnce();
+      expect(firstLog).toHaveBeenCalledOnce();
+      expect(secondMcp.server.notification).toHaveBeenCalledTimes(2);
+      expect(secondMcp.server.sendResourceUpdated).toHaveBeenCalledTimes(2);
+      expect(secondLog).toHaveBeenCalledTimes(2);
+      expect(externalProgress).toHaveBeenCalledTimes(2);
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+      stopExternalProgress();
+    }
+    expect(eventBus.listenerCount('tool:progress')).toBe(0);
+    expect(eventBus.listenerCount('evidence:updated')).toBe(0);
+    expect(eventBus.listenerCount('activation:domain_pruned')).toBe(0);
+  });
+
+  it('absorbs asynchronous evidence notification failures', async () => {
+    const server = new MCPServer(baseConfig);
+    const mcp = mocks.mcpInstances[0];
+    mcp.server.sendResourceUpdated.mockRejectedValueOnce(new Error('Transport closed'));
+    try {
+      await expect(
+        server.eventBus.emit('evidence:updated', {
+          timestamp: new Date().toISOString(),
+          reason: 'test',
+        }),
+      ).resolves.toBeUndefined();
+      expect(mcp.server.sendResourceUpdated).toHaveBeenCalledOnce();
+    } finally {
+      await server.close();
+    }
   });
 
   it('close shuts down detailed manager and mcp server', async () => {
