@@ -33,8 +33,8 @@ import {
 
 // ── types ───────────────────────────────────────────────────────────────────
 
-/** Maximum bytes we will buffer while waiting for one packet's terminator. */
-const MAX_PACKET_BUFFER = 0x3fff + 16;
+/** Advertised data limit plus $, #, and the two checksum characters. */
+const MAX_PACKET_BUFFER = 0x3fff + 4;
 
 export interface GdbServerConfig {
   host: string;
@@ -250,31 +250,32 @@ export class GdbRspServer extends EventEmitter {
           buffer = buffer.slice(dollarIdx);
         }
 
-        // Find the end of packet (#checksum)
+        // Enforce the same limit for incomplete and complete frames.
         const hashIdx = buffer.indexOf('#');
-        if (hashIdx < 0) {
-          // Incomplete packet — wait for more data, but never beyond the
-          // advertised packet size.
-          if (buffer.length > MAX_PACKET_BUFFER) {
-            buffer = '';
+        const packetLength = hashIdx < 0 ? buffer.length : hashIdx + 3;
+        if (packetLength > MAX_PACKET_BUFFER) {
+          buffer = hashIdx < 0 ? '' : buffer.slice(packetLength);
+          if (!this.noAckClients.has(id)) {
+            socket.write('-');
+            info.bytesSent++;
           }
+          continue;
+        }
+
+        if (hashIdx < 0 || buffer.length < packetLength) {
           break;
         }
 
-        // Need 2 more chars after # for checksum
-        if (buffer.length < hashIdx + 3) {
-          break;
-        }
-
-        const packet = buffer.slice(0, hashIdx + 3);
-        buffer = buffer.slice(hashIdx + 3);
+        const packet = buffer.slice(0, packetLength);
+        buffer = buffer.slice(packetLength);
         info.packetsReceived++;
+        const { valid } = decodeRspPacket(packet);
 
-        // Send ACK unless this client negotiated no-ack mode.
         if (!this.noAckClients.has(id)) {
-          socket.write('+');
+          socket.write(valid ? '+' : '-');
           info.bytesSent++;
         }
+        if (!valid) continue;
 
         const response = this.processPacket(packet, id);
         this.sendResponse(socket, info, response);
@@ -306,7 +307,7 @@ export class GdbRspServer extends EventEmitter {
 
   private processPacket(packet: string, clientId: number): string {
     const { data, valid } = decodeRspPacket(packet);
-    if (!valid) {
+    if (!valid || packet.length > MAX_PACKET_BUFFER) {
       return encodeRspPacket('E01');
     }
 
@@ -334,8 +335,11 @@ export class GdbRspServer extends EventEmitter {
     }
 
     // Handle qfThreadInfo / qsThreadInfo
-    if (data.startsWith('qfThreadInfo') || data.startsWith('qsThreadInfo')) {
+    if (data.startsWith('qfThreadInfo')) {
       return encodeRspPacket('m1'); // Thread 1 only
+    }
+    if (data.startsWith('qsThreadInfo')) {
+      return encodeRspPacket('l'); // No more threads
     }
 
     // Handle qC (current thread)
@@ -344,7 +348,7 @@ export class GdbRspServer extends EventEmitter {
     }
 
     // Handle qAttached
-    if (data === 'qAttached' || data === 'qAttached:1') {
+    if (['qAttached', 'qAttached:1'].includes(data)) {
       return encodeRspPacket('1'); // Attached to an existing process
     }
 
@@ -437,36 +441,39 @@ export class GdbRspServer extends EventEmitter {
   private handleReadRegisters(): string {
     const session = this.config.getSession(this.config.sessionId);
     const eng = session.emulator.engine;
-    const regHex = GDB_REG_NAMES.map((name) => {
-      try {
-        const val = eng.readRegister(name);
-        // Normalize to unsigned 64-bit: a negative or sign-bit-set value would
-        // otherwise render as "-1a2b…" and corrupt the whole `g` packet.
-        return BigInt.asUintN(64, BigInt(Math.trunc(val)))
-          .toString(16)
-          .padStart(16, '0');
-      } catch {
-        return '0000000000000000';
-      }
-    }).join('');
-    return encodeRspPacket(rleEncode(regHex));
+    try {
+      const regHex = GDB_REG_NAMES.map((name) => {
+        const value = eng.readRegisterValue?.(name) ?? eng.readRegister(name);
+        if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+          throw new Error(`Register ${name} cannot be read without losing precision`);
+        }
+        const bytes = Buffer.alloc(8);
+        bytes.writeBigUInt64LE(BigInt.asUintN(64, BigInt(value)));
+        return bytes.toString('hex');
+      }).join('');
+      return encodeRspPacket(rleEncode(regHex));
+    } catch {
+      return encodeRspPacket('E01');
+    }
   }
 
   private handleWriteRegisters(hexData: string): string {
+    if (hexData.length !== GDB_REG_NAMES.length * 16 || !/^[0-9a-fA-F]+$/.test(hexData)) {
+      return encodeRspPacket('E01');
+    }
+
     const session = this.config.getSession(this.config.sessionId);
     const eng = session.emulator.engine;
-    for (let i = 0; i < GDB_REG_NAMES.length && i * 16 + 16 <= hexData.length; i++) {
-      const chunk = hexData.slice(i * 16, i * 16 + 16);
-      try {
-        const val = parseInt(chunk, 16);
-        if (!Number.isNaN(val)) {
-          eng.writeRegister(GDB_REG_NAMES[i]!, val);
-        }
-      } catch {
-        // Skip invalid chunks.
+    try {
+      const registers = Buffer.from(hexData, 'hex');
+      for (let i = 0; i < GDB_REG_NAMES.length; i++) {
+        const value = registers.readBigUInt64LE(i * 8);
+        eng.writeRegister(GDB_REG_NAMES[i]!, value);
       }
+      return encodeRspPacket('OK');
+    } catch {
+      return encodeRspPacket('E01');
     }
-    return encodeRspPacket('OK');
   }
 
   private handleReadMemory(data: string): string {

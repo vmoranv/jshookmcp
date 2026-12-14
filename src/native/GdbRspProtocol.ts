@@ -4,8 +4,8 @@
  * Packet format: $<data>#<checksum>
  * Checksum = sum of <data> bytes, mod 256, hex-encoded (2 lowercase chars).
  *
- * Run-length encoding: * followed by a repeat count (0x20+29=77 max).
- * Example: "0* " -> 32 repeated bytes of 0x30.
+ * Run-length encoding: * followed by the additional repeat count plus 29.
+ * Example: "0* " represents four zeros (one literal plus three repeats).
  *
  * @module native/GdbRspProtocol
  */
@@ -35,15 +35,20 @@ export function computeRspChecksum(data: string): string {
 /**
  * Decode a raw GDB RSP packet: strip $ prefix and #checksum suffix.
  * Returns {data, valid} — valid=false when the packet is malformed.
- * Checksum verification is lenient — mismatches are logged but still accepted.
+ * Packets with malformed or mismatched checksums are rejected.
  */
 export function decodeRspPacket(packet: string): { data: string; valid: boolean } {
   const trimmed = packet.trim();
   if (!trimmed.startsWith('$')) return { data: '', valid: false };
+
   const hashIdx = trimmed.lastIndexOf('#');
-  if (hashIdx < 0) return { data: '', valid: false };
+  if (hashIdx < 0 || hashIdx !== trimmed.length - 3) return { data: '', valid: false };
+
+  const checksum = trimmed.slice(hashIdx + 1);
+  if (!/^[0-9a-fA-F]{2}$/.test(checksum)) return { data: '', valid: false };
+
   const data = trimmed.slice(1, hashIdx);
-  return { data, valid: true };
+  return { data, valid: computeRspChecksum(data) === checksum.toLowerCase() };
 }
 
 /** Encode a response string into an RSP packet: $<data>#<checksum>. */
@@ -53,9 +58,8 @@ export function encodeRspPacket(data: string): string {
 }
 
 /**
- * Apply RSP run-length encoding to a hex string.
- * Sequences of the same character are compressed: c*N where N = repeatCount + 29.
- * Only encodes runs of 4+ identical chars (GDB convention: min 4).
+ * Apply RSP run-length encoding to hex data, with at most 97 additional repeats.
+ * Avoid framing and acknowledgement characters in the encoded repeat count.
  */
 export function rleEncode(data: string): string {
   if (data.length < 4) return data;
@@ -64,11 +68,10 @@ export function rleEncode(data: string): string {
   while (i < data.length) {
     const ch = data[i]!;
     let run = 1;
-    while (i + run < data.length && data[i + run] === ch && run < 97) run++;
+    while (i + run < data.length && data[i + run] === ch && run < 98) run++;
+    while (run >= 4 && '#$+-'.includes(String.fromCharCode(run + 28))) run--;
     if (run >= 4) {
-      // Encode as ch * (run + 29 - 0x20), where count = repeatCount + 29
-      // GDB convention: the repeat count is offset by 29 so printable.
-      parts.push(`${ch}*${String.fromCharCode(run + 29)}`);
+      parts.push(ch + '*' + String.fromCharCode(run + 28));
       i += run;
     } else {
       parts.push(ch);
@@ -78,23 +81,27 @@ export function rleEncode(data: string): string {
   return parts.join('');
 }
 
-/**
- * Decode RSP run-length encoding.
- * * followed by a byte N means repeat the preceding character (N - 29) times.
- */
+/** Decode each RSP count as additional repetitions of the previous decoded character. */
 export function rleDecode(data: string): string {
   const parts: string[] = [];
-  let i = 0;
-  while (i < data.length) {
+  let previous = '';
+  for (let i = 0; i < data.length; i++) {
     const ch = data[i]!;
-    if (ch === '*' && i > 0 && i + 1 < data.length) {
-      const count = data.charCodeAt(i + 1) - 29;
-      const prev = parts.pop()!;
-      parts.push(prev.repeat(count));
-      i += 2;
+    if (ch === '*') {
+      const count = data.charCodeAt(++i);
+      if (
+        !previous ||
+        !Number.isInteger(count) ||
+        count < 32 ||
+        count > 126 ||
+        '#$'.includes(data[i]!)
+      ) {
+        throw new Error('Invalid RSP run-length sequence');
+      }
+      parts.push(previous.repeat(count - 29));
     } else {
       parts.push(ch);
-      i++;
+      previous = ch;
     }
   }
   return parts.join('');

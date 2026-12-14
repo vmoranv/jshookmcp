@@ -6,7 +6,9 @@
  * in the Vitest fork-pool test runner.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { Socket } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GdbRspServer,
   applyGdbMemoryWrite,
@@ -128,7 +130,7 @@ describe('GdbRspServer packet handling', () => {
     // x0..x30 + sp + pc = 33 registers, 16 hex chars each.
     expect(registers).toHaveLength(33 * 16);
     expect(registers).not.toContain('-');
-    expect(registers.slice(32 * 16)).toBe('fffffffffffffffe');
+    expect(registers.slice(32 * 16)).toBe('feffffffffffffff');
   });
 
   it('answers Z0/z0 with an unsupported-packet empty response, not OK', () => {
@@ -142,6 +144,199 @@ describe('GdbRspServer packet handling', () => {
 
     expect(proc('Z0,1000,1')).toBe('');
     expect(proc('z0,1000,1')).toBe('');
+  });
+});
+
+describe('GdbRspServer register validation', () => {
+  let engine: GdbEmulatorEngine;
+  let srv: GdbRspServer;
+
+  beforeEach(() => {
+    engine = {
+      readRegister: vi.fn(() => 0),
+      writeRegister: vi.fn(),
+      readMemory: () => new Uint8Array(0),
+    };
+    srv = new GdbRspServer({
+      host: '127.0.0.1',
+      port: 0,
+      sessionId: 'register-session',
+      getSession: () => ({
+        id: 'register-session',
+        emulator: { engine },
+        createdAt: 0,
+        lastUsedAt: 0,
+      }),
+    });
+  });
+
+  function process(data: string): string {
+    return decodeRspPacket(
+      (srv as unknown as { processPacket: (packet: string, id: number) => string }).processPacket(
+        encodeRspPacket(data),
+        1,
+      ),
+    ).data;
+  }
+
+  it.each(['', '0'.repeat(33 * 16 - 1), '0'.repeat(33 * 16 + 1), '0'.repeat(33 * 16 - 1) + 'z'])(
+    'rejects malformed register data before writing any register',
+    (payload) => {
+      expect(process('G' + payload)).toBe('E01');
+      expect(engine.writeRegister).not.toHaveBeenCalled();
+    },
+  );
+
+  it('writes all registers with exact 64-bit values', () => {
+    const values = [
+      'ffffffffffffffff',
+      'f0debc9a78563412',
+      ...Array<string>(31).fill('0000000000000000'),
+    ];
+
+    expect(process('G' + values.join(''))).toBe('OK');
+    expect(engine.writeRegister).toHaveBeenCalledTimes(33);
+    expect(engine.writeRegister).toHaveBeenNthCalledWith(1, 'x0', 0xffffffffffffffffn);
+    expect(engine.writeRegister).toHaveBeenNthCalledWith(2, 'x1', 0x123456789abcdef0n);
+    expect(engine.writeRegister).toHaveBeenLastCalledWith('pc', 0n);
+  });
+
+  it('reports a register write failure', () => {
+    engine.writeRegister = vi.fn(() => {
+      throw new Error('Register is unavailable');
+    });
+
+    expect(process('G' + '0'.repeat(33 * 16))).toBe('E01');
+  });
+
+  it('uses exact integer reads when available', () => {
+    engine.readRegisterValue = vi.fn((name) =>
+      name === 'pc' ? 0x123456789abcdef0n : 0xffffffffffffffffn,
+    );
+
+    const registers = rleDecode(process('g'));
+    expect(registers).toHaveLength(33 * 16);
+    expect(registers.slice(0, 16)).toBe('ffffffffffffffff');
+    expect(registers.slice(32 * 16)).toBe('f0debc9a78563412');
+    expect(engine.readRegister).not.toHaveBeenCalled();
+  });
+
+  it.each([Number.MAX_SAFE_INTEGER + 1, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects number reads that cannot represent an exact integer',
+    (value) => {
+      engine.readRegister = vi.fn(() => value);
+      expect(process('g')).toBe('E01');
+    },
+  );
+
+  it('reports a register read failure', () => {
+    engine.readRegister = vi.fn(() => {
+      throw new Error('Register is unavailable');
+    });
+
+    expect(process('g')).toBe('E01');
+  });
+});
+
+describe('GdbRspServer stream validation', () => {
+  let srv: GdbRspServer;
+  let socket: EventEmitter;
+  let writes: string[];
+  let internal: {
+    handleConnection(socket: Socket): void;
+    processPacket(packet: string, clientId: number): string;
+  };
+
+  beforeEach(() => {
+    srv = new GdbRspServer({
+      host: '127.0.0.1',
+      port: 0,
+      sessionId: 'stream-session',
+      getSession: () => mockSession,
+    });
+    writes = [];
+    socket = Object.assign(new EventEmitter(), {
+      remoteAddress: '127.0.0.1',
+      remotePort: 12345,
+      write: vi.fn((chunk: Buffer | string) => {
+        writes.push(chunk.toString());
+        return true;
+      }),
+    });
+    internal = srv as unknown as typeof internal;
+    internal.handleConnection(socket as unknown as Socket);
+  });
+
+  afterEach(() => {
+    socket.emit('close');
+  });
+
+  it('NAKs checksum failures without dispatching and accepts the next valid packet', () => {
+    const dispatch = vi.spyOn(internal, 'processPacket');
+
+    socket.emit('data', Buffer.from('$?#00' + encodeRspPacket('?')));
+
+    expect(writes).toEqual(['-', '+', encodeRspPacket('S05')]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(encodeRspPacket('?'), 1);
+  });
+
+  it('rejects a complete oversized packet before dispatch and processes the following packet', () => {
+    const dispatch = vi.spyOn(internal, 'processPacket');
+    const oversized = encodeRspPacket('q'.repeat(0x4000));
+
+    socket.emit('data', Buffer.from(oversized + encodeRspPacket('?')));
+
+    expect(writes).toEqual(['-', '+', encodeRspPacket('S05')]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops an oversized incomplete packet and recovers at the next packet start', () => {
+    const dispatch = vi.spyOn(internal, 'processPacket');
+
+    socket.emit('data', Buffer.from('$' + 'q'.repeat(0x4004)));
+    expect(writes).toEqual(['-']);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    socket.emit('data', Buffer.from('#00' + encodeRspPacket('?')));
+
+    expect(writes).toEqual(['-', '+', encodeRspPacket('S05')]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts the advertised maximum payload split across checksum bytes', () => {
+    const dispatch = vi.spyOn(internal, 'processPacket');
+    const packet = encodeRspPacket('q'.repeat(0x3fff));
+
+    socket.emit('data', Buffer.from(packet.slice(0, -1)));
+    expect(writes).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    socket.emit('data', Buffer.from(packet.slice(-1)));
+
+    expect(writes).toEqual(['+', encodeRspPacket('')]);
+    expect(dispatch).toHaveBeenCalledWith(packet, 1);
+  });
+
+  it('suppresses ACKs and NAKs after no-ack negotiation', () => {
+    socket.emit('data', Buffer.from(encodeRspPacket('QStartNoAckMode')));
+    expect(writes).toEqual(['+', encodeRspPacket('OK')]);
+    writes.length = 0;
+    const dispatch = vi.spyOn(internal, 'processPacket');
+
+    socket.emit(
+      'data',
+      Buffer.from('$?#00' + encodeRspPacket('q'.repeat(0x4000)) + encodeRspPacket('?')),
+    );
+
+    expect(writes).toEqual([encodeRspPacket('S05')]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('also rejects oversized packets at the direct dispatch boundary', () => {
+    expect(
+      decodeRspPacket(internal.processPacket(encodeRspPacket('q'.repeat(0x4000)), 1)).data,
+    ).toBe('E01');
   });
 });
 
