@@ -24,7 +24,7 @@
  *
  * - ONLY disables anti-cheat callbacks (filtered by driver description)
  * - NEVER touches Windows system callbacks (PROTECTED_DRIVER_PATTERNS)
- * - Watchdog timer auto-restores callbacks after N seconds if jshookmcp crashes
+ * - Watchdog attempts restoration after N seconds while the event loop is running
  * - Restore point is created before any modification
  *
  * # Prerequisites
@@ -77,6 +77,9 @@ export interface KernelMemoryInterface {
 
   /** Get the base address of ntoskrnl.exe in kernel space. */
   getKernelBase(): bigint;
+
+  /** Keep the memory primitive available until active callbacks have been restored. */
+  registerBeforeUnload?(restore: () => Promise<void>): () => void;
 }
 
 /** A single callback entry found in a kernel callback array. */
@@ -179,42 +182,62 @@ export class KernelCallbackManager {
   private readonly kernel: KernelMemoryInterface;
   private readonly knownArrays: ResolvedCallbackArray[] = [];
   private activeRestorePoint: CallbackRestorePoint | null = null;
-  private shutdownRegistered = false;
+  private readonly signalRestoreHandlers = new Map<NodeJS.Signals, () => void>();
+  private exitWarningHandler: (() => void) | undefined;
+  private disableOperation: Promise<void> | undefined;
+  private unregisterBeforeUnload: (() => void) | undefined;
+  private readonly restoredEntries = new WeakSet<RestoredCallbackEntry>();
+  private readonly restoreOperations = new WeakMap<CallbackRestorePoint, Promise<void>>();
 
   constructor(kernel: KernelMemoryInterface) {
     this.kernel = kernel;
   }
 
   /**
-   * Register process-level handlers to restore callbacks on graceful shutdown.
-   *
-   * WARNING: These handlers only fire on NORMAL process exit (SIGTERM, SIGINT,
-   * clean exit).  A HARD crash (BSOD, EDR process kill, power loss) will NOT
-   * trigger these — in that case the kernel callbacks remain disabled until
-   * the next reboot.  This is an inherent limitation of in-process watchdog
-   * timers.
-   *
-   * As a partial mitigation, call detectStaleDisables() after kernel R/W is
-   * re-established on the next session to identify stale zeroed callbacks.
+   * Attempt asynchronous restoration on SIGTERM/SIGINT. Callers must await
+   * restoreCallbacks() before process exit; the synchronous exit event cannot
+   * complete kernel I/O. Hard termination also bypasses these handlers.
    */
   private registerProcessHandlers(): void {
-    if (this.shutdownRegistered) return;
-    this.shutdownRegistered = true;
-
-    const restore = () => {
+    if (this.signalRestoreHandlers.size > 0) return;
+    for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+      const handler = () => {
+        const restorePoint = this.activeRestorePoint;
+        if (!restorePoint) return;
+        logger.warn('[KernelCallbackManager] Auto-restoring callbacks on process signal');
+        void this.restoreCallbacksSilent(restorePoint)
+          .then(() => {
+            // This handler is removed by restoration before the signal is re-delivered.
+            process.kill(process.pid, signal);
+          })
+          .catch((err: unknown) => {
+            logger.error('[KernelCallbackManager] Shutdown restore failed: ' + String(err));
+            process.off(signal, handler);
+            this.signalRestoreHandlers.delete(signal);
+            process.kill(process.pid, signal);
+          });
+      };
+      this.signalRestoreHandlers.set(signal, handler);
+      process.on(signal, handler);
+    }
+    this.exitWarningHandler = () => {
       if (this.activeRestorePoint) {
-        logger.warn('[KernelCallbackManager] Auto-restoring callbacks on process exit');
-        try {
-          this.restoreCallbacksSilent(this.activeRestorePoint);
-        } catch (err) {
-          logger.error(`[KernelCallbackManager] Shutdown restore failed: ${String(err)}`);
-        }
+        logger.error(
+          '[KernelCallbackManager] Process exiting with callbacks pending restoration; ' +
+            'await restoreCallbacks() before exit',
+        );
       }
     };
+    process.on('exit', this.exitWarningHandler);
+  }
 
-    process.on('exit', restore);
-    process.on('SIGTERM', restore);
-    process.on('SIGINT', restore);
+  private unregisterProcessHandlers(): void {
+    if (this.exitWarningHandler) process.off('exit', this.exitWarningHandler);
+    for (const [signal, handler] of this.signalRestoreHandlers) {
+      process.off(signal, handler);
+    }
+    this.signalRestoreHandlers.clear();
+    this.exitWarningHandler = undefined;
   }
 
   // ── Public API ──
@@ -296,10 +319,35 @@ export class KernelCallbackManager {
   ): Promise<CallbackRestorePoint> {
     this.ensureArraysResolved();
 
-    if (this.activeRestorePoint !== null) {
+    if (this.activeRestorePoint !== null || this.disableOperation) {
       throw new Error('A restore point is already active — call restoreCallbacks() first');
     }
+    let complete!: () => void;
+    this.disableOperation = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    const disabling = this.disableOperation;
+    try {
+      this.unregisterBeforeUnload = this.kernel.registerBeforeUnload?.(async () => {
+        await disabling;
+        const restorePoint = this.activeRestorePoint;
+        if (restorePoint) await this.restoreCallbacksSilent(restorePoint);
+      });
+      return await this.disableCallbacksCore(filter, watchdogMs);
+    } finally {
+      this.disableOperation = undefined;
+      complete();
+      if (!this.activeRestorePoint) {
+        this.unregisterBeforeUnload?.();
+        this.unregisterBeforeUnload = undefined;
+      }
+    }
+  }
 
+  private async disableCallbacksCore(
+    filter: CallbackFilter,
+    watchdogMs: number,
+  ): Promise<CallbackRestorePoint> {
     const allEntries = await this.enumerateCallbacks();
     const maxCallbacks = filter.maxCallbacks ?? MAX_CALLBACKS_PER_OPERATION;
 
@@ -310,11 +358,7 @@ export class KernelCallbackManager {
       throw new Error('No callbacks matched the filter criteria');
     }
 
-    // Register process-level shutdown handlers for graceful restore
-    this.registerProcessHandlers();
-
-    // Create restore point with saved state
-    const restoredEntries: RestoredCallbackEntry[] = [];
+    const restorePoint: CallbackRestorePoint = { timestamp: Date.now(), entries: [] };
 
     for (const entry of targets) {
       // Re-read the current value (paranoid — in case it changed)
@@ -342,10 +386,9 @@ export class KernelCallbackManager {
         continue;
       }
 
-      restoredEntries.push({
-        entry,
-        originalValue: currentValue,
-      });
+      restorePoint.entries.push({ entry, originalValue: currentValue });
+      // Publish recovery state before a write that may partially succeed and reject.
+      this.activateRestorePoint(restorePoint, watchdogMs);
 
       // Write NULL to disable the callback
       await this.kernel.writePointer(entry.callbackPtrAddress, NULL_POINTER);
@@ -357,7 +400,7 @@ export class KernelCallbackManager {
       );
     }
 
-    if (restoredEntries.length === 0) {
+    if (restorePoint.entries.length === 0) {
       throw new Error(
         'All target callbacks failed address-range verification. ' +
           'The callback offsets may be incorrect for this Windows build. ' +
@@ -365,24 +408,22 @@ export class KernelCallbackManager {
       );
     }
 
-    const restorePoint: CallbackRestorePoint = {
-      timestamp: Date.now(),
-      entries: restoredEntries,
-    };
+    return restorePoint;
+  }
 
-    // Start watchdog timer
+  private activateRestorePoint(restorePoint: CallbackRestorePoint, watchdogMs: number): void {
+    if (this.activeRestorePoint === restorePoint) return;
+    this.activeRestorePoint = restorePoint;
+    this.registerProcessHandlers();
     if (watchdogMs > 0) {
       restorePoint.watchdogTimer = setTimeout(() => {
-        logger.warn(
-          '[KernelCallbackManager] WATCHDOG: auto-restoring callbacks ' +
-            `after ${watchdogMs}ms timeout`,
-        );
-        this.restoreCallbacksSilent(restorePoint);
+        logger.warn('[KernelCallbackManager] WATCHDOG: auto-restoring callbacks');
+        void this.restoreCallbacksSilent(restorePoint).catch((err: unknown) => {
+          logger.error(`[KernelCallbackManager] Watchdog restore failed: ${String(err)}`);
+        });
       }, watchdogMs);
+      restorePoint.watchdogTimer.unref();
     }
-
-    this.activeRestorePoint = restorePoint;
-    return restorePoint;
   }
 
   /**
@@ -468,11 +509,15 @@ export class KernelCallbackManager {
    * Scan for stale (zeroed) callback entries that may have been left disabled
    * by a previous crashed session.
    *
-   * When the MCP server crashes, the watchdog setTimeout does not fire and
-   * callbacks remain zeroed in kernel memory.  This method scans resolved
-   * arrays for anti-cheat callbacks whose function pointer is NULL and logs
-   * warnings.  The original values are lost — the user must reboot to restore
-   * them, or re-register the callbacks manually.
+   * Graceful SIGINT/SIGTERM cleanup attempts restoration while this process and
+   * its kernel R/W handle remain available; that attempt is not a hard guarantee.
+   * A crash or hard termination (for example SIGKILL) skips cleanup and the
+   * in-process watchdog. Callbacks may remain zeroed in kernel memory.
+   *
+   * This method only detects and reports zeroed entries after arrays are resolved.
+   * It cannot recover original callback values after restart, and deliberately
+   * does not write guessed or stale addresses into kernel memory. Recovery then
+   * requires rebooting or manually re-registering the callbacks.
    *
    * Call this AFTER resolveArrays() and AFTER the kernel R/W primitive is
    * confirmed active.
@@ -904,28 +949,46 @@ export class KernelCallbackManager {
 
   // ── Private: Restore Logic ──
 
-  private async restoreCallbacksSilent(restorePoint: CallbackRestorePoint): Promise<void> {
-    // Cancel watchdog
+  private restoreCallbacksSilent(restorePoint: CallbackRestorePoint): Promise<void> {
+    const pending = this.restoreOperations.get(restorePoint);
+    if (pending) return pending;
+    const operation = this.restoreSavedEntries(restorePoint).finally(() => {
+      this.restoreOperations.delete(restorePoint);
+    });
+    this.restoreOperations.set(restorePoint, operation);
+    return operation;
+  }
+
+  private async restoreSavedEntries(restorePoint: CallbackRestorePoint): Promise<void> {
+    // A late disable write must finish before restoration can release recovery state.
+    if (this.disableOperation) await this.disableOperation;
     if (restorePoint.watchdogTimer) {
       clearTimeout(restorePoint.watchdogTimer);
       restorePoint.watchdogTimer = undefined;
     }
 
-    // Restore each callback
-    for (const { entry, originalValue } of restorePoint.entries) {
+    const failures: unknown[] = [];
+    for (const saved of restorePoint.entries) {
+      if (this.restoredEntries.has(saved)) continue;
       try {
-        await this.kernel.writePointer(entry.callbackPtrAddress, originalValue);
+        await this.kernel.writePointer(saved.entry.callbackPtrAddress, saved.originalValue);
+        this.restoredEntries.add(saved);
       } catch (err) {
+        failures.push(err);
         logger.error(
-          `[KernelCallbackManager] Failed to restore ${entry.arrayName}[${entry.index}]: ` +
+          `[KernelCallbackManager] Failed to restore ${saved.entry.arrayName}[${saved.entry.index}]: ` +
             String(err),
         );
       }
     }
-
-    // Clear active restore point
+    if (failures.length > 0) {
+      throw new AggregateError(failures, 'Failed to restore kernel callbacks; retry restoration');
+    }
     if (this.activeRestorePoint === restorePoint) {
       this.activeRestorePoint = null;
+      this.unregisterBeforeUnload?.();
+      this.unregisterBeforeUnload = undefined;
+      this.unregisterProcessHandlers();
     }
   }
 
@@ -1268,6 +1331,7 @@ function createByovdKernelInterface(
   }
 
   return {
+    registerBeforeUnload: (restore) => byovdManager.registerBeforeUnload(restore),
     isActive: () => byovdManager.isActive(),
 
     getKernelBase: () => {

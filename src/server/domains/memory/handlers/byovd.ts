@@ -11,6 +11,7 @@
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import { argEnum, argStringRequired } from '@server/domains/shared/parse-args';
 import { BYOVD_ENABLED } from '@src/constants';
+import type { CallbackRestorePoint, KernelCallbackManager } from '@native/byovd';
 
 const BYOVD_ACTIONS: ReadonlySet<
   | 'list'
@@ -36,225 +37,267 @@ const BYOVD_ACTIONS: ReadonlySet<
  * In-memory store for callback restore points so they survive
  * across MCP tool calls within the same server lifetime.
  */
-const restorePointStore = new Map<string, import('@native/byovd').CallbackRestorePoint>();
+const restorePointStore = new Map<
+  string,
+  { manager: KernelCallbackManager; restorePoint: CallbackRestorePoint }
+>();
+let lifecycleOperation: Promise<unknown> = Promise.resolve();
+
+function withByovdLifecycle<T>(operation: () => Promise<T>): Promise<T> {
+  const result = lifecycleOperation.then(operation);
+  lifecycleOperation = result.catch(() => undefined);
+  return result;
+}
+
+function saveRestorePoint(
+  manager: KernelCallbackManager,
+  restorePoint: CallbackRestorePoint,
+): string {
+  const restoreId = `byovd_restore_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  restorePointStore.set(restoreId, { manager, restorePoint });
+  return restoreId;
+}
+
+async function restoreOwnedCallbacks(): Promise<void> {
+  for (const [restoreId, { manager, restorePoint }] of restorePointStore) {
+    await manager.restoreCallbacks(restorePoint);
+    restorePointStore.delete(restoreId);
+  }
+}
 
 export class ByovdHandlers {
   /** Handle memory_byovd tool: list, load, unload, status, callbacks, disable_callbacks, restore_callbacks, detect_stale. */
   async handleByovd(args: Record<string, unknown>): Promise<unknown> {
-    return handleSafe(async () => {
-      const action = argEnum(args, 'action', BYOVD_ACTIONS);
+    return handleSafe(() =>
+      withByovdLifecycle(async () => {
+        const action = argEnum(args, 'action', BYOVD_ACTIONS);
 
-      // Lazy-load ByovdManager (Win32 + koffi dependency)
-      const { byovdManager } = await import('@native/byovd');
+        // Lazy-load ByovdManager (Win32 + koffi dependency)
+        const { byovdManager } = await import('@native/byovd');
 
-      switch (action) {
-        case 'list': {
-          const drivers = byovdManager.listDrivers();
-          return {
-            total: drivers.length,
-            drivers,
-            enabled: BYOVD_ENABLED,
-            active: byovdManager.isActive(),
-          };
-        }
-
-        case 'load': {
-          const driverName = argStringRequired(args, 'driverName');
-          const result = await byovdManager.loadDriver(driverName);
-          if (!result.success) {
-            return { success: false, error: result.error };
+        switch (action) {
+          case 'list': {
+            const drivers = byovdManager.listDrivers();
+            return {
+              total: drivers.length,
+              drivers,
+              enabled: BYOVD_ENABLED,
+              active: byovdManager.isActive(),
+            };
           }
-          const status = byovdManager.getStatus();
-          return { success: true, message: `Driver "${driverName}" loaded`, status };
-        }
 
-        case 'unload': {
-          if (args.driverName !== undefined) {
-            // Only unload if the active driver matches
-            if (!byovdManager.isActive()) {
-              return { success: false, error: 'No driver is currently loaded' };
+          case 'load': {
+            const driverName = argStringRequired(args, 'driverName');
+            const result = await byovdManager.loadDriver(driverName);
+            if (!result.success) {
+              return { success: false, error: result.error };
             }
-            const activeName = byovdManager.getActiveDriver()?.driver.name;
-            const reqName = argStringRequired(args, 'driverName');
-            if (activeName !== reqName) {
+            const status = byovdManager.getStatus();
+            return { success: true, message: `Driver "${driverName}" loaded`, status };
+          }
+
+          case 'unload': {
+            if (args.driverName !== undefined) {
+              // Only unload if the active driver matches
+              if (!byovdManager.isActive()) {
+                return { success: false, error: 'No driver is currently loaded' };
+              }
+              const activeName = byovdManager.getActiveDriver()?.driver.name;
+              const reqName = argStringRequired(args, 'driverName');
+              if (activeName !== reqName) {
+                return {
+                  success: false,
+                  error: `Active driver is "${activeName}", not "${reqName}"`,
+                };
+              }
+            }
+            await restoreOwnedCallbacks();
+            const result = await byovdManager.unloadDriver();
+            if (!result.success) {
+              return { success: false, error: result.error };
+            }
+            return { success: true, message: 'Driver unloaded' };
+          }
+
+          case 'status': {
+            const status = byovdManager.getStatus();
+            if (!status.active && !status.enabled) {
               return {
-                success: false,
-                error: `Active driver is "${activeName}", not "${reqName}"`,
+                ...status,
+                hint: 'BYOVD is disabled. Set JSHOOK_BYOVD_ENABLE=1 and run as Administrator on Windows to enable.',
               };
             }
+            return status;
           }
-          const result = await byovdManager.unloadDriver();
-          if (!result.success) {
-            return { success: false, error: result.error };
-          }
-          return { success: true, message: 'Driver unloaded' };
-        }
 
-        case 'status': {
-          const status = byovdManager.getStatus();
-          if (!status.active && !status.enabled) {
+          // ── Kernel Callback Operations ──
+
+          case 'callbacks': {
+            if (!byovdManager.isActive()) {
+              return {
+                success: false,
+                error:
+                  'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
+              };
+            }
+
+            // Lazy-import KernelCallbackManager (heavy, only when needed)
+            const { KernelCallbackManager } = await import('@native/byovd');
+            const mgr = await KernelCallbackManager.createForByovd(byovdManager);
+
+            await mgr.resolveArrays();
+            const entries = await mgr.enumerateCallbacks();
+
+            const antiCheatEntries = entries.filter((e) => e.isAntiCheat);
+            const protectedEntries = entries.filter((e) => e.isProtected);
+            const resolvedArrays = mgr.getResolvedArrays();
+
             return {
-              ...status,
-              hint: 'BYOVD is disabled. Set JSHOOK_BYOVD_ENABLE=1 and run as Administrator on Windows to enable.',
-            };
-          }
-          return status;
-        }
-
-        // ── Kernel Callback Operations ──
-
-        case 'callbacks': {
-          if (!byovdManager.isActive()) {
-            return {
-              success: false,
-              error:
-                'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
-            };
-          }
-
-          // Lazy-import KernelCallbackManager (heavy, only when needed)
-          const { KernelCallbackManager } = await import('@native/byovd');
-          const mgr = await KernelCallbackManager.createForByovd(byovdManager);
-
-          await mgr.resolveArrays();
-          const entries = await mgr.enumerateCallbacks();
-
-          const antiCheatEntries = entries.filter((e) => e.isAntiCheat);
-          const protectedEntries = entries.filter((e) => e.isProtected);
-          const resolvedArrays = mgr.getResolvedArrays();
-
-          return {
-            success: true,
-            totalCallbacks: entries.length,
-            antiCheatCallbacks: antiCheatEntries.length,
-            protectedCallbacks: protectedEntries.length,
-            resolvedArrays: resolvedArrays.length,
-            arrayNames: resolvedArrays.map((a) => a.name),
-            callbacks: entries.map((e) => ({
-              arrayName: e.arrayName,
-              index: e.index,
-              driverDescription: e.driverDescription,
-              isAntiCheat: e.isAntiCheat,
-              isProtected: e.isProtected,
-              callbackFunction: `0x${e.callbackFunction.toString(16)}`,
-            })),
-            warning:
-              'Enumerating kernel callbacks is a read-only operation. ' +
-              'DANGEROUS: disabling kernel callbacks can destabilize the system. ' +
-              'Windows system callbacks are NEVER disabled — only anti-cheat driver callbacks are targeted.',
-          };
-        }
-
-        case 'disable_callbacks': {
-          if (!byovdManager.isActive()) {
-            return {
-              success: false,
-              error:
-                'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
+              success: true,
+              totalCallbacks: entries.length,
+              antiCheatCallbacks: antiCheatEntries.length,
+              protectedCallbacks: protectedEntries.length,
+              resolvedArrays: resolvedArrays.length,
+              arrayNames: resolvedArrays.map((a) => a.name),
+              callbacks: entries.map((e) => ({
+                arrayName: e.arrayName,
+                index: e.index,
+                driverDescription: e.driverDescription,
+                isAntiCheat: e.isAntiCheat,
+                isProtected: e.isProtected,
+                callbackFunction: `0x${e.callbackFunction.toString(16)}`,
+              })),
+              warning:
+                'Enumerating kernel callbacks is a read-only operation. ' +
+                'DANGEROUS: disabling kernel callbacks can destabilize the system. ' +
+                'Windows system callbacks are NEVER disabled — only anti-cheat driver callbacks are targeted.',
             };
           }
 
-          const { KernelCallbackManager } = await import('@native/byovd');
-          const mgr = await KernelCallbackManager.createForByovd(byovdManager);
+          case 'disable_callbacks': {
+            if (!byovdManager.isActive()) {
+              return {
+                success: false,
+                error:
+                  'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
+              };
+            }
 
-          await mgr.resolveArrays();
+            const { KernelCallbackManager } = await import('@native/byovd');
+            const mgr = await KernelCallbackManager.createForByovd(byovdManager);
 
-          const onlyAntiCheat = args.onlyAntiCheat !== false; // default true
-          const driverPattern =
-            typeof args.driverPattern === 'string' ? args.driverPattern : undefined;
+            await mgr.resolveArrays();
+            return this.disableOwnedCallbacks(args, mgr);
+          }
 
-          const restorePoint = await mgr.disableCallbacks({
-            onlyAntiCheat,
-            driverPattern,
-            maxCallbacks: typeof args.maxCallbacks === 'number' ? args.maxCallbacks : 128,
-          });
+          case 'restore_callbacks': {
+            if (!byovdManager.isActive()) {
+              return {
+                success: false,
+                error:
+                  'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
+              };
+            }
 
-          const restoreId = `byovd_restore_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-          restorePointStore.set(restoreId, restorePoint);
+            const restoreId = argStringRequired(args, 'restoreId');
+            const saved = restorePointStore.get(restoreId);
+            if (!saved) {
+              return {
+                success: false,
+                error: `Restore point "${restoreId}" not found. It may have already been restored or expired.`,
+              };
+            }
 
-          return {
-            success: true,
-            restoreId,
-            disabledCount: restorePoint.entries.length,
-            disabledCallbacks: restorePoint.entries.map((e) => ({
-              arrayName: e.entry.arrayName,
-              index: e.entry.index,
-              driverDescription: e.entry.driverDescription,
-              originalFunction: `0x${e.originalValue.toString(16)}`,
-            })),
-            warning:
-              'Callbacks are now disabled. Call restore_callbacks with the restoreId to re-enable them. ' +
-              'A watchdog timer will auto-restore after 30 seconds if the server is still running. ' +
-              'If the server crashes, callbacks will remain disabled until next reboot — use detect_stale to find them.',
-          };
-        }
+            const { manager, restorePoint } = saved;
+            await manager.restoreCallbacks(restorePoint);
+            restorePointStore.delete(restoreId);
 
-        case 'restore_callbacks': {
-          if (!byovdManager.isActive()) {
             return {
-              success: false,
-              error:
-                'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
+              success: true,
+              message: `Restored ${restorePoint.entries.length} callback(s)`,
+              restoredCount: restorePoint.entries.length,
             };
           }
 
-          const restoreId = argStringRequired(args, 'restoreId');
-          const restorePoint = restorePointStore.get(restoreId);
-          if (!restorePoint) {
+          case 'detect_stale': {
+            if (!byovdManager.isActive()) {
+              return {
+                success: false,
+                error:
+                  'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
+              };
+            }
+
+            const { KernelCallbackManager } = await import('@native/byovd');
+            const mgr = await KernelCallbackManager.createForByovd(byovdManager);
+
+            await mgr.resolveArrays();
+            const staleEntries = await mgr.detectStaleDisables();
+
             return {
-              success: false,
-              error: `Restore point "${restoreId}" not found. It may have already been restored or expired.`,
+              success: true,
+              staleCount: staleEntries.length,
+              staleCallbacks: staleEntries.map((e) => ({
+                arrayName: e.arrayName,
+                index: e.index,
+                driverDescription: e.driverDescription,
+              })),
+              warning:
+                staleEntries.length > 0
+                  ? 'Found stale (zeroed) callback entries from a likely crashed previous session. ' +
+                    'Original callback values are lost — reboot to restore kernel callback state.'
+                  : undefined,
             };
           }
 
-          const { KernelCallbackManager } = await import('@native/byovd');
-          const mgr = await KernelCallbackManager.createForByovd(byovdManager);
-
-          await mgr.restoreCallbacks(restorePoint);
-          restorePointStore.delete(restoreId);
-
-          return {
-            success: true,
-            message: `Restored ${restorePoint.entries.length} callback(s)`,
-            restoredCount: restorePoint.entries.length,
-          };
+          default:
+            return { success: false, error: `Unknown action: ${action}` };
         }
+      }),
+    );
+  }
 
-        case 'detect_stale': {
-          if (!byovdManager.isActive()) {
-            return {
-              success: false,
-              error:
-                'No BYOVD driver is loaded. Load a physical-memory driver first (action=load).',
-            };
-          }
-
-          const { KernelCallbackManager } = await import('@native/byovd');
-          const mgr = await KernelCallbackManager.createForByovd(byovdManager);
-
-          await mgr.resolveArrays();
-          const staleEntries = await mgr.detectStaleDisables();
-
-          return {
-            success: true,
-            staleCount: staleEntries.length,
-            staleCallbacks: staleEntries.map((e) => ({
-              arrayName: e.arrayName,
-              index: e.index,
-              driverDescription: e.driverDescription,
-            })),
-            warning:
-              staleEntries.length > 0
-                ? 'Found stale (zeroed) callback entries from a likely crashed previous session. ' +
-                  'Original callback values are lost — reboot to restore kernel callback state.'
-                : undefined,
-          };
-        }
-
-        default:
-          return { success: false, error: `Unknown action: ${action}` };
+  private async disableOwnedCallbacks(args: Record<string, unknown>, mgr: KernelCallbackManager) {
+    let restorePoint: CallbackRestorePoint;
+    try {
+      restorePoint = await mgr.disableCallbacks({
+        onlyAntiCheat: args.onlyAntiCheat !== false,
+        driverPattern: typeof args.driverPattern === 'string' ? args.driverPattern : undefined,
+        maxCallbacks: typeof args.maxCallbacks === 'number' ? args.maxCallbacks : 128,
+      });
+    } catch (error) {
+      const partial = mgr.getActiveRestorePoint();
+      if (!partial) throw error;
+      try {
+        await mgr.restoreCallbacks(partial);
+      } catch (restoreError) {
+        return {
+          success: false,
+          error: String(error),
+          restoreError: String(restoreError),
+          restoreId: saveRestorePoint(mgr, partial),
+          disabledCount: partial.entries.length,
+          warning:
+            'Partial disable rollback failed. Retry restore_callbacks before unloading the driver.',
+        };
       }
-    });
+      throw error;
+    }
+    return {
+      success: true,
+      restoreId: saveRestorePoint(mgr, restorePoint),
+      disabledCount: restorePoint.entries.length,
+      disabledCallbacks: restorePoint.entries.map((e) => ({
+        arrayName: e.entry.arrayName,
+        index: e.entry.index,
+        driverDescription: e.entry.driverDescription,
+        originalFunction: `0x${e.originalValue.toString(16)}`,
+      })),
+      warning:
+        'Callbacks are now disabled. Call restore_callbacks with the restoreId to re-enable them. ' +
+        'A watchdog timer will attempt restoration after 30 seconds while the server is running. ' +
+        'If the server crashes, callbacks may remain disabled until reboot — use detect_stale to find them.',
+    };
   }
 
   /** Handle memory_byovd_scan tool: scan for loaded vulnerable drivers. */

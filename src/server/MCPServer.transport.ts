@@ -4,6 +4,7 @@ import type { Socket } from 'node:net';
 import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import {
+  BYOVD_ENABLED,
   HTTP_CAPACITY_RETRY_AFTER_MS,
   MCP_BROWSER_FLEET_LEASE_TTL_MS,
   MCP_BROWSER_FLEET_MAX_LOCAL_LEASES,
@@ -643,6 +644,7 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
     }
 
     await closeDomainInstances(getInst, ctx);
+    await unloadByovdOnShutdown();
 
     ctx.consoleMonitor = undefined;
     ctx.runtimeInspector = undefined;
@@ -770,6 +772,19 @@ async function flushToolTracesOnShutdown(ctx: MCPServerContext): Promise<void> {
   }
   if (ctx.toolTraceRecorder === recorder) {
     ctx.toolTraceRecorder = null;
+  }
+}
+
+async function unloadByovdOnShutdown(): Promise<void> {
+  try {
+    if (!BYOVD_ENABLED) return;
+    // Direct import keeps callback recovery independent of domain activation.
+    const { byovdManager } = await import('@native/byovd/ByovdManager');
+    if (!byovdManager.isActive()) return;
+    const result = await byovdManager.unloadDriver();
+    if (!result.success) throw new Error(result.error ?? 'Failed to unload BYOVD driver');
+  } catch (error) {
+    logger.error('BYOVD cleanup failed; driver recovery may still be required:', error);
   }
 }
 

@@ -277,6 +277,10 @@ export class ByovdManager {
   private active: ByovdActiveDriver | null = null;
   private rateLimiter = new IoctlRateLimiter(BYOVD_MAX_IOCTL_PER_SEC);
   private unloaded = false;
+  private readonly beforeUnload = new Set<() => Promise<void>>();
+  private unloadOperation: Promise<{ success: boolean; error?: string }> | undefined;
+  private driverStopped = false;
+  private serviceDeleted = false;
 
   /** Check if BYOVD is available on this system. */
   checkAvailability(): { available: boolean; reason?: string } {
@@ -550,7 +554,8 @@ export class ByovdManager {
         loadedAt: Date.now(),
       };
 
-      // Register shutdown handler
+      this.driverStopped = false;
+      this.serviceDeleted = false;
       this.registerShutdown();
 
       logger.info(
@@ -854,42 +859,69 @@ export class ByovdManager {
   /**
    * Unload the active BYOVD driver and clean up all handles.
    */
+  registerBeforeUnload(restore: () => Promise<void>): () => void {
+    if (this.unloadOperation) throw new Error('BYOVD driver unload is in progress');
+    this.beforeUnload.add(restore);
+    return () => {
+      this.beforeUnload.delete(restore);
+    };
+  }
+
   async unloadDriver(): Promise<{ success: boolean; error?: string }> {
-    if (!this.active) {
-      return { success: false, error: 'No BYOVD driver loaded' };
-    }
-
-    const { driver, deviceHandle, serviceHandle } = this.active;
-
+    if (this.unloadOperation) return this.unloadOperation;
+    if (!this.active) return { success: false, error: 'No BYOVD driver loaded' };
+    const operation = this.prepareAndUnload();
+    this.unloadOperation = operation;
     try {
-      // Step 1: Close device handle
-      if (deviceHandle !== 0n && deviceHandle !== BigInt(-1)) {
-        kernCloseHandle(deviceHandle);
-      }
+      return await operation;
+    } finally {
+      this.unloadOperation = undefined;
+    }
+  }
 
-      // Step 2: Stop the service
-      const stopResult = advControlService(serviceHandle, SERVICE_CONTROL_STOP);
-      if (!stopResult.success) {
-        logger.warn(`BYOVD: ControlService(STOP) for ${driver.name} may have failed`);
-      }
-
-      // Step 3: Delete the service
-      advDeleteService(serviceHandle);
-
-      // Step 4: Close service handle
-      advCloseServiceHandle(serviceHandle);
-
-      this.active = null;
-      this.rateLimiter.reset();
-
-      logger.info(`BYOVD: Unloaded ${driver.name}. Kernel memory R/W disabled.`);
-
+  private async prepareAndUnload(): Promise<{ success: boolean; error?: string }> {
+    try {
+      for (const restore of this.beforeUnload) await restore();
+      this.unloadActiveDriver();
       return { success: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.error(`BYOVD: unloadDriver failed: ${msg}`);
       return { success: false, error: msg };
     }
+  }
+
+  private unloadActiveDriver(): void {
+    const active = this.active;
+    if (!active) return;
+
+    if (active.deviceHandle !== 0n && active.deviceHandle !== -1n) {
+      if (!kernCloseHandle(active.deviceHandle)) throw new Error('CloseHandle(device) failed');
+      active.deviceHandle = 0n;
+    }
+    if (!this.driverStopped) {
+      const stopped = advControlService(active.serviceHandle, SERVICE_CONTROL_STOP);
+      // ERROR_SERVICE_NOT_ACTIVE means a previous attempt already stopped it.
+      if (!stopped.success && getLastWin32Error() !== 1062) {
+        throw new Error(`ControlService(STOP) for ${active.driver.name} failed`);
+      }
+      this.driverStopped = true;
+    }
+    if (!this.serviceDeleted) {
+      // ERROR_SERVICE_MARKED_FOR_DELETE is also a completed deletion request.
+      if (!advDeleteService(active.serviceHandle) && getLastWin32Error() !== 1072) {
+        throw new Error(`DeleteService for ${active.driver.name} failed`);
+      }
+      this.serviceDeleted = true;
+    }
+    if (!advCloseServiceHandle(active.serviceHandle)) {
+      throw new Error('CloseServiceHandle failed');
+    }
+
+    this.active = null;
+    this.rateLimiter.reset();
+    this.unregisterShutdown();
+    logger.info(`BYOVD: Unloaded ${active.driver.name}. Kernel memory R/W disabled.`);
   }
 
   /** Check if a BYOVD driver is currently loaded and active. */
@@ -980,39 +1012,58 @@ export class ByovdManager {
    * After this call, create a new instance to use BYOVD again.
    */
   async shutdown(): Promise<void> {
-    if (this.active) {
-      try {
-        await this.unloadDriver();
-      } catch {
-        // best-effort
-      }
-    }
     this.unloaded = true;
+    if (this.active) {
+      const result = await this.unloadDriver();
+      if (!result.success) {
+        throw new Error(result.error ?? 'Failed to unload BYOVD driver');
+      }
+    } else {
+      this.unregisterShutdown();
+    }
   }
 
-  private shutdownRegistered = false;
+  private readonly shutdownHandlers = new Map<NodeJS.Signals, () => void>();
+  private exitHandler: (() => void) | undefined;
+
+  private unregisterShutdown(): void {
+    if (this.exitHandler) process.off('exit', this.exitHandler);
+    for (const [signal, handler] of this.shutdownHandlers) process.off(signal, handler);
+    this.shutdownHandlers.clear();
+    this.exitHandler = undefined;
+  }
 
   private registerShutdown(): void {
-    if (this.shutdownRegistered) return;
-    this.shutdownRegistered = true;
-
-    const shutdownHandler = () => {
-      if (this.active) {
-        logger.warn('BYOVD: Auto-unloading driver on process exit');
-        try {
-          if (this.active.deviceHandle !== 0n) kernCloseHandle(this.active.deviceHandle);
-          advControlService(this.active.serviceHandle, SERVICE_CONTROL_STOP);
-          advDeleteService(this.active.serviceHandle);
-          advCloseServiceHandle(this.active.serviceHandle);
-        } catch {
-          // best-effort on shutdown
-        }
+    if (this.shutdownHandlers.size > 0) return;
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      const handler = () => {
+        if (!this.active) return;
+        void this.unloadDriver().then((result) => {
+          if (!result.success) {
+            logger.error('BYOVD: Shutdown unload failed', result.error);
+            process.off(signal, handler);
+            this.shutdownHandlers.delete(signal);
+          }
+          // Cleanup completed or failed; re-delivery restores Node's normal signal behavior.
+          process.kill(process.pid, signal);
+        });
+      };
+      this.shutdownHandlers.set(signal, handler);
+      process.on(signal, handler);
+    }
+    this.exitHandler = () => {
+      if (!this.active) return;
+      if (this.beforeUnload.size > 0) {
+        logger.error('BYOVD: Process exiting before callback restoration; retaining driver');
+        return;
+      }
+      try {
+        this.unloadActiveDriver();
+      } catch (err) {
+        logger.error('BYOVD: Exit unload failed', err);
       }
     };
-
-    process.on('exit', shutdownHandler);
-    process.on('SIGINT', shutdownHandler);
-    process.on('SIGTERM', shutdownHandler);
+    process.on('exit', this.exitHandler);
   }
 }
 

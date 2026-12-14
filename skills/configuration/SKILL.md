@@ -88,6 +88,8 @@ Runtime configuration is defined by `src/utils/config.ts`. The current runtime d
 | `JSHOOK_INSTANCE_WARN_AT` | Live server process count that triggers a warning.             | `2`                     |
 | `JSHOOK_MAX_INSTANCES`    | Optional live server process hard cap; `0` disables it.        | `0`                     |
 
+> This timeout only bounds cooperative shutdown. Forced process termination (such as `SIGKILL` or ending the process in Task Manager) and power loss cannot guarantee asynchronous cleanup, driver unload, or kernel callback restoration. For operations that change kernel state, explicitly wait for restoration before normal shutdown.
+
 ### 3. Profiles, search, and tool selection
 
 | Variable                                  | Purpose                                                           | Default / Typical value          |

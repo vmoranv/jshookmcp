@@ -57,8 +57,14 @@ const mocks = vi.hoisted(() => {
     logger,
     stdioConnects: [] as any[],
     stdioSendMock,
+    byovdIsActive: vi.fn(() => false),
+    byovdUnload: vi.fn(async () => ({ success: true, error: undefined as string | undefined })),
   };
 });
+
+vi.mock('@native/byovd/ByovdManager', () => ({
+  byovdManager: { isActive: mocks.byovdIsActive, unloadDriver: mocks.byovdUnload },
+}));
 
 vi.mock('node:http', () => ({
   createServer: mocks.createServer,
@@ -117,6 +123,7 @@ vi.mock('@utils/logger', () => ({
 }));
 
 vi.mock('@src/constants', () => ({
+  BYOVD_ENABLED: true,
   MCP_HTTP_REQUEST_TIMEOUT_MS: 1_000,
   MCP_HTTP_HEADERS_TIMEOUT_MS: 2_000,
   MCP_HTTP_KEEPALIVE_TIMEOUT_MS: 3_000,
@@ -655,6 +662,41 @@ describe('MCPServer.transport', () => {
       expect.any(Error),
     );
     expect(mocks.logger.success).toHaveBeenCalledWith('MCP server closed');
+  });
+
+  it('waits for active BYOVD callback recovery before closing the MCP server', async () => {
+    let finishRecovery!: () => void;
+    const recovery = new Promise<void>((resolve) => {
+      finishRecovery = resolve;
+    });
+    mocks.byovdIsActive.mockReturnValueOnce(true);
+    mocks.byovdUnload.mockImplementationOnce(async () => {
+      await recovery;
+      return { success: true, error: undefined };
+    });
+    const ctx = createCtx();
+    const closing = closeServer(ctx);
+    await vi.waitFor(() => expect(mocks.byovdUnload).toHaveBeenCalledTimes(1));
+    expect(ctx.server.close).not.toHaveBeenCalled();
+
+    finishRecovery();
+    await closing;
+
+    expect(ctx.server.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports failed BYOVD recovery and completes the remaining shutdown steps', async () => {
+    mocks.byovdIsActive.mockReturnValueOnce(true);
+    mocks.byovdUnload.mockResolvedValueOnce({ success: false, error: 'callback restore failed' });
+    const ctx = createCtx();
+
+    await closeServer(ctx);
+
+    expect(mocks.logger.error).toHaveBeenCalledWith(
+      'BYOVD cleanup failed; driver recovery may still be required:',
+      expect.objectContaining({ message: 'callback restore failed' }),
+    );
+    expect(ctx.server.close).toHaveBeenCalledTimes(1);
   });
 
   it('registers stdin end/close listeners after connect (zombie prevention)', async () => {
