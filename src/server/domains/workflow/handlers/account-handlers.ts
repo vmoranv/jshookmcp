@@ -202,13 +202,25 @@ function searchOneBundlePattern(
 
   const matches: Array<{ match: string; index: number; context: string }> = [];
   let m: RegExpExecArray | null;
-  while ((m = re.exec(bundleText)) !== null) {
+  // A global regexp can produce an empty match without advancing lastIndex.
+  // Bound scans to the number of UTF-16 positions and advance empty matches
+  // explicitly, including when noise filtering discards the match.
+  for (let attempts = 0; attempts <= bundleText.length; attempts += 1) {
+    m = re.exec(bundleText);
+    if (m === null) break;
+
     const s = Math.max(0, m.index - contextBefore);
     const e = Math.min(bundleText.length, m.index + m[0].length + contextAfter);
     const ctx = bundleText.slice(s, e);
-    if (opts.stripNoise && isMinifiedNoise(ctx)) continue;
-    matches.push({ match: m[0], index: m.index, context: ctx });
-    if (matches.length >= opts.maxMatches) break;
+    if (!opts.stripNoise || !isMinifiedNoise(ctx)) {
+      matches.push({ match: m[0], index: m.index, context: ctx });
+      if (matches.length >= opts.maxMatches) break;
+    }
+
+    if (m[0].length === 0) {
+      if (m.index >= bundleText.length) break;
+      re.lastIndex = Math.max(re.lastIndex, m.index + 1);
+    }
   }
   return matches;
 }

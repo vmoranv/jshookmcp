@@ -437,6 +437,33 @@ describe('WorkflowHandlers', () => {
     expect(mockPinnedRequest).not.toHaveBeenCalled();
   });
 
+  it('advances zero-width matches whether noise filtering accepts or discards them', async () => {
+    mockPinnedRequest.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      text: 'data:image/png;base64,AAAA',
+    });
+    const filtered = parseJson<{ success: boolean; results: { empty: unknown[] } }>(
+      await handlers.handleJsBundleSearch({
+        url: TEST_URLS.root,
+        patterns: [{ name: 'empty', regex: '^' }],
+        stripNoise: true,
+      }),
+    );
+    expect(filtered.success).toBe(true);
+    expect(filtered.results.empty).toEqual([]);
+    mockPinnedRequest.mockResolvedValueOnce({ status: 200, headers: {}, text: 'ab' });
+    const kept = parseJson<{ results: { empty: Array<{ index: number }> } }>(
+      await handlers.handleJsBundleSearch({
+        url: TEST_URLS.root,
+        patterns: [{ name: 'empty', regex: '(?:)' }],
+        stripNoise: false,
+        cacheBundle: false,
+      }),
+    );
+    expect(kept.results.empty.map((entry) => entry.index)).toEqual([0, 1, 2]);
+  });
+
   it('reauthorizes every bundle redirect before opening a connection', async () => {
     mockPinnedRequest.mockResolvedValueOnce({
       status: 302,
