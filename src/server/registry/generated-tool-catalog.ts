@@ -20856,7 +20856,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'memory_write_history',
       description:
-        "Undo or redo the last memory write operation. Pass pid to scope the operation to a specific process — per-PID undo prevents reverting an unrelated process's write when multiple processes are being edited concurrently.",
+        "Undo or redo the last memory write operation. Pass pid to scope the operation to a specific process — per-PID undo prevents reverting an unrelated process's write when multiple processes are being edited concurrently. Requires JSHOOK_INJECTION_ENABLE=1 because undo and redo write to the target process.",
       inputSchema: {
         type: 'object',
         properties: {
