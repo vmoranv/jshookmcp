@@ -337,7 +337,7 @@ export class KernelCallbackManager {
     } finally {
       this.disableOperation = undefined;
       complete();
-      if (this.activeRestorePoint === null) {
+      if (!this.hasActiveRestorePoint()) {
         this.unregisterBeforeUnload?.();
         this.unregisterBeforeUnload = undefined;
       }

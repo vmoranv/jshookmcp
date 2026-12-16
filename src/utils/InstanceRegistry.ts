@@ -41,6 +41,7 @@ function cleanupInstanceRecordsOnExit(): void {
   for (const paths of exitCleanupPaths.values()) {
     for (const path of paths) {
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- only recordPath() values are registered for exit cleanup.
         unlinkSync(path);
       } catch {
         // Explicit shutdown may already have removed the record.
@@ -285,5 +286,10 @@ export async function unregisterServerInstance(pid = process.pid): Promise<void>
   paths.add(recordPath(pid));
   exitCleanupPaths.delete(pid);
   if (exitCleanupPaths.size === 0) process.removeListener('exit', cleanupInstanceRecordsOnExit);
-  await Promise.all([...paths].map((path) => unlink(path).catch(() => undefined)));
+  await Promise.all(
+    [...paths].map(async (path) => {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- only recordPath() values are registered for instance cleanup.
+      await unlink(path).catch(() => undefined);
+    }),
+  );
 }

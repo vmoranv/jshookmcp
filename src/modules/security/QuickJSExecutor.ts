@@ -50,7 +50,7 @@ export async function executeQuickJS(
   const memoryLimitBytes = options.memoryLimitBytes ?? SANDBOX_MEMORY_LIMIT_MB * 1024 * 1024;
   const startTime = Date.now();
   const logs: string[] = [];
-  let timedOut = false;
+  const timeoutState = { timedOut: false };
 
   let runtime: Awaited<ReturnType<QuickJSModule['newRuntime']>> | undefined;
   let context: QuickJSContext | undefined;
@@ -60,8 +60,8 @@ export async function executeQuickJS(
     runtime = QuickJS.newRuntime();
     runtime.setMemoryLimit(memoryLimitBytes);
     runtime.setInterruptHandler(() => {
-      timedOut = Date.now() - startTime > timeoutMs;
-      return timedOut;
+      timeoutState.timedOut = Date.now() - startTime > timeoutMs;
+      return timeoutState.timedOut;
     });
     const activeContext = runtime.newContext();
     context = activeContext;
@@ -91,12 +91,12 @@ export async function executeQuickJS(
       disposeEvalResult(result);
       return {
         ok: false,
-        error: timedOut
+        error: timeoutState.timedOut
           ? 'Execution timed out'
           : typeof error === 'string'
             ? error
-            : (JSON.stringify(error) ?? String(error)),
-        timedOut,
+            : String(JSON.stringify(error)),
+        timedOut: timeoutState.timedOut,
         durationMs: Date.now() - startTime,
         logs,
       };
@@ -109,7 +109,7 @@ export async function executeQuickJS(
     return {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
-      timedOut,
+      timedOut: timeoutState.timedOut,
       durationMs: Date.now() - startTime,
       logs,
     };

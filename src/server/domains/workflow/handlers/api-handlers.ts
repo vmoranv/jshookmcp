@@ -49,11 +49,11 @@ function parseProbeOptions(args: Record<string, unknown>): ProbeOptions {
       rawPaths = null;
     }
   }
-  if (
-    !Array.isArray(rawPaths) ||
-    rawPaths.length === 0 ||
-    rawPaths.some((path) => typeof path !== 'string')
-  ) {
+  if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+    throw new Error('paths array is required and must contain non-empty string paths');
+  }
+  const paths = Array.from(rawPaths);
+  if (paths.some((path) => typeof path !== 'string')) {
     throw new Error('paths array is required and must contain non-empty string paths');
   }
   const method = (argString(args, 'method') ?? 'GET').toUpperCase();
@@ -73,7 +73,7 @@ function parseProbeOptions(args: Record<string, unknown>): ProbeOptions {
     });
   }
   return {
-    paths: rawPaths as string[],
+    paths: paths as string[],
     method,
     headers,
     body: ['POST', 'PUT', 'PATCH'].includes(method) ? argString(args, 'bodyTemplate') : undefined,
@@ -102,10 +102,11 @@ async function injectBrowserAuth(
   );
   const readToken = argBool(args, 'autoInjectAuth', true) && !hasAuthorization;
   const browserHandlers = state.deps.browserHandlers;
-  const getSessionAuth = browserHandlers.getActiveSessionAuth;
-  if (!getSessionAuth) return;
-  const boundGetSessionAuth = getSessionAuth.bind(browserHandlers);
-  const auth = await awaitWithSignal(() => boundGetSessionAuth(readToken), signal);
+  if (!browserHandlers.getActiveSessionAuth) return;
+  const auth = await awaitWithSignal(
+    () => browserHandlers.getActiveSessionAuth!(readToken),
+    signal,
+  );
   if (auth.origin !== baseOrigin) return;
   if (readToken && auth.token) headers.Authorization = 'Bearer ' + auth.token;
   return auth;
