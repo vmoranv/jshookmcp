@@ -8,6 +8,7 @@
  *   - Windows platform (BYOVD is Win32-only)
  */
 
+import { randomUUID } from 'node:crypto';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import { argEnum, argStringRequired } from '@server/domains/shared/parse-args';
 import { BYOVD_ENABLED } from '@src/constants';
@@ -53,16 +54,22 @@ function saveRestorePoint(
   manager: KernelCallbackManager,
   restorePoint: CallbackRestorePoint,
 ): string {
-  const restoreId = `byovd_restore_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const restoreId = `byovd_restore_${randomUUID()}`;
   restorePointStore.set(restoreId, { manager, restorePoint });
   return restoreId;
 }
 
-async function restoreOwnedCallbacks(): Promise<void> {
+async function restoreOwnedCallbacks(): Promise<string[]> {
+  const failures: string[] = [];
   for (const [restoreId, { manager, restorePoint }] of restorePointStore) {
-    await manager.restoreCallbacks(restorePoint);
-    restorePointStore.delete(restoreId);
+    try {
+      await manager.restoreCallbacks(restorePoint);
+      restorePointStore.delete(restoreId);
+    } catch (error) {
+      failures.push(`${restoreId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
+  return failures;
 }
 
 export class ByovdHandlers {
@@ -111,7 +118,14 @@ export class ByovdHandlers {
                 };
               }
             }
-            await restoreOwnedCallbacks();
+            const restoreFailures = await restoreOwnedCallbacks();
+            if (restoreFailures.length > 0) {
+              return {
+                success: false,
+                error: 'Unable to restore owned kernel callbacks',
+                details: restoreFailures,
+              };
+            }
             const result = await byovdManager.unloadDriver();
             if (!result.success) {
               return { success: false, error: result.error };

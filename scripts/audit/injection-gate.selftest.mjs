@@ -12,13 +12,34 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 const AUDIT = join(projectRoot, 'scripts', 'audit', 'injection-gate.mjs');
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+
+function resolveCasePath(relativePath) {
+  const target = resolve(projectRoot, relativePath);
+  const fromRoot = relative(projectRoot, target);
+  if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    throw new Error(`Self-test path escapes the project root: ${relativePath}`);
+  }
+  return target;
+}
+
+function readCaseFile(target) {
+  // CASES contains fixed repository-relative paths validated by resolveCasePath.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed self-test paths are checked to remain inside the project root.
+  return readFileSync(target, 'utf8');
+}
+
+function writeCaseFile(target, content) {
+  // CASES contains fixed repository-relative paths validated by resolveCasePath.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed self-test paths are checked to remain inside the project root.
+  writeFileSync(target, content);
+}
 
 const CASES = [
   {
@@ -75,8 +96,8 @@ const CASES = [
 let failed = 0;
 
 for (const testCase of CASES) {
-  const target = join(projectRoot, testCase.file);
-  const original = readFileSync(target, 'utf8');
+  const target = resolveCasePath(testCase.file);
+  const original = readCaseFile(target);
   const before = sha256(original);
   const patched = testCase.patch(original);
 
@@ -88,15 +109,15 @@ for (const testCase of CASES) {
 
   let result;
   try {
-    writeFileSync(target, patched);
+    writeCaseFile(target, patched);
     result = spawnSync(process.execPath, [AUDIT], {
       cwd: projectRoot,
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
     });
   } finally {
-    writeFileSync(target, original);
-    if (sha256(readFileSync(target, 'utf8')) !== before) {
+    writeCaseFile(target, original);
+    if (sha256(readCaseFile(target)) !== before) {
       console.error(`[selftest] FATAL: could not restore ${testCase.file}`);
       console.error(`    expected sha256 ${before}`);
       process.exit(2);

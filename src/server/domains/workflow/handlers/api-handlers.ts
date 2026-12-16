@@ -1,5 +1,6 @@
 /** API probing with browser-session authentication and a pinned outbound transport. */
 
+import { randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { argString, argBool, argNumber, argObject } from '@server/domains/shared/parse-args';
 import { R, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
@@ -35,6 +36,10 @@ interface ProbeContext {
   browserAuth?: WorkflowBrowserSessionAuth;
 }
 
+function isSuppressedResponseContentType(contentType: string): boolean {
+  return contentType.includes('text/html') || contentType.includes('application/xml');
+}
+
 function parseProbeOptions(args: Record<string, unknown>): ProbeOptions {
   let rawPaths: unknown = args.paths;
   if (typeof rawPaths === 'string') {
@@ -60,7 +65,12 @@ function parseProbeOptions(args: Record<string, unknown>): ProbeOptions {
     if (typeof value !== 'string') throw new Error('headers must contain string values');
     // The URL is the authority for routing and virtual-host selection.
     if (name.toLowerCase() === 'host') throw new Error('Host header overrides are not supported');
-    headers[name] = value;
+    Object.defineProperty(headers, name, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return {
     paths: rawPaths as string[],
@@ -91,12 +101,11 @@ async function injectBrowserAuth(
     (name) => name.toLowerCase() === 'authorization',
   );
   const readToken = argBool(args, 'autoInjectAuth', true) && !hasAuthorization;
-  const getSessionAuth = state.deps.browserHandlers.getActiveSessionAuth;
+  const browserHandlers = state.deps.browserHandlers;
+  const getSessionAuth = browserHandlers.getActiveSessionAuth;
   if (!getSessionAuth) return;
-  const auth = await awaitWithSignal(
-    () => getSessionAuth.call(state.deps.browserHandlers, readToken),
-    signal,
-  );
+  const boundGetSessionAuth = getSessionAuth.bind(browserHandlers);
+  const auth = await awaitWithSignal(() => boundGetSessionAuth(readToken), signal);
   if (auth.origin !== baseOrigin) return;
   if (readToken && auth.token) headers.Authorization = 'Bearer ' + auth.token;
   return auth;
@@ -135,17 +144,17 @@ async function probeEndpoint(
     if (targetUrl.origin !== context.baseOrigin)
       throw new Error('Probe path must remain on the baseUrl origin');
     if (options.delayMs > 0 || options.jitterMs > 0)
-      await delay(options.delayMs + Math.random() * options.jitterMs);
+      await delay(options.delayMs + randomInt(Math.trunc(options.jitterMs) + 1));
     const signal = AbortSignal.timeout(10_000);
     const target = await awaitWithSignal(
       () => authorizeWorkflowUrl(targetUrl.toString(), context.policy, { label: 'probe URL' }),
       signal,
     );
+    if (!target.resolvedIp) throw new Error('Probe URL did not resolve to a validated address');
     const headers = await getProbeHeaders(context, target.parsedUrl, options.headers, signal);
     let contentType = '';
-    let suppressed = false;
     const response = await requestPinnedText(target.parsedUrl, {
-      address: target.resolvedIp!,
+      address: target.resolvedIp,
       signal,
       timeoutMs: 10_000,
       maxBytes: options.maxSnippetLength * 4 + 4,
@@ -154,14 +163,12 @@ async function probeEndpoint(
       headers,
       ...(options.body ? { body: options.body } : {}),
       readBody: (status, responseHeaders) => {
-        contentType = String(responseHeaders['content-type'] ?? '')
-          .split(';')[0]!
+        contentType = (String(responseHeaders['content-type'] ?? '').split(';', 1)[0] ?? '')
           .trim()
           .toLowerCase();
-        suppressed = contentType.includes('text/html') || contentType.includes('application/xml');
         return (
           options.includeBodyStatuses.includes(status) &&
-          !suppressed &&
+          !isSuppressedResponseContentType(contentType) &&
           options.maxSnippetLength > 0
         );
       },
@@ -170,7 +177,7 @@ async function probeEndpoint(
       throw new Error('Redirects are disabled for API probes');
     let snippet: string | null = null;
     if (options.includeBodyStatuses.includes(response.status)) {
-      snippet = suppressed
+      snippet = isSuppressedResponseContentType(contentType)
         ? '[HTML/XML response suppressed]'
         : response.text.length > options.maxSnippetLength || response.truncated
           ? response.text.slice(0, options.maxSnippetLength) + '...[truncated]'
@@ -216,13 +223,14 @@ export class ApiHandlers {
         policy,
         browserAuth,
       };
-      const results: Record<string, ProbeResult> = Object.create(null);
+      const results = new Map<string, ProbeResult>();
       let nextIndex = 0;
       await Promise.all(
         Array.from({ length: Math.min(options.paths.length, options.concurrency) }, async () => {
           while (nextIndex < options.paths.length) {
-            const path = options.paths[nextIndex++]!;
-            results[path] = await probeEndpoint(path, options, context);
+            const path = options.paths[nextIndex++];
+            if (path === undefined) break;
+            results.set(path, await probeEndpoint(path, options, context));
           }
         }),
       );
@@ -234,7 +242,7 @@ export class ApiHandlers {
           concurrency: options.concurrency,
           delayMs: options.delayMs,
           jitterMs: options.jitterMs,
-          results,
+          results: Object.fromEntries(results),
         })
         .json();
     } catch (error) {

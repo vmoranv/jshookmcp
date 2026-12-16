@@ -40,7 +40,7 @@ async function startFixture(kind: 'auth' | 'other'): Promise<Fixture> {
         'cache-control': 'no-store',
       });
       res.end(
-        `<!doctype html><script>localStorage.setItem('token', ${JSON.stringify(TOKEN)});</script>`,
+        "<!doctype html><script>localStorage.setItem('token', 'real-browser-token');</script>",
       );
       return;
     }

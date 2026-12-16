@@ -63,45 +63,46 @@ export async function executeQuickJS(
       timedOut = Date.now() - startTime > timeoutMs;
       return timedOut;
     });
-    context = runtime.newContext();
+    const activeContext = runtime.newContext();
+    context = activeContext;
 
-    const consoleObject = context.newObject();
-    const logFunction = context.newFunction('log', (...args: QuickJSHandle[]) => {
+    const consoleObject = activeContext.newObject();
+    const logFunction = activeContext.newFunction('log', (...args: QuickJSHandle[]) => {
       logs.push(
         args
           .map((argument) => {
-            const value = dumpValue(context!, argument);
+            const value = dumpValue(activeContext, argument);
             return typeof value === 'string' ? value : JSON.stringify(value);
           })
           .join(' '),
       );
     });
-    context.setProp(consoleObject, 'log', logFunction);
-    context.setProp(consoleObject, 'warn', logFunction);
-    context.setProp(consoleObject, 'error', logFunction);
-    context.setProp(context.global, 'console', consoleObject);
+    activeContext.setProp(consoleObject, 'log', logFunction);
+    activeContext.setProp(consoleObject, 'warn', logFunction);
+    activeContext.setProp(consoleObject, 'error', logFunction);
+    activeContext.setProp(activeContext.global, 'console', consoleObject);
     logFunction.dispose();
     consoleObject.dispose();
 
-    initializeContext(context, logs);
-    const result = context.evalCode(code, 'sandbox-eval.js');
+    initializeContext(activeContext, logs);
+    const result = activeContext.evalCode(code, 'sandbox-eval.js');
     if (result.error) {
-      const error = context.dump(result.error);
+      const error = activeContext.dump(result.error);
       disposeEvalResult(result);
       return {
         ok: false,
         error: timedOut
           ? 'Execution timed out'
-          : typeof error === 'object'
-            ? JSON.stringify(error)
-            : String(error),
+          : typeof error === 'string'
+            ? error
+            : (JSON.stringify(error) ?? String(error)),
         timedOut,
         durationMs: Date.now() - startTime,
         logs,
       };
     }
 
-    const output = dumpValue(context, result.value);
+    const output = dumpValue(activeContext, result.value);
     disposeEvalResult(result);
     return { ok: true, output, timedOut: false, durationMs: Date.now() - startTime, logs };
   } catch (error) {

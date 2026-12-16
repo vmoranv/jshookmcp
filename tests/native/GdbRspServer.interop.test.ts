@@ -15,7 +15,8 @@ class RspWireReader {
 
   async next(): Promise<string> {
     const token = this.take();
-    if (token !== undefined) return token;
+    // take() yields only non-empty protocol tokens.
+    if (token) return token;
     return new Promise((resolve) => this.pending.push(resolve));
   }
 

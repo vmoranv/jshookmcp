@@ -466,9 +466,9 @@ export class GdbRspServer extends EventEmitter {
     const eng = session.emulator.engine;
     try {
       const registers = Buffer.from(hexData, 'hex');
-      for (let i = 0; i < GDB_REG_NAMES.length; i++) {
+      for (const [i, name] of GDB_REG_NAMES.entries()) {
         const value = registers.readBigUInt64LE(i * 8);
-        eng.writeRegister(GDB_REG_NAMES[i]!, value);
+        eng.writeRegister(name, value);
       }
       return encodeRspPacket('OK');
     } catch {

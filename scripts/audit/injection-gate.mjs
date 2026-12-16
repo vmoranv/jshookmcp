@@ -123,8 +123,7 @@ function findUngatedMethods(source) {
   const methods = [];
   let current = null;
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
+  for (const [index, line] of lines.entries()) {
     if (methodStart.test(line)) {
       current = { name: line.trim(), start: index, gateAt: null, writes: [] };
       methods.push(current);
@@ -155,6 +154,8 @@ function findUngatedMethods(source) {
 
 function listTypeScriptFiles(dir) {
   const out = [];
+  // The recursion starts at DOMAINS_DIR and only follows real directory entries.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is derived only by joining child names beneath DOMAINS_DIR.
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) out.push(...listTypeScriptFiles(full));
@@ -169,6 +170,8 @@ const exempted = [];
 
 for (const file of listTypeScriptFiles(DOMAINS_DIR)) {
   const location = relative(projectRoot, file).replaceAll('\\', '/');
+  // file is returned by listTypeScriptFiles(DOMAINS_DIR), which only descends real directories.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- the enumerated source path stays beneath DOMAINS_DIR.
   const source = readFileSync(file, 'utf8');
 
   const hits = WRITE_PRIMITIVES.filter((primitive) => source.includes(primitive));
@@ -209,7 +212,7 @@ if (violations.length > 0) {
     }
   }
   console.error(
-    '\n  Add assertInjectionEnabled(<toolName>) from ' +
+    '\n  Add assertInjectionEnabled("toolName") from ' +
       '@server/domains/shared/injection-gate before the write, in the same method. ' +
       'If the write is gated by a different opt-in, add it to EXEMPT with the ' +
       'reason — do not silence this by widening the primitive list.',

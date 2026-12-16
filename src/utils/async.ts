@@ -1,3 +1,10 @@
+/** Keep rejection reasons Error-shaped so callers can inspect abort and operation failures consistently. */
+function normalizeRejectionReason(reason: unknown, fallback: string): Error {
+  if (reason instanceof Error) return reason;
+  const message = typeof reason === 'string' && reason.length > 0 ? reason : fallback;
+  return new Error(message, { cause: reason });
+}
+
 /** Bound waits on non-cancellable work and consume failures that arrive after cancellation. */
 export function awaitWithSignal<T>(
   operation: () => PromiseLike<T>,
@@ -5,13 +12,15 @@ export function awaitWithSignal<T>(
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
-      reject(signal.reason);
+      reject(normalizeRejectionReason(signal.reason, 'The asynchronous operation was aborted'));
       return;
     }
-    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort);
+    };
     const onAbort = () => {
       cleanup();
-      reject(signal.reason);
+      reject(normalizeRejectionReason(signal.reason, 'The asynchronous operation was aborted'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
     try {
@@ -22,12 +31,12 @@ export function awaitWithSignal<T>(
         },
         (error: unknown) => {
           cleanup();
-          reject(error);
+          reject(normalizeRejectionReason(error, 'The asynchronous operation failed'));
         },
       );
     } catch (error) {
       cleanup();
-      reject(error);
+      reject(normalizeRejectionReason(error, 'The asynchronous operation failed'));
     }
   });
 }

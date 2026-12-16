@@ -73,8 +73,11 @@ export class AccountHandlers {
         );
         authorizationUrls.push(currentUrl);
         signal.throwIfAborted();
+        if (!authorization.resolvedIp) {
+          throw new Error('Bundle URL did not resolve to a validated address');
+        }
         const response = await requestPinnedText(authorization.parsedUrl, {
-          address: authorization.resolvedIp!,
+          address: authorization.resolvedIp,
           signal,
           timeoutMs: WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS,
           maxBytes: MAX_BUNDLE_SIZE,

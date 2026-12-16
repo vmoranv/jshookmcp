@@ -104,13 +104,17 @@ export function requestPinnedText(
           ...(url.protocol === 'https:' && isIP(hostname) === 0 ? { servername: hostname } : {}),
         },
         (incoming) => {
-          incoming.on('error', (error) => finish(error));
+          incoming.on('error', (error) => {
+            finish(error);
+          });
           if (settled) {
             incoming.destroy();
             return;
           }
           response = incoming;
-          incoming.on('aborted', () => finish(new Error('Response aborted before completion')));
+          incoming.on('aborted', () => {
+            finish(new Error('Response aborted before completion'));
+          });
           incoming.on('close', () => {
             if (!incoming.complete) finish(new Error('Response closed before completion'));
           });
@@ -166,7 +170,9 @@ export function requestPinnedText(
               chunks.push(data);
               totalBytes += data.length;
             });
-            body.on('end', () => complete(false));
+            body.on('end', () => {
+              complete(false);
+            });
             if (decoder) {
               // Limit encoded input as well as decoded output; allow compression framing overhead.
               let encodedBytes = 0;
@@ -175,7 +181,9 @@ export function requestPinnedText(
                 encodedBytes += chunk.length;
                 if (encodedBytes > encodedLimit) finish(new Error('Encoded response too large'));
               });
-              decoder.on('error', (error) => finish(error));
+              decoder.on('error', (error) => {
+                finish(error);
+              });
               incoming.pipe(decoder);
             }
           } catch (error) {
@@ -183,7 +191,9 @@ export function requestPinnedText(
           }
         },
       );
-      request.on('error', (error) => finish(error));
+      request.on('error', (error) => {
+        finish(error);
+      });
       request.end(options.body);
     } catch (error) {
       finish(error instanceof Error ? error : new Error(String(error)));

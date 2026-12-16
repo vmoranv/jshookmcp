@@ -68,7 +68,8 @@ export async function fetchSourceMapTextSecure(
 ): Promise<string> {
   const signal = AbortSignal.timeout(SOURCE_MAP_TIMEOUT_MS);
   let currentUrl = resolvedUrl;
-  for (let hops = 0; hops <= SOURCE_MAP_MAX_REDIRECTS; hops += 1) {
+  let hops = 0;
+  while (true) {
     const target = await awaitWithSignal(() => authorizeSourceMapUrl(currentUrl), signal);
     signal.throwIfAborted();
     const request = (cookie?: string) =>
@@ -101,6 +102,7 @@ export async function fetchSourceMapTextSecure(
       if (!location) throw new Error('Redirect ' + response.status + ' without Location header');
       if (hops === SOURCE_MAP_MAX_REDIRECTS) throw new Error('Too many SourceMap redirects');
       currentUrl = new URL(location, target.parsedUrl).toString();
+      hops += 1;
       continue;
     }
     if (response.status < 200 || response.status >= 300) {
@@ -108,5 +110,4 @@ export async function fetchSourceMapTextSecure(
     }
     return response.text;
   }
-  throw new Error('Too many SourceMap redirects');
 }

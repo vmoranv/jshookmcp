@@ -86,15 +86,17 @@ export function rleDecode(data: string): string {
   const parts: string[] = [];
   let previous = '';
   for (let i = 0; i < data.length; i++) {
-    const ch = data[i]!;
+    const ch = data.charAt(i);
     if (ch === '*') {
-      const count = data.charCodeAt(++i);
+      const countChar = data.charAt(++i);
+      const count = countChar.charCodeAt(0);
       if (
         !previous ||
         !Number.isInteger(count) ||
         count < 32 ||
         count > 126 ||
-        '#$'.includes(data[i]!)
+        countChar === '#' ||
+        countChar === '$'
       ) {
         throw new Error('Invalid RSP run-length sequence');
       }
