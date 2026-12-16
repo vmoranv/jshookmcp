@@ -102,10 +102,11 @@ async function injectBrowserAuth(
   );
   const readToken = argBool(args, 'autoInjectAuth', true) && !hasAuthorization;
   const browserHandlers = state.deps.browserHandlers;
-  const getSessionAuth = browserHandlers.getActiveSessionAuth;
-  if (!getSessionAuth) return;
-  const auth = await awaitWithSignal(() => getSessionAuth.call(browserHandlers, readToken), signal);
-  if (auth.origin !== baseOrigin) return;
+  const auth = await awaitWithSignal(
+    async () => browserHandlers.getActiveSessionAuth?.(readToken),
+    signal,
+  );
+  if (!auth || auth.origin !== baseOrigin) return;
   if (readToken && auth.token) headers.Authorization = 'Bearer ' + auth.token;
   return auth;
 }
@@ -223,12 +224,11 @@ export class ApiHandlers {
         browserAuth,
       };
       const results = new Map<string, ProbeResult>();
-      let nextIndex = 0;
+      const paths = options.paths.values();
       await Promise.all(
         Array.from({ length: Math.min(options.paths.length, options.concurrency) }, async () => {
-          while (nextIndex < options.paths.length) {
-            const path = options.paths[nextIndex] as string;
-            nextIndex += 1;
+          for (let next = paths.next(); !next.done; next = paths.next()) {
+            const path = next.value;
             results.set(path, await probeEndpoint(path, options, context));
           }
         }),
