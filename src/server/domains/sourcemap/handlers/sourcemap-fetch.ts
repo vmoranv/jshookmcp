@@ -108,5 +108,5 @@ export async function fetchSourceMapTextSecure(
     }
     return response.text;
   }
-  throw new Error('Too many SourceMap redirects');
+  return Promise.reject(new Error('Too many SourceMap redirects'));
 }
