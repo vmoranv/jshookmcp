@@ -247,7 +247,7 @@ async function restoreJJEncode(
 
       if (lastLine?.includes('$$$$')) {
         const sandboxResult = await context.sandbox.execute({
-          code: `${code}; return $$$$()`,
+          code: `(() => { ${code}; return $$$$(); })()`,
           timeoutMs: budget?.timeoutMs ?? EVAL_SANDBOX_TIMEOUT_MS,
         });
         const result = sandboxResult.ok ? sandboxResult.output : undefined;

@@ -13,7 +13,7 @@ const mockFunc = vi.fn();
 const mockUnload = vi.fn();
 
 const mockKoffiLib = {
-  func: vi.fn(() => mockFunc),
+  func: vi.fn<(signature: string) => (...args: unknown[]) => unknown>(() => mockFunc),
   unload: mockUnload,
 };
 
@@ -109,9 +109,44 @@ describe('ByovdManager', () => {
     vi.clearAllMocks();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await mgr.shutdown();
     Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform });
   });
+
+  function mockSuccessfulLoad() {
+    const ffi = {
+      closeDevice: vi.fn(() => 1),
+      stop: vi.fn(() => 1),
+      deleteService: vi.fn(() => 1),
+      closeService: vi.fn(() => 1),
+      lastError: vi.fn(() => 0),
+    };
+    mockFunc.mockReturnValue(1);
+    mockKoffiLib.func.mockImplementation((signature?: string) => {
+      if (signature?.includes(' CloseHandle(')) return ffi.closeDevice;
+      if (signature?.includes(' ControlService(')) return ffi.stop;
+      if (signature?.includes(' DeleteService(')) return ffi.deleteService;
+      if (signature?.includes(' CloseServiceHandle(')) return ffi.closeService;
+      if (signature?.includes(' GetLastError(')) return ffi.lastError;
+      if (signature?.includes(' DeviceIoControl(')) {
+        return (...args: unknown[]) => {
+          (args[6] as Buffer).writeUInt32LE(8);
+          return 1;
+        };
+      }
+      return mockFunc;
+    });
+    vi.spyOn(
+      mgr as unknown as { verifyDriverHash(): Promise<boolean> },
+      'verifyDriverHash',
+    ).mockResolvedValue(true);
+    return ffi;
+  }
+
+  function listenerCounts(): number[] {
+    return ['exit', 'SIGINT', 'SIGTERM'].map((event) => process.listenerCount(event));
+  }
 
   // ── Status & Listing ──
 
@@ -193,6 +228,135 @@ describe('ByovdManager', () => {
       const result = await mgr.unloadDriver();
       expect(result.success).toBe(false);
       expect(result.error).toContain('No BYOVD driver loaded');
+    });
+  });
+
+  describe('shutdown listener lifecycle', () => {
+    it('returns to baseline after repeated load/unload cycles', async () => {
+      mockSuccessfulLoad();
+      const baseline = listenerCounts();
+      for (let cycle = 0; cycle < 12; cycle++) {
+        expect(await mgr.loadDriver('ThrottleStop')).toEqual({ success: true });
+        expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+        const duplicate = await mgr.loadDriver('ThrottleStop');
+        expect(duplicate.success).toBe(false);
+        expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+        expect(await mgr.unloadDriver()).toEqual({ success: true });
+        expect(listenerCounts()).toEqual(baseline);
+      }
+      await mgr.shutdown();
+      await mgr.shutdown();
+      expect(listenerCounts()).toEqual(baseline);
+    });
+
+    it('keeps listeners and completed cleanup progress until a failed stop can retry', async () => {
+      const ffi = mockSuccessfulLoad();
+      const baseline = listenerCounts();
+      await mgr.loadDriver('ThrottleStop');
+      ffi.stop.mockReturnValueOnce(0);
+      const failed = await mgr.unloadDriver();
+      expect(failed).toMatchObject({ success: false, error: expect.stringContaining('STOP') });
+      expect(mgr.isActive()).toBe(true);
+      expect(mgr.getActiveDriver()?.deviceHandle).toBe(0n);
+      expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+      expect(await mgr.unloadDriver()).toEqual({ success: true });
+      expect(ffi.closeDevice).toHaveBeenCalledTimes(1);
+      expect(listenerCounts()).toEqual(baseline);
+    });
+
+    it('reports shutdown failure and permits retry without closing released handles twice', async () => {
+      const ffi = mockSuccessfulLoad();
+      const baseline = listenerCounts();
+      await mgr.loadDriver('ThrottleStop');
+      ffi.closeService.mockReturnValueOnce(0);
+      await expect(mgr.shutdown()).rejects.toThrow('CloseServiceHandle failed');
+      expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+      await mgr.shutdown();
+      expect(ffi.closeDevice).toHaveBeenCalledTimes(1);
+      expect(ffi.stop).toHaveBeenCalledTimes(1);
+      expect(ffi.deleteService).toHaveBeenCalledTimes(1);
+      expect(listenerCounts()).toEqual(baseline);
+      expect(await mgr.loadDriver('ThrottleStop')).toMatchObject({ success: false });
+    });
+
+    it('awaits registered restoration before closing a driver on direct unload', async () => {
+      const ffi = mockSuccessfulLoad();
+      const baseline = listenerCounts();
+      await mgr.loadDriver('ThrottleStop');
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const restore = vi.fn(async () => {
+        expect(mgr.getActiveDriver()?.deviceHandle).toBe(1n);
+        await blocked;
+        unregister();
+      });
+      const unregister = mgr.registerBeforeUnload(restore);
+      const unloading = mgr.unloadDriver();
+      expect(ffi.closeDevice).not.toHaveBeenCalled();
+      expect(() => mgr.registerBeforeUnload(async () => undefined)).toThrow(
+        'unload is in progress',
+      );
+      release();
+      expect(await unloading).toEqual({ success: true });
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(ffi.closeDevice).toHaveBeenCalledTimes(1);
+      expect(listenerCounts()).toEqual(baseline);
+    });
+
+    it('retains the driver when pre-unload restoration fails and retries it on shutdown', async () => {
+      const ffi = mockSuccessfulLoad();
+      const baseline = listenerCounts();
+      await mgr.loadDriver('ThrottleStop');
+      const restore = vi
+        .fn<() => Promise<void>>()
+        .mockRejectedValueOnce(new Error('callbacks pending'));
+      const unregister = mgr.registerBeforeUnload(restore);
+      expect(await mgr.unloadDriver()).toMatchObject({
+        success: false,
+        error: 'callbacks pending',
+      });
+      expect(mgr.getActiveDriver()?.deviceHandle).toBe(1n);
+      expect(ffi.closeDevice).not.toHaveBeenCalled();
+      restore.mockImplementation(async () => {
+        unregister();
+      });
+      await mgr.shutdown();
+      expect(restore).toHaveBeenCalledTimes(2);
+      expect(listenerCounts()).toEqual(baseline);
+    });
+
+    it('keeps the primitive during synchronous exit and restores before signal unloading', async () => {
+      const ffi = mockSuccessfulLoad();
+      const baseline = listenerCounts();
+      const previousExit = new Set(process.listeners('exit'));
+      const previousSignal = new Set(process.listeners('SIGTERM'));
+      await mgr.loadDriver('ThrottleStop');
+      const restore = vi.fn(async () => {
+        unregister();
+      });
+      const unregister = mgr.registerBeforeUnload(restore);
+      const exit = process.listeners('exit').find((handler) => !previousExit.has(handler));
+      exit!(0);
+      expect(restore).not.toHaveBeenCalled();
+      expect(ffi.closeDevice).not.toHaveBeenCalled();
+      const signal = process.listeners('SIGTERM').find((handler) => !previousSignal.has(handler));
+      const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+      signal!('SIGTERM');
+      expect(await mgr.unloadDriver()).toEqual({ success: true });
+      await vi.waitFor(() => expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM'));
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(ffi.closeDevice).toHaveBeenCalledTimes(1);
+      expect(listenerCounts()).toEqual(baseline);
+    });
+
+    it('does not register cleanup for an unsuccessful load', async () => {
+      mockSuccessfulLoad();
+      const baseline = listenerCounts();
+      mockFunc.mockReturnValue(0);
+      expect(await mgr.loadDriver('ThrottleStop')).toMatchObject({ success: false });
+      expect(listenerCounts()).toEqual(baseline);
     });
   });
 

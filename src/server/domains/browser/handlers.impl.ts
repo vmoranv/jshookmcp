@@ -82,6 +82,21 @@ const CODEGEN_RECORDABLE_TOOLS = new Set([
   'page_wait_for_selector',
 ]);
 
+function readBrowserSessionAuth(includeToken: boolean): { origin: string; token: string | null } {
+  let token: string | null = null;
+  if (includeToken) {
+    try {
+      token =
+        localStorage.getItem('token') ||
+        localStorage.getItem('active_token') ||
+        localStorage.getItem('access_token');
+    } catch {
+      /* Opaque origins cannot provide browser storage. */
+    }
+  }
+  return { origin: location.origin, token };
+}
+
 export class BrowserToolHandlers {
   protected collector: CodeCollector;
   protected pageController: PageController;
@@ -381,6 +396,25 @@ export class BrowserToolHandlers {
       this.camoufoxManager = null;
       this.camoufoxPage = null;
     }
+  }
+
+  /** Keep workflow credentials bound to one active driver and page. */
+  async getActiveSessionAuth(readToken: boolean): Promise<{
+    origin: string;
+    token: string | null;
+    cookies(url: string): Promise<Array<{ name: string; value: string }>>;
+  }> {
+    if (this.activeDriver === 'camoufox') {
+      const page = (await this.getCamoufoxPage()) as unknown as {
+        evaluate<T>(callback: (includeToken: boolean) => T, includeToken: boolean): Promise<T>;
+        context(): { cookies(urls: string[]): Promise<Array<{ name: string; value: string }>> };
+      };
+      const auth = await page.evaluate(readBrowserSessionAuth, readToken);
+      return { ...auth, cookies: (url: string) => page.context().cookies([url]) };
+    }
+    const page = await this.collector.getActivePage();
+    const auth = await page.evaluate(readBrowserSessionAuth, readToken);
+    return { ...auth, cookies: (url: string) => page.cookies(url) };
   }
 
   // ── Browser Control ──

@@ -1,5 +1,5 @@
 import type { DefaultTheme, LocaleSpecificConfig } from 'vitepress';
-import { referenceSidebarItems } from './sidebar-reference-zh';
+import { referenceSidebarItems } from './sidebar-reference-zh.ts';
 
 export const zh = {
   lang: 'zh-CN',

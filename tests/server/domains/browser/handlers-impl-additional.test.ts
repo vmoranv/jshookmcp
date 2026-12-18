@@ -305,6 +305,94 @@ describe('BrowserToolHandlers — additional delegation coverage', () => {
     );
   });
 
+  describe('active session authentication', () => {
+    it('reads Chrome origin and token in one evaluation and scopes cookies to the target URL', async () => {
+      const auth = { origin: new URL(TEST_URLS.root).origin, token: 'chrome-token' };
+      const cookies = vi.fn(async () => [{ name: 'session', value: 'chrome-cookie' }]);
+      const evaluate = vi.fn(async () => auth);
+      const page = Object.assign(createPageMock({ evaluate }), { cookies });
+      collector.getActivePage.mockResolvedValue(page);
+
+      const session = await handlers.getActiveSessionAuth(true);
+      expect(session.origin).toBe(auth.origin);
+      expect(session.token).toBe('chrome-token');
+      expect(evaluate).toHaveBeenCalledWith(expect.any(Function), true);
+      await expect(session.cookies(TEST_URLS.root)).resolves.toEqual([
+        { name: 'session', value: 'chrome-cookie' },
+      ]);
+      expect(cookies).toHaveBeenCalledWith(TEST_URLS.root);
+    });
+
+    it('keeps Camoufox origin, token and cookies on the active page without initializing Chrome', async () => {
+      const auth = { origin: new URL(TEST_URLS.root).origin, token: 'camoufox-token' };
+      const cookies = vi.fn(async () => [{ name: 'session', value: 'camoufox-cookie' }]);
+      const evaluate = vi.fn(async () => auth);
+      const page = { evaluate, context: () => ({ cookies }) };
+      handlers.setActiveDriver('camoufox');
+      handlers.setCamoufoxManager({});
+      handlers.setCamoufoxPage(page);
+
+      const session = await handlers.getActiveSessionAuth(true);
+      expect(session.origin).toBe(auth.origin);
+      expect(session.token).toBe('camoufox-token');
+      expect(evaluate).toHaveBeenCalledWith(expect.any(Function), true);
+      handlers.setActiveDriver('chrome');
+      await expect(session.cookies(TEST_URLS.root)).resolves.toEqual([
+        { name: 'session', value: 'camoufox-cookie' },
+      ]);
+      expect(cookies).toHaveBeenCalledWith([TEST_URLS.root]);
+      expect(collector.getActivePage).not.toHaveBeenCalled();
+    });
+
+    it('evaluates token and origin together and skips localStorage when requested', async () => {
+      const getItem = vi.fn((key: string) => (key === 'active_token' ? 'active-token' : null));
+      vi.stubGlobal('localStorage', { getItem });
+      vi.stubGlobal('location', { origin: new URL(TEST_URLS.root).origin });
+      try {
+        const evaluate = vi.fn(async (callback: unknown, ...args: unknown[]) =>
+          (callback as (includeToken: boolean) => unknown)(args[0] === true),
+        );
+        collector.getActivePage.mockResolvedValue(
+          Object.assign(createPageMock({ evaluate }), { cookies: vi.fn() }),
+        );
+        const session = await handlers.getActiveSessionAuth(true);
+        expect(session).toMatchObject({
+          origin: new URL(TEST_URLS.root).origin,
+          token: 'active-token',
+        });
+        expect(getItem).toHaveBeenCalledWith('token');
+        expect(getItem).toHaveBeenCalledWith('active_token');
+        getItem.mockClear();
+        const withoutToken = await handlers.getActiveSessionAuth(false);
+        expect(withoutToken.token).toBeNull();
+        expect(getItem).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('returns no token when the active origin blocks localStorage', async () => {
+      vi.stubGlobal('localStorage', {
+        getItem: () => {
+          throw new Error('SecurityError');
+        },
+      });
+      vi.stubGlobal('location', { origin: 'null' });
+      try {
+        const evaluate = vi.fn(async (callback: unknown, ...args: unknown[]) =>
+          (callback as (includeToken: boolean) => unknown)(args[0] === true),
+        );
+        collector.getActivePage.mockResolvedValue(
+          Object.assign(createPageMock({ evaluate }), { cookies: vi.fn() }),
+        );
+        const session = await handlers.getActiveSessionAuth(true);
+        expect(session).toMatchObject({ origin: 'null', token: null });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   // ============ Page Interaction delegation ============
   describe('page interaction delegation', () => {
     it('delegates handlePageClick', async () => {

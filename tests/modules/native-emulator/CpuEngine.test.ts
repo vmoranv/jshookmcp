@@ -62,6 +62,20 @@ describe('CpuEngine — M0 ARM64 foundation', () => {
     expect(b.readRegister('x0')).toBe(300);
   });
 
+  it('reads 64-bit register values without losing high bits', () => {
+    const engine = new CpuEngine();
+    engine.writeRegister('x0', 0xffffffffffffffffn);
+    engine.writeRegister('pc', 0x123456789abcdef0n);
+
+    expect(engine.readRegisterValue('x0')).toBe(0xffffffffffffffffn);
+    expect(engine.readRegisterValue('pc')).toBe(0x123456789abcdef0n);
+
+    engine.mapMemory(BASE, 4 * 1024);
+    engine.writeCode(BASE, MOV_X0_42);
+    engine.start(BASE, BASE + MOV_X0_42.length);
+    expect(engine.readRegisterValue('pc')).toBe(BigInt(BASE + MOV_X0_42.length));
+  });
+
   it('rejects an unknown register name', () => {
     const engine = new CpuEngine();
     expect(() => engine.writeRegister('xbogus', 1)).toThrow(/unknown register/i);

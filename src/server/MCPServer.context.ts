@@ -53,6 +53,8 @@ export interface ServerCore {
   unifiedCache: UnifiedCacheManager;
   detailedData: DetailedDataManager;
   eventBus: import('@server/EventBus').EventBus<import('@server/EventBus').ServerEventMap>;
+  /** Releases this server's notification subscriptions without clearing a shared bus. */
+  eventSubscriptionsStop?: (() => void) | null;
   /** Sampling delegation bridge — allows tools to request LLM inference from the client */
   samplingBridge: import('@server/LLMSamplingBridge').LLMSamplingBridge;
   /** Elicitation bridge — allows tools to request interactive user input from the client */
@@ -197,30 +199,17 @@ export interface DomainMap {
   modernHttpHandler: { close: () => Promise<void> };
 }
 
-/**
- * Centralized domain instance store.
- *
- * Replaces the old 35-property typed interface. New domains no longer
- * need to modify this file — just call `setDomainInstance(key, handler)`
- * in their manifest ensure() function.
- *
- * For backward compatibility, the MCPServer class exposes typed getters
- * (e.g. `get collector()`) that delegate to the map.
- */
-export interface DomainInstances {
-  /** Centralized store for lazy-initialised domain handler instances. */
+/** Centralized store and typed access to lazy domain instances. */
+export interface DomainInstances extends DomainInstanceAccessors {
   readonly domainInstanceMap: Map<string, unknown>;
-  /** Typed read accessor. */
   getDomainInstance<T>(key: string): T | undefined;
-  /** Typed write accessor. */
   setDomainInstance(key: string, value: unknown): void;
-  /** Key-checked accessor for shared infrastructure instances. */
   getTypedDomainInstance?<K extends keyof DomainMap>(key: K): DomainMap[K] | undefined;
-  /** Key-checked write accessor for shared infrastructure instances. */
   setTypedDomainInstance?<K extends keyof DomainMap>(key: K, value: DomainMap[K]): void;
+}
 
-  // ── Backward-compatible named accessors (STS2 P4) ──
-
+/** Shared types for the map-backed compatibility properties on MCPServer. */
+export interface DomainInstanceAccessors {
   collector?: import('@modules/collector/CodeCollector').CodeCollector;
   pageController?: import('@modules/collector/PageController').PageController;
   domInspector?: import('@modules/collector/DOMInspector').DOMInspector;

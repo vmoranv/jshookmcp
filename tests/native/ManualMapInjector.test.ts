@@ -1,17 +1,12 @@
 /**
  * ManualMapInjector tests.
  *
- * All koffi FFI calls are mocked at the module boundary. Tests verify:
- *   1. PE parsing from buffer (pure TS, no FFI)
- *   2. Safety gates (env var, admin, rate limit)
- *   3. Injection pipeline mock behavior
- *   4. Thread hijacking mock behavior
- *   5. Shellcode injection (stealth RW→RX) mock behavior
- *   6. Reflective DLL injection path
+ * Execution entrypoints fail closed before native process access.
+ * Offline PE parsing remains covered with valid and malformed fixtures.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ManualMapInjector, resetRateLimit } from '../../src/native/ManualMapInjector';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ManualMapInjector, parsePEFromBuffer } from '../../src/native/ManualMapInjector';
 
 // ── Sample PE Data ──
 
@@ -77,32 +72,15 @@ function buildMinimalPE64(): Buffer {
   ]);
 }
 
-/** Build a minimal PE32+ with import directory pointing to a specific RVA */
-function buildPEWithImports(): Buffer {
-  const base = buildMinimalPE64();
-  // Override the data directory for imports (index 1) at offset:
-  // e_lfanew(128) + 4(PE sig) + 20(file hdr) + 112(data dir offset in PE32+)
-  // data dir offset = 128 + 24 + 112 = 264
-  // Import directory is at index 1 * 8 = 8 bytes into the data directory array
-  const importDirOffset = 128 + 24 + 112 + 1 * 8;
-  base.writeUInt32LE(0x2800, importDirOffset); // Import RVA
-  base.writeUInt32LE(0x100, importDirOffset + 4); // Import size
-
-  // Also add base relocations directory at index 5
-  const relocDirOffset = 128 + 24 + 112 + 5 * 8;
-  base.writeUInt32LE(0x2900, relocDirOffset); // Reloc RVA
-  base.writeUInt32LE(0x100, relocDirOffset + 4); // Reloc size
-
-  return base;
-}
-
 // ── Mock Helpers ──
 
+const mockReadFileSync = vi.fn();
 const mockOpenProcess = vi.fn();
 const mockCloseHandle = vi.fn();
 const mockReadProcessMemory = vi.fn();
 const mockWriteProcessMemory = vi.fn();
 const mockVirtualAllocEx = vi.fn();
+const mockVirtualFreeEx = vi.fn();
 const mockVirtualProtectEx = vi.fn();
 const mockFlushInstructionCache = vi.fn();
 const mockEnumProcessModules = vi.fn();
@@ -121,9 +99,11 @@ const mockSetThreadContext = vi.fn();
 const DEFAULT_ALLOC_BASE = BigInt('0x1A00000000');
 
 function setupDefaultMocks(): void {
+  mockReadFileSync.mockReturnValue(buildMinimalPE64());
   mockOpenProcess.mockReturnValue(BigInt('0x1000'));
   mockCloseHandle.mockReturnValue(true);
   mockVirtualAllocEx.mockReturnValue(DEFAULT_ALLOC_BASE);
+  mockVirtualFreeEx.mockReturnValue(true);
   mockVirtualProtectEx.mockReturnValue({ success: true, oldProtect: 4 }); // RW->RX
   mockWriteProcessMemory.mockReturnValue(16);
   mockFlushInstructionCache.mockReturnValue(undefined);
@@ -175,11 +155,12 @@ function setupDefaultMocks(): void {
   });
 }
 
-function clearAllMocks(): void {
-  vi.clearAllMocks();
-}
-
 // ── Module mocking ──
+
+vi.mock('node:fs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs')>()),
+  readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+}));
 
 vi.mock('../../src/native/Win32API', () => ({
   openProcessForMemory: (...args: unknown[]) => mockOpenProcess(...args),
@@ -187,6 +168,7 @@ vi.mock('../../src/native/Win32API', () => ({
   ReadProcessMemory: (...args: unknown[]) => mockReadProcessMemory(...args),
   WriteProcessMemory: (...args: unknown[]) => mockWriteProcessMemory(...args),
   VirtualAllocEx: (...args: unknown[]) => mockVirtualAllocEx(...args),
+  VirtualFreeEx: (...args: unknown[]) => mockVirtualFreeEx(...args),
   VirtualProtectEx: (...args: unknown[]) => mockVirtualProtectEx(...args),
   EnumProcessModules: (...args: unknown[]) => mockEnumProcessModules(...args),
   GetModuleBaseName: (...args: unknown[]) => mockGetModuleBaseName(...args),
@@ -284,7 +266,10 @@ vi.mock('../../src/native/Win32Debug', () => ({
     rip: buf.readBigUInt64LE(0xf8),
     eflags: buf.readUInt32LE(0x44),
   }),
-  writeContext: () => undefined,
+  writeContext: (buf: Buffer, values: { rip?: bigint; eflags?: number }) => {
+    if (values.rip !== undefined) buf.writeBigUInt64LE(values.rip, 0xf8);
+    if (values.eflags !== undefined) buf.writeUInt32LE(values.eflags, 0x44);
+  },
   openThreadForDebug: (...args: unknown[]) => mockOpenThread(...args),
 }));
 
@@ -318,180 +303,41 @@ describe('ManualMapInjector', () => {
     injector = new ManualMapInjector();
   });
 
-  afterEach(() => {
-    delete process.env.JSHOOK_INJECTION_ENABLE;
-    resetRateLimit();
-    clearAllMocks();
-  });
-
-  describe('Safety Gates', () => {
-    it('throws if JSHOOK_INJECTION_ENABLE is not set', async () => {
-      delete process.env.JSHOOK_INJECTION_ENABLE;
-      const buf = buildMinimalPE64();
-      // injectFromBuffer still gates on env var
-      await expect(injector.injectFromBuffer(1234, buf, {})).rejects.toThrow(
-        /JSHOOK_INJECTION_ENABLE=1/,
-      );
-    });
-
-    it('throws if shellcode is empty', async () => {
-      await expect(injector.injectShellcode(1234, Buffer.alloc(0))).rejects.toThrow(
-        'Shellcode must be non-empty',
-      );
-    });
-
-    it('throws if shellcode is empty for thread hijack', async () => {
-      await expect(injector.injectViaThreadHijack(1234, Buffer.alloc(0))).rejects.toThrow(
-        'Shellcode must be non-empty',
-      );
-    });
-
-    it('throws if image size exceeds max alloc size', async () => {
-      const buf = buildMinimalPE64();
-      await expect(injector.injectFromBuffer(1234, buf, { maxAllocSize: 1 })).rejects.toThrow(
-        /exceeds max allowed/,
-      );
+  describe('fail-closed execution entrypoints', () => {
+    it.each([
+      ['inject', () => injector.inject({ pid: 1234, dllPath: 'unused.dll' })],
+      ['injectFromBuffer', () => injector.injectFromBuffer(1234, buildMinimalPE64(), {})],
+      ['injectShellcode', () => injector.injectShellcode(1234, Buffer.from([0xc3]))],
+      ['injectViaThreadHijack', () => injector.injectViaThreadHijack(1234, Buffer.from([0xc3]))],
+    ])('%s rejects before process or memory operations', async (_name, invoke) => {
+      await expect(invoke()).rejects.toMatchObject({ code: 'PREREQUISITE' });
+      await expect(invoke()).rejects.toThrow(/DllMain ABI.*thread-hijack trampoline/);
+      expect(mockOpenProcess).not.toHaveBeenCalled();
+      expect(mockVirtualAllocEx).not.toHaveBeenCalled();
+      expect(mockWriteProcessMemory).not.toHaveBeenCalled();
+      expect(mockNtCreateThreadExSafe).not.toHaveBeenCalled();
+      expect(mockSuspendThread).not.toHaveBeenCalled();
+      expect(mockSetThreadContext).not.toHaveBeenCalled();
     });
   });
 
-  describe('injectShellcode', () => {
-    it('allocates RW memory and changes to RX (stealth)', async () => {
-      const shellcode = Buffer.from([0x48, 0x31, 0xc0, 0xc3]); // xor rax,rax; ret
-      const result = await injector.injectShellcode(1234, shellcode);
-
-      expect(result.address).toBe('0x1A00000000');
-      expect(result.method).toBe('NtCreateThreadEx');
-      // Verify RW allocation (not RWX)
-      expect(mockVirtualAllocEx).toHaveBeenCalledWith(
-        expect.anything(),
-        0n,
-        shellcode.length,
-        expect.any(Number), // MEM.COMMIT|MEM.RESERVE
-        0x04, // PAGE.READWRITE
-      );
+  describe('pure PE parsing', () => {
+    it('parses a valid PE buffer without native process operations', () => {
+      const parsed = parsePEFromBuffer(buildMinimalPE64());
+      expect(parsed.entryPointRva).toBe(0x1000);
+      expect(parsed.sizeOfImage).toBe(0x3000);
+      expect(parsed.sections.map((section) => section.name)).toEqual(['.text', '.data']);
+      expect(mockOpenProcess).not.toHaveBeenCalled();
     });
 
-    it('calls NtCreateThreadEx for stealth thread creation', async () => {
-      const shellcode = Buffer.from([0x90]);
-      await injector.injectShellcode(1234, shellcode);
-      expect(mockNtCreateThreadExSafe).toHaveBeenCalled();
-    });
-  });
-
-  describe('injectViaThreadHijack', () => {
-    it('suspends and resumes target thread', async () => {
-      const shellcode = Buffer.from([0xc3]); // ret
-      const result = await injector.injectViaThreadHijack(1234, shellcode);
-
-      expect(mockOpenThread).toHaveBeenCalled();
-      expect(mockSuspendThread).toHaveBeenCalled();
-      expect(mockGetThreadContext).toHaveBeenCalled();
-      expect(mockSetThreadContext).toHaveBeenCalled();
-      expect(mockResumeThread).toHaveBeenCalled();
-      expect(result.method).toBe('thread_hijack');
-      expect(result.address).toBe('0x1A00000000');
+    it('rejects invalid DOS header', () => {
+      expect(() => parsePEFromBuffer(Buffer.alloc(128, 0))).toThrow('Invalid DOS header');
     });
 
-    it('throws if target process has no threads', async () => {
-      mockEnumerateProcessThreads.mockReturnValue([]);
-      await expect(injector.injectViaThreadHijack(1234, Buffer.from([0xc3]))).rejects.toThrow(
-        /No threads found/,
-      );
-    });
-
-    it('cleans up (resumes thread) on failure', async () => {
-      mockGetThreadContext.mockImplementation(() => {
-        throw new Error('Context read failed');
-      });
-      await expect(injector.injectViaThreadHijack(1234, Buffer.from([0xc3]))).rejects.toThrow(
-        'Context read failed',
-      );
-      // Thread should be resumed
-      expect(mockResumeThread).toHaveBeenCalled();
-    });
-  });
-
-  describe('injectFromBuffer', () => {
-    it('reads PE headers from buffer and maps sections', async () => {
+    it('rejects invalid PE signature', () => {
       const buf = buildMinimalPE64();
-      const result = await injector.injectFromBuffer(1234, buf, {});
-
-      expect(result.imageBase).toBe('0x1A00000000');
-      expect(result.imageSize).toBe(0x3000); // 3 pages
-      expect(result.entryPoint).toBe('0x1A00001000');
-      expect(result.headersWiped).toBe(true);
-      expect(result.injectionMethod).toBe('NtCreateThreadEx');
-    });
-
-    it('writes headers and sections to target', async () => {
-      const buf = buildMinimalPE64();
-      await injector.injectFromBuffer(1234, buf, {});
-
-      // Headers write + 2 section writes
-      expect(mockWriteProcessMemory).toHaveBeenCalled();
-    });
-
-    it('wipes PE headers by default', async () => {
-      const buf = buildMinimalPE64();
-      await injector.injectFromBuffer(1234, buf, {});
-      // Headers wiped: zero page written
-      expect(mockWriteProcessMemory).toHaveBeenCalled();
-    });
-
-    it('preserves headers when wipeHeaders=false', async () => {
-      const buf = buildMinimalPE64();
-      const result = await injector.injectFromBuffer(1234, buf, { wipeHeaders: false });
-      expect(result.headersWiped).toBe(false);
-    });
-
-    it('handles reflective DLL mode (skips import/reloc resolution)', async () => {
-      const buf = buildMinimalPE64();
-      const result = await injector.injectFromBuffer(1234, buf, { reflective: true });
-
-      expect(result.injectionMethod).toBe('reflective');
-      // Reflective loader gets image base as parameter
-      expect(mockNtCreateThreadExSafe).toHaveBeenCalledWith(
-        expect.any(BigInt), // hProcess
-        expect.any(BigInt), // startAddr
-        DEFAULT_ALLOC_BASE, // param = image base
-        expect.any(Number),
-      );
-    });
-
-    it('resolves imports when import directory is present', async () => {
-      const buf = buildPEWithImports();
-      // Setup kernel32 export table read
-      mockReadProcessMemory.mockImplementation((_hProcess: bigint, _addr: bigint, size: number) => {
-        const bufMem = Buffer.alloc(size, 0);
-        if (size >= 64) {
-          bufMem.writeUInt16LE(0x5a4d, 0); // MZ
-          bufMem.writeUInt32LE(0x80, 60); // e_lfanew
-        }
-        return bufMem;
-      });
-
-      await injector.injectFromBuffer(1234, buf, {});
-      // Module enumeration occurred for import resolution
-      expect(mockEnumProcessModules).toHaveBeenCalled();
-    });
-  });
-
-  describe('parsePEFromBuffer (internal, tested via public API)', () => {
-    it('rejects invalid DOS header', async () => {
-      const badBuf = Buffer.alloc(128, 0);
-      // No MZ magic
-      await expect(injector.injectFromBuffer(1234, badBuf, {})).rejects.toThrow(
-        'Invalid DOS header',
-      );
-    });
-
-    it('rejects invalid PE signature', async () => {
-      const buf = buildMinimalPE64();
-      // Corrupt PE signature at e_lfanew offset (0x80 = 128)
-      buf.writeUInt32LE(0x0, 0x80);
-      await expect(injector.injectFromBuffer(1234, buf, {})).rejects.toThrow(
-        'Invalid PE signature',
-      );
+      buf.writeUInt32LE(0, 0x80);
+      expect(() => parsePEFromBuffer(buf)).toThrow('Invalid PE signature');
     });
   });
 });

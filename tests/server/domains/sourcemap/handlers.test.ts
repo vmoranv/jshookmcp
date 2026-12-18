@@ -26,8 +26,15 @@ vi.mock('@utils/artifacts', () => ({
   resolveArtifactPath: vi.fn(),
 }));
 
-const globalFetch = vi.fn();
-global.fetch = globalFetch as unknown as typeof fetch;
+const { pinnedRequest } = vi.hoisted(() => ({ pinnedRequest: vi.fn() }));
+vi.mock('@utils/network/pinned-request', () => ({ requestPinnedText: pinnedRequest }));
+vi.mock('node:dns/promises', () => ({
+  lookup: vi.fn(async (hostname: string) => {
+    if (hostname === 'metadata' || hostname === 'metadata.google.internal')
+      throw new Error('ENOTFOUND');
+    return [{ address: '93.184.216.34', family: 4 }];
+  }),
+}));
 
 describe('SourcemapToolHandlers', () => {
   // @ts-expect-error
@@ -163,9 +170,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapFetchAndParse({
@@ -201,9 +209,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: '!!!INVALID!!!',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapFetchAndParse({
@@ -232,19 +241,17 @@ describe('SourcemapToolHandlers', () => {
 
       expect(parsed.success).toBe(false);
       expect(parsed.error).toContain('SSRF blocked');
-      expect(globalFetch).not.toHaveBeenCalled();
+      expect(pinnedRequest).not.toHaveBeenCalled();
       expect(evaluateWithTimeout).not.toHaveBeenCalled();
     });
 
-    it('falls back to evaluateWithTimeout on fetch failure timeout or block', async () => {
-      globalFetch.mockRejectedValue(new Error('Fetch failed'));
-      const mockMap = { version: 3, sources: ['fallback.ts'], mappings: 'AAAA', names: [] };
-      vi.mocked(evaluateWithTimeout).mockResolvedValue(JSON.stringify(mockMap));
-
+    it('propagates transport failures without opening an unpinned browser connection', async () => {
+      pinnedRequest.mockRejectedValueOnce(new Error('Fetch failed'));
       const res = await handlers.handleSourcemapFetchAndParse({
         sourceMapUrl: withPath(TEST_HTTP_URLS.root, 'fallback.map'),
       });
-      expect(getText(res)).toContain('fallback.ts');
+      expect(getText(res)).toContain('Fetch failed');
+      expect(evaluateWithTimeout).not.toHaveBeenCalled();
     });
   });
 
@@ -257,9 +264,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA,CAAC;ACCE',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapCoverage({
@@ -309,9 +317,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapCoverage({
@@ -340,9 +349,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'A,AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapCoverage({
@@ -377,9 +387,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA,CAAC',
         names: ['lookupName'],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapLookup({
@@ -402,9 +413,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA,CAAC',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapLookup({
@@ -438,9 +450,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA;;AACA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapLookup({
@@ -463,9 +476,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA,CAAC',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapLookup({
@@ -486,9 +500,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapLookup({
@@ -509,9 +524,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapLookup({
@@ -555,9 +571,10 @@ describe('SourcemapToolHandlers', () => {
           },
         ],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(indexed)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(indexed),
       });
 
       const res = await handlers.handleSourcemapFetchAndParse({
@@ -592,9 +609,10 @@ describe('SourcemapToolHandlers', () => {
           },
         ],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(indexed)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(indexed),
       });
 
       const res = await handlers.handleSourcemapLookup({
@@ -617,9 +635,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapReconstructTree({
@@ -647,13 +666,15 @@ describe('SourcemapToolHandlers', () => {
         scopes: 'BAA', // minimal: start flags=0, line=0, col=0; no name/kind, no end 'C' → decode may fail gracefully
       };
       // parseSourceMapStats fetch + fetchSourceMapText for scopes
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapReconstructTree({
@@ -677,9 +698,10 @@ describe('SourcemapToolHandlers', () => {
         names: [],
         scopes: 'BAA',
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapReconstructTree({
@@ -691,7 +713,7 @@ describe('SourcemapToolHandlers', () => {
       // No sidecar file list emitted when zero sidecars
       expect(getText(res)).not.toContain('scopeSidecarFiles');
       // Only one fetch happened (the parse), not a second for scopes
-      expect(globalFetch).toHaveBeenCalledTimes(1);
+      expect(pinnedRequest).toHaveBeenCalledTimes(1);
     });
 
     it('bypasses failed writes safely on disk fail bounds', async () => {
@@ -702,9 +724,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       vi.mocked(fsPromises.writeFile).mockRejectedValueOnce(new Error('Disk full'));
@@ -724,9 +747,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       vi.mocked(resolveArtifactPath).mockResolvedValue({
@@ -757,9 +781,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       const res = await handlers.handleSourcemapReconstructTree({
@@ -785,9 +810,10 @@ describe('SourcemapToolHandlers', () => {
         mappings: 'AAAA',
         names: [],
       };
-      globalFetch.mockResolvedValueOnce({
-        ok: true,
-        text: () => Promise.resolve(JSON.stringify(mockMap)),
+      pinnedRequest.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(mockMap),
       });
 
       await handlers.handleSourcemapReconstructTree({

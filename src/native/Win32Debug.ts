@@ -712,14 +712,24 @@ export function EnumerateProcessThreads(pid: number): number[] {
   const entryPtr = requireKoffi().address(entry);
 
   try {
-    if (fnFirst(snapshot, entryPtr) !== 0) {
-      do {
-        const ownerPid = entry.readUInt32LE(0x0c);
-        if (ownerPid === pid) {
-          threads.push(entry.readUInt32LE(0x08));
-        }
-        entry.writeUInt32LE(28, 0); // Reset dwSize
-      } while (fnNext(snapshot, entryPtr) !== 0);
+    const firstResult = fnFirst(snapshot, entryPtr);
+    if (firstResult === 0) {
+      const error = GetLastError();
+      if (error !== 18) {
+        throw new Error(`Thread32First failed. Error: 0x${error.toString(16)}`);
+      }
+      return threads;
+    }
+    do {
+      const ownerPid = entry.readUInt32LE(0x0c);
+      if (ownerPid === pid) {
+        threads.push(entry.readUInt32LE(0x08));
+      }
+      entry.writeUInt32LE(28, 0); // Reset dwSize
+    } while (fnNext(snapshot, entryPtr) !== 0);
+    const error = GetLastError();
+    if (error !== 18) {
+      throw new Error(`Thread32Next failed. Error: 0x${error.toString(16)}`);
     }
   } finally {
     // Close on both success and failure; enumeration errors then propagate

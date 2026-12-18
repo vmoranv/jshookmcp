@@ -1,4 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
+const { dnsLookup } = vi.hoisted(() => ({
+  dnsLookup: vi.fn(async (_hostname: string) => [{ address: '93.184.216.34', family: 4 }]),
+}));
 import {
   parseWorkflowStringArray,
   parseWorkflowNetworkPolicy,
@@ -20,16 +23,7 @@ vi.mock('@utils/network/ssrf-policy', () => ({
     host === '10.0.0.1' || host === '192.168.1.1' || host === 'localhost' || host === '127.0.0.1',
 }));
 
-vi.mock('node:dns/promises', () => ({
-  lookup: vi.fn((hostname: string) => {
-    if (hostname === TEST_HOSTS.root)
-      return Promise.resolve({ address: '93.184.216.34', family: 4 });
-    if (hostname === buildTestUrl('private', { suffix: 'local' }).replace(/^https?:\/\//, ''))
-      return Promise.resolve({ address: '10.0.0.1', family: 4 });
-    if (hostname === 'localhost') return Promise.resolve({ address: '127.0.0.1', family: 4 });
-    return Promise.reject(new Error(`ENOTFOUND ${hostname}`));
-  }),
-}));
+vi.mock('node:dns/promises', () => ({ lookup: dnsLookup }));
 
 const defaultPolicy: WorkflowNetworkPolicy = {
   allowPrivateNetwork: false,
@@ -44,6 +38,15 @@ const defaultPolicy: WorkflowNetworkPolicy = {
 };
 
 describe('network-policy', () => {
+  beforeEach(() => {
+    dnsLookup.mockImplementation(async (hostname: string) => {
+      if (hostname === TEST_HOSTS.root) return [{ address: '93.184.216.34', family: 4 }];
+      if (hostname === new URL(buildTestUrl('private', { suffix: 'local' })).hostname)
+        return [{ address: '10.0.0.1', family: 4 }];
+      if (hostname === 'localhost') return [{ address: '127.0.0.1', family: 4 }];
+      throw new Error('ENOTFOUND ' + hostname);
+    });
+  });
   describe('parseWorkflowStringArray', () => {
     it('returns empty array for undefined', async () => {
       expect(parseWorkflowStringArray(undefined)).toEqual([]);
@@ -326,6 +329,36 @@ describe('network-policy', () => {
           { label: 'fetch' },
         ),
       ).rejects.toThrow('DNS resolution failed');
+    });
+
+    it('checks every DNS answer before authorizing a target', async () => {
+      dnsLookup.mockResolvedValueOnce([
+        { address: '93.184.216.34', family: 4 },
+        { address: '10.0.0.1', family: 4 },
+      ]);
+      await expect(
+        authorizeWorkflowUrl(TEST_URLS.root, defaultPolicy, { label: 'fetch' }),
+      ).rejects.toThrow('private/reserved');
+    });
+
+    it('requires the CIDR rules to cover all DNS answers', async () => {
+      const { policy } = parseWorkflowNetworkPolicy({
+        networkPolicy: { allowedCidrs: ['93.184.216.0/24'] },
+      });
+      dnsLookup.mockResolvedValueOnce([
+        { address: '93.184.216.34', family: 4 },
+        { address: '8.8.8.8', family: 4 },
+      ]);
+      await expect(
+        authorizeWorkflowUrl(TEST_URLS.root, policy!, { label: 'fetch' }),
+      ).rejects.toThrow('not authorized');
+    });
+
+    it('rejects an empty DNS answer set', async () => {
+      dnsLookup.mockResolvedValueOnce([]);
+      await expect(
+        authorizeWorkflowUrl(TEST_URLS.root, defaultPolicy, { label: 'fetch' }),
+      ).rejects.toThrow('no valid addresses');
     });
 
     it('handles direct IP URL', async () => {

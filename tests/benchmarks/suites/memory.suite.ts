@@ -16,6 +16,7 @@ import { SessionHandlers } from '@server/domains/memory/handlers/session';
 import { MemoryScanHandlers } from '@server/domains/memory/handlers.impl';
 import memoryManifest from '@server/domains/memory/manifest';
 import { body, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { memoryWin32Cases } from './memory.win32';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -509,7 +510,7 @@ const dmpBuf = Buffer.alloc(32, 0);
 dmpBuf.writeUInt32LE(0x504d444d, 0); // 'MDMP'
 dmpBuf.writeUInt16LE(0xa793, 4); // versionLo
 writeFileSync(dmpPath, dmpBuf);
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     rmSync(tmp, { recursive: true, force: true });
   } catch {}

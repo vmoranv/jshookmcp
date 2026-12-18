@@ -86,6 +86,17 @@ describe('decodeRspPacket', () => {
     expect(result.valid).toBe(false);
   });
 
+  it.each(['$S05#00', '$S05#zz', '$S05#b', '$S05#b80', '$S05#b8extra'])(
+    'rejects an invalid checksum or trailing data in %s',
+    (packet) => {
+      expect(decodeRspPacket(packet).valid).toBe(false);
+    },
+  );
+
+  it('accepts uppercase checksum digits', () => {
+    expect(decodeRspPacket('$S05#B8')).toEqual({ data: 'S05', valid: true });
+  });
+
   it('handles empty data', () => {
     const result = decodeRspPacket('$#00');
     expect(result.valid).toBe(true);
@@ -99,7 +110,7 @@ describe('decodeRspPacket', () => {
   });
 
   it('handles $qSupported packet', () => {
-    const pkt = '$qSupported:multiprocess+;swbreak+#00';
+    const pkt = encodeRspPacket('qSupported:multiprocess+;swbreak+');
     const result = decodeRspPacket(pkt);
     expect(result.valid).toBe(true);
     expect(result.data).toContain('qSupported');
@@ -137,22 +148,17 @@ describe('rleEncode', () => {
     expect(rleEncode('abc')).toBe('abc');
   });
 
-  it('compresses runs of 4+ identical chars', () => {
-    // 0 repeated 5 times: '00000'
-    // Run of 5: '0' + '*' + chr(5+29=34) = '0*"'
-    const encoded = rleEncode('00000');
-    expect(encoded).toBe('0*"'); // 5 - 29 = -24... wait
-    // Let me check: the encoding uses charCode at. GDB convention: c*N where N = repeatCount + 29
-    // For 5 repeats: N = 5 + 29 = 34 = '"'
-    // So '00000' → '0*"'
-    // But wait, that means we encode '0' char plus the repeat count. The problem is:
-    // If the input is 5 zeros '00000', after encoding we get '0*"' which is 3 chars.
-    // When decoded: '0' + '*' triggers the decoder to look at the next char '"' (34), count = 34 - 29 = 5
-    // So it repeats '0' 5 times. Output: '00000' + the already-read '0' = '000000'? No wait:
-    // The decoder: if ch == '*' and i > 0, it pops the last part (which is the first '0')
-    // Then pushes prev.repeat(count) which is '0'.repeat(5) = '00000'
-    // So total output: '00000' ✓
-    expect(rleDecode(encoded)).toBe('00000');
+  it('matches the standard wire examples with additional-repeat counts', () => {
+    expect(rleEncode('0000')).toBe('0* ');
+    expect(rleEncode('00000')).toBe('0*!');
+    expect(rleEncode('00000000')).toBe('0*"00');
+  });
+
+  it.each([7, 8, 15, 17])('avoids reserved count characters for a run of %i', (length) => {
+    const encoded = rleEncode('a'.repeat(length));
+    const count = encoded[encoded.indexOf('*') + 1]!;
+    expect('#$+-').not.toContain(count);
+    expect(rleDecode(encoded)).toBe('a'.repeat(length));
   });
 
   it('does not compress runs of 3', () => {
@@ -166,12 +172,10 @@ describe('rleEncode', () => {
     expect(decoded).toBe(orig);
   });
 
-  it('caps repeat at 97 (max printable RLE count)', () => {
-    const orig = 'a'.repeat(200);
-    const encoded = rleEncode(orig);
-    // Should have multiple RLE chunks since max repeat is 97
-    const decoded = rleDecode(encoded);
-    expect(decoded).toBe(orig);
+  it('caps each run at 98 characters (97 additional repeats)', () => {
+    expect(rleEncode('a'.repeat(98))).toBe('a*~');
+    expect(rleEncode('a'.repeat(99))).toBe('a*~a');
+    expect(rleDecode(rleEncode('a'.repeat(200)))).toBe('a'.repeat(200));
   });
 });
 
@@ -180,13 +184,17 @@ describe('rleDecode', () => {
     expect(rleDecode('abcdef')).toBe('abcdef');
   });
 
-  it('decodes a single RLE sequence', () => {
-    // '*' + chr(29+3=32=' ') means repeat previous char 3 times
-    // But the "*" itself is preceded by something
-    // Example: 'a* ' where ' ' is chr(32), count=32-29=3
-    // The decoder: sees 'a', pushes 'a'. Sees '*', pops 'a', repeats 3 times → 'aaa'
-    expect(rleDecode('a* ')).toBe('aaa');
+  it('decodes known wire sequences as additional repetitions', () => {
+    expect(rleDecode('0* ')).toBe('0000');
+    expect(rleDecode('0*"00')).toBe('00000000');
+    expect(rleDecode('a*~')).toBe('a'.repeat(98));
+    expect(rleDecode('a* * ')).toBe('a'.repeat(7));
   });
+
+  it.each(['* ', 'a*', 'a*#', 'a*$', 'a*\x1f', 'a*\x7f'])(
+    'rejects malformed run-length data %j',
+    (data) => expect(() => rleDecode(data)).toThrow('Invalid RSP run-length sequence'),
+  );
 });
 
 // ── parseRspFields ─────────────────────────────────────────────────

@@ -14,6 +14,8 @@ describe('Memory Domain - Win32-only Platform Guards', () => {
   let handlers: MemoryScanHandlers;
 
   beforeEach(() => {
+    // memory_speedhack hooks the target process's timer APIs: opt in.
+    process.env.JSHOOK_INJECTION_ENABLE = '1';
     // Create handlers with null Win32-only engines (simulating non-Win32 platform)
     const mockScanner = {
       firstScan: vi.fn(),

@@ -436,11 +436,11 @@ describe('HandleEnumerationHandlers — integration', () => {
     expect(result.securityFindings).toHaveLength(1);
   });
 
-  it('propagates requiresElevation from native layer', async () => {
+  it('preserves system handle totals and elevation diagnostics when the target cannot be opened', async () => {
     mockedEnumerate.mockReturnValue({
       success: false,
       entries: [],
-      totalSystemHandles: 0,
+      totalSystemHandles: 45000,
       typeIndexCache: new Map(),
       error: 'Cannot open process 999. Run as Administrator.',
       requiresElevation: true,
@@ -451,6 +451,9 @@ describe('HandleEnumerationHandlers — integration', () => {
 
     const result = await handler.handleProcessEnumHandles({ pid: 999 });
     expect(result.success).toBe(false);
+    expect(result.totalSystemHandles).toBe(45000);
+    expect(result.totalHandles).toBe(0);
+    expect(result.handles).toEqual([]);
     expect(result.requiresElevation).toBe(true);
     expect(result.error).toContain('Administrator');
   });

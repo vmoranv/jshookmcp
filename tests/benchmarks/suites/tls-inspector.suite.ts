@@ -11,6 +11,7 @@
  */
 import { TlsInspectorTlsHandlers } from '@server/domains/tls-inspector/handlers/tls-handlers';
 import { body, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +21,7 @@ import { TEST_CERT_DER } from '../../fixtures/tls-self-signed';
 const handlers = new TlsInspectorTlsHandlers();
 
 const tmp = mkdtempSync(join(tmpdir(), 'jshook-bench-tls-'));
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     require('node:fs').rmSync(tmp, { recursive: true, force: true });
   } catch {

@@ -188,20 +188,24 @@ export async function authorizeWorkflowUrl(
   const normalizedHostname = normalizeWorkflowHostname(parsedUrl.hostname);
   const parsedHost = parsedUrl.host.toLowerCase();
   const ipFamily = isIP(normalizedHostname);
-  const resolvedIp =
+  const records =
     ipFamily !== 0
-      ? normalizedHostname
-      : await lookup(normalizedHostname)
-          .then((result) => result.address)
-          .catch((error) => {
-            throw new Error(`DNS resolution failed for "${targetUrl}"`, { cause: error });
-          });
-
-  const resolvedFamily = isIP(resolvedIp);
-  const matchesAllowedCidr =
-    resolvedFamily !== 0 &&
-    policy.allowedCidrs.length > 0 &&
-    policy.allowedCidrBlockList.check(resolvedIp, resolvedFamily === 4 ? 'ipv4' : 'ipv6');
+      ? [{ address: normalizedHostname, family: ipFamily }]
+      : await lookup(normalizedHostname, { all: true }).catch((error) => {
+          throw new Error(`DNS resolution failed for "${targetUrl}"`, { cause: error });
+        });
+  const addresses = records.map((record) => record.address);
+  const resolvedIp = addresses[0];
+  if (!resolvedIp || addresses.some((address) => isIP(address) === 0)) {
+    throw new Error(`DNS resolution failed for "${targetUrl}": no valid addresses`);
+  }
+  const matchesAllowedCidr = addresses.every((address) => {
+    const family = isIP(address);
+    return (
+      policy.allowedCidrs.length > 0 &&
+      policy.allowedCidrBlockList.check(address, family === 4 ? 'ipv4' : 'ipv6')
+    );
+  });
   const hostPatterns =
     options.allowRedirectHosts && policy.allowedRedirectHosts.length > 0
       ? policy.allowedRedirectHosts
@@ -212,7 +216,7 @@ export async function authorizeWorkflowUrl(
   const hasHostOrCidrRules = hostPatterns.length > 0 || policy.allowedCidrs.length > 0;
   const isAuthorizedTarget = !hasHostOrCidrRules || matchesAllowedHost || matchesAllowedCidr;
 
-  const privateTarget = isPrivateHost(normalizedHostname) || isPrivateHost(resolvedIp);
+  const privateTarget = isPrivateHost(normalizedHostname) || addresses.some(isPrivateHost);
   if (privateTarget) {
     if (!policy.allowPrivateNetwork) {
       throw new Error(
@@ -228,7 +232,7 @@ export async function authorizeWorkflowUrl(
     throw new Error(`Blocked: ${options.label} "${targetUrl}" is not authorized by networkPolicy`);
   }
 
-  const loopbackTarget = isLoopbackHost(normalizedHostname) || isLoopbackHost(resolvedIp);
+  const loopbackTarget = addresses.every(isLoopbackHost);
   if (parsedUrl.protocol === 'http:' && !loopbackTarget) {
     if (!policy.allowInsecureHttp) {
       throw new Error(

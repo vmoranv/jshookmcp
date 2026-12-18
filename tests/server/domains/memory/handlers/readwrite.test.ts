@@ -277,6 +277,26 @@ describe('ReadWriteHandlers', () => {
   });
 
   describe('handleWriteUndo', () => {
+    beforeEach(() => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      mockmemCtrl.undo = vi.fn();
+
+      const response = await handlers.handleWriteUndo(dummyArgs);
+      const parsed = JSON.parse((response.content[0] as any).text);
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockmemCtrl.undo).not.toHaveBeenCalled();
+    });
+
     it('returns success response when an entry exists', async () => {
       mockmemCtrl.undo = vi.fn().mockReturnValue({ id: 'w1', pid: 1234, newValue: [1] });
 
@@ -308,6 +328,26 @@ describe('ReadWriteHandlers', () => {
   });
 
   describe('handleWriteRedo', () => {
+    beforeEach(() => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      mockmemCtrl.redo = vi.fn();
+
+      const response = await handlers.handleWriteRedo(dummyArgs);
+      const parsed = JSON.parse((response.content[0] as any).text);
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockmemCtrl.redo).not.toHaveBeenCalled();
+    });
+
     it('returns success response on happy path', async () => {
       mockmemCtrl.redo = vi.fn().mockReturnValue({ id: 'w1', pid: 1234, newValue: [1] });
 
@@ -344,9 +384,30 @@ describe('ReadWriteHandlers', () => {
     const batchEditDummy = { sessionId: 'test-session', value: '999', valueType: 'int32' };
 
     beforeEach(async () => {
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
       const { scanSessionManager } = await import('@native/MemoryScanSession');
       (scanSessionManager.getSession as ReturnType<typeof vi.fn>).mockReset();
       mockmemCtrl.writeValue = vi.fn();
+    });
+
+    afterEach(() => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+    });
+
+    it('rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      const { scanSessionManager } = await import('@native/MemoryScanSession');
+      (scanSessionManager.getSession as ReturnType<typeof vi.fn>).mockReturnValue({
+        pid: 1234,
+        addresses: [BigInt(0x1000)],
+        valueType: 'int32',
+      });
+
+      const response = await handlers.handleBatchEdit(batchEditDummy);
+      const parsed = JSON.parse((response.content[0] as any).text);
+      expect(parsed.success).toBe(false);
+      expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+      expect(mockmemCtrl.writeValue).not.toHaveBeenCalled();
     });
 
     it('rejects missing sessionId', async () => {

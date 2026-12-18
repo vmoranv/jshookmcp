@@ -15,6 +15,7 @@ import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import { argBool } from '@server/domains/shared/parse-args';
 import { logger } from '@utils/logger';
 import { validateHexAddress, requireStringArg } from './validation';
+import { assertInjectionEnabled } from '@server/domains/shared/injection-gate';
 import type { UnifiedProcessManager } from '@server/domains/shared/modules/native';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import { resolveMemoryDomainPid } from '@server/domains/memory/pid-resolver';
@@ -535,6 +536,10 @@ export class AssembleHandlers {
         hint: `Dry run: would write ${result.byteLength} byte(s) to ${targetAddress} (pid ${pid}). Remove dryRun to execute.`,
       };
     }
+
+    // Gate only the real write: a dry run assembles and previews without
+    // touching the target process, so it must stay available without the opt-in.
+    assertInjectionEnabled(TOOL_NAME);
 
     // Write assembled bytes to target process via the platform provider
     // (b3-09/a4-01 async migration, commit c047a09b): writeMemory routes through

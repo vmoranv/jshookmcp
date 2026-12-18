@@ -84,7 +84,8 @@ export const processToolDefinitions: Tool[] = [
   tool('memory_write', (t) =>
     t
       .desc(
-        'Write data to process memory at a given address. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.',
+        'Write data to process memory at a given address. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. ' +
+          'Requires JSHOOK_INJECTION_ENABLE=1.',
       )
       .number('pid', 'Target process ID (optional when a browser session is attached)')
       .string('address', 'Memory address to write to (hex string like "0x12345678")')
@@ -145,7 +146,8 @@ export const processToolDefinitions: Tool[] = [
   tool('memory_batch_write', (t) =>
     t
       .desc(
-        'Write multiple memory patches at once. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session.',
+        'Write multiple memory patches at once. If pid is omitted, the active browser renderer PID is auto-discovered from the current browser session. ' +
+          'Requires JSHOOK_INJECTION_ENABLE=1.',
       )
       .number('pid', 'Target process ID (optional when a browser session is attached)')
       .array(
@@ -204,7 +206,7 @@ export const processToolDefinitions: Tool[] = [
   tool('inject_dll', (t) =>
     t
       .desc(
-        'Inject a DLL into a target process. Requires elevated privileges. Target process and payload are validated before injection.',
+        'Inject a DLL into a target process. Requires elevated privileges and JSHOOK_INJECTION_ENABLE=1. Target process and payload are validated before injection.',
       )
       .number('pid', 'Target process ID')
       .string('dllPath', 'Full path to the DLL file to inject')
@@ -224,7 +226,7 @@ export const processToolDefinitions: Tool[] = [
   tool('inject_shellcode', (t) =>
     t
       .desc(
-        'Allocate and execute raw shellcode in a target process. Requires elevated privileges. Target process and payload are validated before injection.',
+        'Allocate and execute raw shellcode in a target process. Requires elevated privileges and JSHOOK_INJECTION_ENABLE=1. Target process and payload are validated before injection.',
       )
       .number('pid', 'Target process ID')
       .string('shellcode', 'Shellcode bytes (hex string or base64)')

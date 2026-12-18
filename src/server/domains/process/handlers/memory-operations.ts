@@ -17,6 +17,7 @@ import {
 } from '../handlers.base.types';
 import { resolvePidOrAttachedRenderer } from '@server/runtime/renderer-pid';
 import { MEMORY_ENUM_REGIONS_RETURN_LIMIT } from '@src/constants';
+import { assertInjectionEnabled } from '@server/domains/shared/injection-gate';
 
 type AuditedMemoryOperation = 'memory_read' | 'memory_write' | 'memory_scan';
 type MemoryToolResponse = {
@@ -213,6 +214,7 @@ export class MemoryOperationHandlers {
   async handleMemoryWrite(args: Record<string, unknown>): Promise<MemoryToolResponse> {
     const startedAt = Date.now();
     try {
+      assertInjectionEnabled('memory_write');
       const pid = await this.resolvePid(args.pid);
       const address = requireString(args.address, 'address');
       const data = requireString(args.data, 'data');
@@ -405,6 +407,7 @@ export class MemoryOperationHandlers {
 
   async handleMemoryBatchWrite(args: Record<string, unknown>): Promise<MemoryToolResponse> {
     try {
+      assertInjectionEnabled('memory_batch_write');
       const pid = await this.resolvePid(args.pid);
       const patches = this.requirePatches(args.patches);
       // An empty batch performs no OS write, so it must not require elevated

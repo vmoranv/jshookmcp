@@ -1,5 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { assembleAsm } from '../../../../../src/server/domains/memory/handlers/assemble';
+
+beforeEach(() => {
+  // memory_assemble(action=assemble_at) writes to the target process: opt in.
+  process.env.JSHOOK_INJECTION_ENABLE = '1';
+});
 
 const factoryState = vi.hoisted(() => ({
   openProcess: vi.fn(),
@@ -186,6 +191,46 @@ describe('AssembleHandlers (handler-level)', () => {
     expect(parsed.success).toBe(true);
     expect(parsed.dryRun).toBe(true);
     expect(parsed.byteLength).toBe(3);
+  });
+
+  it('handleAssemble assemble_at rejects when JSHOOK_INJECTION_ENABLE is not set', async () => {
+    const { AssembleHandlers } =
+      await import('../../../../../src/server/domains/memory/handlers/assemble');
+    handlers = new AssembleHandlers();
+    delete process.env.JSHOOK_INJECTION_ENABLE;
+    factoryState.writeMemory.mockClear();
+
+    const response = await handlers.handleAssemble({
+      action: 'assemble_at',
+      code: 'nop',
+      targetAddress: '0x7FF612340000',
+      pid: 1234,
+    });
+    const parsed = parseResponse(response);
+
+    expect(parsed.success).toBe(false);
+    expect(String(parsed.error)).toContain('JSHOOK_INJECTION_ENABLE');
+    expect(factoryState.writeMemory).not.toHaveBeenCalled();
+  });
+
+  it('handleAssemble assemble_at dryRun stays available without the gate', async () => {
+    const { AssembleHandlers } =
+      await import('../../../../../src/server/domains/memory/handlers/assemble');
+    handlers = new AssembleHandlers();
+    delete process.env.JSHOOK_INJECTION_ENABLE;
+
+    const response = await handlers.handleAssemble({
+      action: 'assemble_at',
+      code: 'nop',
+      targetAddress: '0x7FF612340000',
+      pid: 1234,
+      dryRun: true,
+    });
+    const parsed = parseResponse(response);
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.dryRun).toBe(true);
+    expect(factoryState.writeMemory).not.toHaveBeenCalled();
   });
 
   it('handleAssemble requires code for assemble', async () => {

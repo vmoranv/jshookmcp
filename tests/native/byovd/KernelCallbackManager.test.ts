@@ -354,9 +354,212 @@ describe('KernelCallbackManager', () => {
     vi.useFakeTimers();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    const restorePoint = manager.getActiveRestorePoint();
+    if (restorePoint) await manager.restoreCallbacks(restorePoint);
     vi.useRealTimers();
     mock.reset();
+  });
+
+  function listenerCounts(): number[] {
+    return ['exit', 'SIGINT', 'SIGTERM'].map((event) => process.listenerCount(event));
+  }
+
+  async function prepareCallbacks(count = 1): Promise<Array<{ address: bigint; value: bigint }>> {
+    const kernelBase = mock.kernel.getKernelBase();
+    const { image } = buildFakeNtoskrnl(kernelBase, new Map([['PsProcessType', 0x4000]]));
+    mock.writeMem(kernelBase, image);
+    const processType = kernelBase + 0x5000n;
+    mock.writePtr(kernelBase + 0x4000n, processType);
+    const listHead = processType + 0xc8n;
+    const entries = Array.from(
+      { length: count },
+      (_, index) => listHead + 0x100n + BigInt(index) * 0x400n,
+    );
+    mock.writePtr(listHead, entries[0]!);
+    mock.writePtr(listHead + 8n, entries.at(-1)!);
+    const callbacks = entries.map((entry, index) => {
+      mock.writePtr(entry, entries[index + 1] ?? listHead);
+      mock.writePtr(entry + 8n, entries[index - 1] ?? listHead);
+      const address = entry + 0x28n;
+      const value = 0xfffff80000b00000n + BigInt(index) * 0x1000n;
+      mock.writePtr(address, value);
+      writeUnicodeString(mock.writeMem, entry + 0x50n, 'EasyAntiCheat.sys', entry + 0x200n);
+      return { address, value };
+    });
+    await manager.resolveArrays();
+    return callbacks;
+  }
+
+  describe('process handler lifecycle', () => {
+    it('releases listeners after restore and registers again for the next disable', async () => {
+      await prepareCallbacks();
+      const baseline = listenerCounts();
+      for (let cycle = 0; cycle < 12; cycle++) {
+        const restorePoint = await manager.disableCallbacks({ onlyAntiCheat: true }, 0);
+        expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+        await manager.restoreCallbacks(restorePoint);
+        await manager.restoreCallbacks(restorePoint);
+        expect(listenerCounts()).toEqual(baseline);
+      }
+    });
+
+    it('retains failed entries and listeners until restoration can be retried', async () => {
+      const callbacks = await prepareCallbacks(2);
+      const baseline = listenerCounts();
+      const restorePoint = await manager.disableCallbacks({ onlyAntiCheat: true }, 0);
+      const originalWrite = mock.kernel.writePointer.bind(mock.kernel);
+      const writes = vi
+        .spyOn(mock.kernel, 'writePointer')
+        .mockImplementation(async (address, value) => {
+          if (address === callbacks[0]!.address) throw new Error('temporary kernel write failure');
+          await originalWrite(address, value);
+        });
+      await expect(manager.restoreCallbacks(restorePoint)).rejects.toThrow('retry restoration');
+      expect(manager.getActiveRestorePoint()).toBe(restorePoint);
+      expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+      expect(await mock.kernel.readPointer(callbacks[1]!.address)).toBe(callbacks[1]!.value);
+      writes.mockImplementation(originalWrite);
+      await manager.restoreCallbacks(restorePoint);
+      expect(
+        writes.mock.calls.filter(([address]) => address === callbacks[1]!.address),
+      ).toHaveLength(1);
+      expect(listenerCounts()).toEqual(baseline);
+      expect(manager.hasActiveRestorePoint()).toBe(false);
+    });
+
+    it('publishes recovery state before a disable write rejects', async () => {
+      const [callback] = await prepareCallbacks();
+      const baseline = listenerCounts();
+      const write = vi
+        .spyOn(mock.kernel, 'writePointer')
+        .mockRejectedValueOnce(new Error('write failed'));
+      await expect(manager.disableCallbacks({ onlyAntiCheat: true }, 0)).rejects.toThrow(
+        'write failed',
+      );
+      const restorePoint = manager.getActiveRestorePoint();
+      expect(restorePoint?.entries[0]?.originalValue).toBe(callback!.value);
+      expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+      write.mockRestore();
+      await manager.restoreCallbacks(restorePoint!);
+      expect(listenerCounts()).toEqual(baseline);
+    });
+
+    it('does not install handlers when all candidates fail pointer validation', async () => {
+      await prepareCallbacks();
+      const baseline = listenerCounts();
+      vi.spyOn(mock.kernel, 'readPointer').mockResolvedValue(1n);
+      await expect(manager.disableCallbacks({ onlyAntiCheat: true }, 0)).rejects.toThrow();
+      expect(listenerCounts()).toEqual(baseline);
+      expect(manager.hasActiveRestorePoint()).toBe(false);
+    });
+
+    it('only warns during synchronous exit and restores asynchronously on a signal', async () => {
+      await prepareCallbacks();
+      const baseline = listenerCounts();
+      const previousExit = new Set(process.listeners('exit'));
+      const previousSignal = new Set(process.listeners('SIGTERM'));
+      const restorePoint = await manager.disableCallbacks({ onlyAntiCheat: true }, 0);
+      const write = vi.spyOn(mock.kernel, 'writePointer');
+      const exitHandler = process.listeners('exit').find((handler) => !previousExit.has(handler));
+      const signalHandler = process
+        .listeners('SIGTERM')
+        .find((handler) => !previousSignal.has(handler));
+      expect(exitHandler).toBeDefined();
+      exitHandler!(0);
+      expect(write).not.toHaveBeenCalled();
+      const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+      signalHandler!('SIGTERM');
+      await manager.restoreCallbacks(restorePoint);
+      await vi.waitFor(() => expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM'));
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(listenerCounts()).toEqual(baseline);
+    });
+
+    it.each(['watchdog', 'signal'])(
+      'waits for pending disable writes before %s restoration',
+      async (trigger) => {
+        const [callback] = await prepareCallbacks();
+        const baseline = listenerCounts();
+        const previous = new Set(process.listeners('SIGTERM'));
+        let release!: () => void;
+        let started!: () => void;
+        const waiting = new Promise<void>((resolve) => {
+          started = resolve;
+        });
+        const blocked = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const originalWrite = mock.kernel.writePointer.bind(mock.kernel);
+        const write = vi
+          .spyOn(mock.kernel, 'writePointer')
+          .mockImplementationOnce(async (address, value) => {
+            started();
+            await blocked;
+            await originalWrite(address, value);
+          });
+        const disabling = manager.disableCallbacks({ onlyAntiCheat: true }, 1000);
+        await waiting;
+        if (trigger === 'watchdog') {
+          await vi.advanceTimersByTimeAsync(1000);
+        } else {
+          vi.spyOn(process, 'kill').mockReturnValue(true);
+          const signal = process.listeners('SIGTERM').find((handler) => !previous.has(handler));
+          signal!('SIGTERM');
+        }
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(manager.hasActiveRestorePoint()).toBe(true);
+        release();
+        const restorePoint = await disabling;
+        await manager.restoreCallbacks(restorePoint);
+        expect(await mock.kernel.readPointer(callback!.address)).toBe(callback!.value);
+        expect(listenerCounts()).toEqual(baseline);
+      },
+    );
+
+    it('registers a driver restoration guard before disabling and removes it after recovery', async () => {
+      const [callback] = await prepareCallbacks();
+      let restore!: () => Promise<void>;
+      const unregister = vi.fn();
+      const register = vi.fn((restoreCallback: () => Promise<void>) => {
+        restore = restoreCallback;
+        return unregister;
+      });
+      mock.kernel.registerBeforeUnload = register;
+      const restorePoint = await manager.disableCallbacks({ onlyAntiCheat: true }, 0);
+      expect(register).toHaveBeenCalledTimes(1);
+      await restore();
+      expect(await mock.kernel.readPointer(callback!.address)).toBe(callback!.value);
+      expect(manager.hasActiveRestorePoint()).toBe(false);
+      expect(unregister).toHaveBeenCalledTimes(1);
+      await manager.restoreCallbacks(restorePoint);
+      expect(unregister).toHaveBeenCalledTimes(1);
+    });
+
+    it('releases a driver guard when no callback can be disabled', async () => {
+      const [callback] = await prepareCallbacks();
+      mock.writePtr(callback!.address, 1n);
+      const unregister = vi.fn();
+      mock.kernel.registerBeforeUnload = vi.fn(() => unregister);
+      await expect(manager.disableCallbacks({ onlyAntiCheat: true }, 0)).rejects.toThrow();
+      expect(unregister).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps watchdog restoration failures available for explicit retry', async () => {
+      await prepareCallbacks();
+      const baseline = listenerCounts();
+      const restorePoint = await manager.disableCallbacks({ onlyAntiCheat: true }, 1000);
+      const write = vi
+        .spyOn(mock.kernel, 'writePointer')
+        .mockRejectedValueOnce(new Error('offline'));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(manager.getActiveRestorePoint()).toBe(restorePoint);
+      expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+      write.mockRestore();
+      await manager.restoreCallbacks(restorePoint);
+      expect(listenerCounts()).toEqual(baseline);
+    });
   });
 
   // ── Group 1: Array Resolution ──

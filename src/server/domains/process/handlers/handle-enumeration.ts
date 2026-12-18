@@ -348,6 +348,7 @@ export class HandleEnumerationHandlers {
           securityFindings: [],
           error: result.error,
           requiresElevation: result.requiresElevation,
+          totalSystemHandles: result.totalSystemHandles,
         };
       }
 

@@ -44,6 +44,7 @@ vi.mock('@errors/ToolError', () => ({
 import { registerSingleTool, installCachedToolListHandler } from '@server/MCPServer.tools';
 import { TEST_URLS } from '@tests/shared/test-urls';
 import { McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
 import { MetricNames } from '@utils/instrumentation';
 import type { MCPServerContext } from '@server/MCPServer.context';
 
@@ -83,6 +84,49 @@ describe('MCPServer.tools', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  it.each([true, false])(
+    'preserves task metadata through SDK updates with schema=%s',
+    async (hasSchema) => {
+      mocks.buildZodShape.mockReturnValue(hasSchema ? { value: z.string() } : {});
+      const server = new McpServer({ name: 'execution-test', version: '0.0.0' });
+      const setRequestHandler = vi.spyOn(server.server, 'setRequestHandler');
+      const ctx = createCtx({ server });
+      const execution = { taskSupport: 'optional' };
+      try {
+        const registered = registerSingleTool(ctx, {
+          name: 'task_tool',
+          inputSchema: {
+            type: 'object',
+            properties: hasSchema ? { value: { type: 'string' } } : {},
+          },
+          execution,
+        } as any);
+        expect(registered.execution).toEqual(execution);
+
+        const handler = setRequestHandler.mock.calls.findLast(
+          ([method]) => method === 'tools/list',
+        )![1] as unknown as (request: unknown, ctx?: unknown) => unknown;
+        const request = { method: 'tools/list', params: {} };
+        const first = (await handler(request, {})) as {
+          tools: Array<{ name: string; execution?: unknown }>;
+        };
+        expect(first.tools).toEqual([expect.objectContaining({ name: 'task_tool', execution })]);
+
+        registered.update({ description: 'Updated task tool' });
+        const second = (await handler(request, {})) as typeof first;
+        expect(second.tools).toEqual([
+          expect.objectContaining({
+            name: 'task_tool',
+            description: 'Updated task tool',
+            execution,
+          }),
+        ]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
 
   it('registers tools with generated zod input schemas and forwards tool args', async () => {
     mocks.buildZodShape.mockReturnValue({

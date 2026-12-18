@@ -21,6 +21,7 @@ import {
 } from '../handlers.base.types';
 import { validateExpression, sanitizeErrorMessage } from './expression-validator';
 import { readEnvInteger } from '@src/config/environment';
+import { assertInjectionEnabled } from '@server/domains/shared/injection-gate';
 
 function formatUnknownError(error: unknown): string {
   if (error instanceof Error) {
@@ -117,6 +118,7 @@ export class InjectionHandlers {
     const startedAt = Date.now();
 
     try {
+      assertInjectionEnabled('inject_dll');
       const pid = validatePid(args.pid);
       const dllPath = requireString(args.dllPath, 'dllPath');
       const confirmed = typeof args.confirmed === 'boolean' ? args.confirmed : undefined;
@@ -172,6 +174,7 @@ export class InjectionHandlers {
     const startedAt = Date.now();
 
     try {
+      assertInjectionEnabled('inject_shellcode');
       const pid = validatePid(args.pid);
       const shellcode = requireString(args.shellcode, 'shellcode');
       const encoding = normalizeBinaryEncoding(args.encoding, 'encoding') ?? 'hex';

@@ -1,6 +1,9 @@
 import type { CodeCollector } from '@server/domains/shared/modules/collector';
-import { evaluateWithTimeout } from '@modules/collector/PageController';
-import { isSsrfTarget } from '@utils/network/ssrf-policy';
+import {
+  fetchSourceMapTextSecure,
+  validateSourceMapFetchUrl,
+  decodeSourceMapDataUri,
+} from './handlers/sourcemap-fetch';
 
 export type JsonRecord = Record<string, unknown>;
 
@@ -337,97 +340,15 @@ export class SourcemapToolHandlersParseBase {
   }
 
   protected async fetchSourceMapText(resolvedUrl: string): Promise<string> {
-    // SSRF guard: block protected/reserved network addresses on server-side fetch
-    await this.validateFetchUrl(resolvedUrl);
-
-    // Server-side fetch with AbortController timeout (10s)
-    {
-      const ac = new AbortController();
-      const t = setTimeout(() => ac.abort(), 10000);
-      try {
-        const response = await fetch(resolvedUrl, { signal: ac.signal });
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status} ${response.statusText}`);
-        }
-        return await response.text();
-      } catch (err) {
-        if ((err as Error).name === 'AbortError') {
-          throw new Error(`SourceMap fetch timed out after 10s: ${resolvedUrl}`, { cause: err });
-        }
-        // not abort — fall through to browser fallback
-      } finally {
-        clearTimeout(t);
-      }
-    }
-
-    // Fallback: fetch from page context (same-origin, has cookies)
-    const page = await this.collector.getActivePage();
-    const fetched = await evaluateWithTimeout(
-      page,
-      async (url: string): Promise<string> => {
-        const ac = new AbortController();
-        const t = setTimeout(() => ac.abort(), 10000);
-        try {
-          const resp = await fetch(url, { signal: ac.signal });
-          if (!resp.ok) {
-            return `__FETCH_ERROR__HTTP ${resp.status} ${resp.statusText}`;
-          }
-          return await resp.text();
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          return `__FETCH_ERROR__${message}`;
-        } finally {
-          clearTimeout(t);
-        }
-      },
-      resolvedUrl,
-    );
-
-    if (typeof fetched !== 'string') {
-      throw new Error('Failed to fetch SourceMap content');
-    }
-
-    if (fetched.startsWith('__FETCH_ERROR__')) {
-      const message = fetched.slice('__FETCH_ERROR__'.length);
-      throw new Error(message || 'Failed to fetch SourceMap content');
-    }
-
-    return fetched;
+    return fetchSourceMapTextSecure(resolvedUrl, this.collector);
   }
 
   protected async validateFetchUrl(url: string): Promise<void> {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new Error(`Invalid URL: ${url}`);
-    }
-
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Blocked: unsupported protocol "${parsed.protocol}"`);
-    }
-
-    // Resolve every DNS answer and reject protected addresses. Checking only
-    // the literal hostname leaves a DNS-rebinding gap (public name -> 127.0.0.1).
-    if (await isSsrfTarget(parsed.toString())) {
-      throw new Error(`SSRF blocked: "${parsed.hostname}" resolves to a protected address`);
-    }
+    return validateSourceMapFetchUrl(url);
   }
 
   protected decodeDataUriJson(dataUri: string): string {
-    const commaIndex = dataUri.indexOf(',');
-    if (commaIndex === -1) {
-      throw new Error('Invalid data URI source map');
-    }
-
-    const metadata = dataUri.slice(0, commaIndex);
-    const dataPart = dataUri.slice(commaIndex + 1);
-
-    if (/;base64/i.test(metadata)) {
-      return Buffer.from(dataPart, 'base64').toString('utf-8');
-    }
-
-    return decodeURIComponent(dataPart);
+    return decodeSourceMapDataUri(dataUri);
   }
 
   protected resolveSourceMapUrl(sourceMapUrl: string, scriptUrl: string): string {

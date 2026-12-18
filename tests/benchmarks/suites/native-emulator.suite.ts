@@ -11,6 +11,7 @@
 import { NativeEmulatorHandlers } from '@server/domains/native-emulator/handlers.impl';
 import { SessionManager } from '@modules/native-emulator/SessionManager';
 import { body, expectSuccess, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -202,7 +203,7 @@ writeFileSync(
 );
 writeFileSync(planPath, JSON.stringify([{ tool: 'nemu_prepare_tls', args: {} }]));
 writeFileSync(apkPath, buildStoredZip([{ name: 'lib/arm64-v8a/libbenchadd.so', data: soBytes }]));
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     rmSync(tmp, { recursive: true, force: true });
   } catch {}

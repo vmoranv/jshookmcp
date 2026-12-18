@@ -11,6 +11,14 @@ import { body, expectSuccess, type BenchSuite } from '../harness';
 const handlers = new ProcessToolHandlers();
 
 /**
+ * memory_write / memory_batch_write are gated behind JSHOOK_INJECTION_ENABLE.
+ * These cases assert the WRITE contract (failed open echoes dataLength, empty
+ * batch is a no-op), so they opt in to reach that code path rather than
+ * short-circuiting on the gate.
+ */
+process.env.JSHOOK_INJECTION_ENABLE = '1';
+
+/**
  * A PID far outside the range any live process can occupy, so the "target
  * unreachable" contracts below can never collide with a real process.
  */
@@ -511,26 +519,29 @@ export const processSuite: BenchSuite = {
       },
     },
     {
-      name: 'process_enum_threads/reports-prototype-failure',
+      name: 'process_enum_threads/no-fabricated-threads-for-missing-pid',
       tool: 'process_enum_threads',
       origin: 'homemade',
       reference:
-        'known-defect contract: the win32 thread enumeration currently fails at the koffi prototype ("Array types decay to pointers"), and the tool must report that failure rather than returning an empty thread list',
+        'enumeration contract: a missing PID returns an empty successful enumeration or a named failure, with no fabricated thread data',
       run: () => handlers.handleProcessEnumThreadsTool({ pid: MISSING_PID }),
       validate: (v) => {
         const b = body(v);
-        if (b['success'] === false) {
-          const text = JSON.stringify(b);
-          // Either the koffi prototype rejection (current defect), a named
-          // open-process failure, or the Linux /proc read error is acceptable;
-          // a silent empty list is not.
-          return /Array types decay|Failed to open process|not available|ENOENT/i.test(text)
-            ? true
-            : `failure should name the cause: ${text.slice(0, 200)}`;
-        }
         const ids = b['threadIds'];
-        if (Array.isArray(ids) && ids.length === 0)
-          return 'must not report an empty thread list as success';
+        if (b['success'] === false) {
+          const error = b['error'];
+          if (typeof error !== 'string' || error.trim().length === 0)
+            return 'failure should name the cause';
+          if (ids !== undefined && (!Array.isArray(ids) || ids.length !== 0))
+            return 'must not return thread data on failure';
+          if (b['threadCount'] !== undefined && b['threadCount'] !== 0)
+            return 'must not report threads on failure';
+          return true;
+        }
+        if (b['success'] !== true) return 'enumeration should report a success status';
+        if (b['pid'] !== MISSING_PID) return 'pid should echo the requested missing process';
+        if (b['threadCount'] !== 0 || !Array.isArray(ids) || ids.length !== 0)
+          return 'missing PID must have zero threads';
         return true;
       },
     },

@@ -9,25 +9,15 @@ import { logger } from '@utils/logger';
 import { MemoryAuditTrail } from '@modules/process/memory/AuditTrail';
 import { requireStringArg, validateHexAddress, validateValueForType } from './validation';
 import { requireKoffi } from '@native/koffi-loader';
-import { readEnvString } from '@src/config/environment';
-
-const INJECTION_ENV_GATE = 'JSHOOK_INJECTION_ENABLE';
-
-/** Writes and freezes mutate another process's memory; same opt-in gate as injection. */
-function assertInjectionEnabled(): void {
-  if (readEnvString(INJECTION_ENV_GATE, '') !== '1') {
-    throw new Error(
-      `Memory write tools require ${INJECTION_ENV_GATE}=1 environment variable. ` +
-        `Set this to enable memory_write_value and memory_freeze.`,
-    );
-  }
-}
+import { assertInjectionEnabled } from '@server/domains/shared/injection-gate';
 
 const TOOL_WRITE_VALUE = 'memory_write_value';
 const TOOL_FREEZE = 'memory_freeze';
 const TOOL_UNFREEZE = 'memory_freeze';
 const TOOL_DUMP = 'memory_dump';
 const TOOL_BATCH_EDIT = 'memory_batch_edit';
+const TOOL_WRITE_UNDO = 'memory_write_history(action=undo)';
+const TOOL_WRITE_REDO = 'memory_write_history(action=redo)';
 const TOOL_WATCH = 'memory_watch';
 const TOOL_READ_TYPED = 'memory_read_typed';
 
@@ -144,7 +134,7 @@ export class ReadWriteHandlers {
 
   async handleWriteValue(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_WRITE_VALUE);
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const value = requireStringArg(args.value, 'value', TOOL_WRITE_VALUE);
@@ -189,7 +179,7 @@ export class ReadWriteHandlers {
 
   async handleFreeze(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      assertInjectionEnabled();
+      assertInjectionEnabled(TOOL_FREEZE);
       const pid = await this.resolvePid(args.pid);
       const address = validateHexAddress(args.address, 'address');
       const value = requireStringArg(args.value, 'value', TOOL_FREEZE);
@@ -418,6 +408,7 @@ export class ReadWriteHandlers {
 
   async handleWriteUndo(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled(TOOL_WRITE_UNDO);
       // Per-PID undo when pid is supplied; otherwise global (legacy behaviour).
       const pid = args.pid !== undefined ? await this.resolvePid(args.pid) : undefined;
       const entry = await this.memCtrl.undo(pid);
@@ -435,6 +426,7 @@ export class ReadWriteHandlers {
 
   async handleWriteRedo(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled(TOOL_WRITE_REDO);
       const pid = args.pid !== undefined ? await this.resolvePid(args.pid) : undefined;
       const entry = await this.memCtrl.redo(pid);
       this.recordAudit({
@@ -453,6 +445,7 @@ export class ReadWriteHandlers {
 
   async handleBatchEdit(args: Record<string, unknown>) {
     return handleSafe(async () => {
+      assertInjectionEnabled(TOOL_BATCH_EDIT);
       const sessionId = requireStringArg(args.sessionId, 'sessionId', TOOL_BATCH_EDIT);
       const value = requireStringArg(args.value, 'value', TOOL_BATCH_EDIT);
       const valueType = argEnum(args, 'valueType', SCAN_VALUE_TYPES);

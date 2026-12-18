@@ -50,7 +50,12 @@ import { registerSingleTool as registerSingleToolImpl } from '@server/MCPServer.
 import { registerSearchMetaTools } from '@server/MCPServer.search';
 import { registerServerResources } from '@server/MCPServer.resources';
 import { registerServerPrompts } from '@server/MCPServer.prompts';
-import type { DomainMap, MCPServerContext } from '@server/MCPServer.context';
+import type {
+  DomainInstanceAccessors,
+  DomainInstances,
+  DomainMap,
+  MCPServerContext,
+} from '@server/MCPServer.context';
 import { createServerEventBus, type EventBus, type ServerEventMap } from '@server/EventBus';
 import { createInstrumentation } from '@server/observability/createInstrumentation';
 import {
@@ -99,7 +104,7 @@ import { getWorkflowRunStore } from '@server/workflows/WorkflowEngine';
  */
 const INFO_LOG_FORWARD_EVERY = 10;
 
-export interface MCPServerRuntimeOptions {
+interface MCPServerRuntimeOptions {
   browserFleetLeaseStore?: BrowserFleetLeaseStore;
   /**
    * Event bus to use instead of creating a fresh one. Lets the CLI entry
@@ -118,6 +123,7 @@ export class MCPServer implements MCPServerContext {
   public readonly unifiedCache: UnifiedCacheManager;
   public readonly detailedData: DetailedDataManager;
   public readonly eventBus: EventBus<ServerEventMap>;
+  public eventSubscriptionsStop: (() => void) | null = null;
   public samplingBridge!: LLMSamplingBridge;
   public elicitationBridge!: ElicitationBridge;
   public readonly selectedTools: Tool[];
@@ -229,120 +235,64 @@ export class MCPServer implements MCPServerContext {
     this.domainInstanceMap.set(key, value);
   }
 
-  // Backward-compatible property accessors are generated at class definition
-  // time via Object.defineProperty — see DOMAIN_INSTANCE_KEYS below the class.
-  // Consumers can still use ctx.collector, ctx.browserHandlers, etc.
-  // When adding a new domain, just append the key to DOMAIN_INSTANCE_KEYS below.
-  //
-  // TypeScript `declare` ensures the compiler knows these properties exist
-  // without emitting any runtime code (the actual get/set is from defineProperty).
-  declare collector: import('@modules/collector/CodeCollector').CodeCollector | undefined;
-  declare pageController: import('@modules/collector/PageController').PageController | undefined;
-  declare domInspector: import('@modules/collector/DOMInspector').DOMInspector | undefined;
-  declare scriptManager: import('@modules/debugger/ScriptManager').ScriptManager | undefined;
-  declare debuggerManager: import('@modules/debugger/DebuggerManager').DebuggerManager | undefined;
-  declare runtimeInspector:
-    | import('@modules/debugger/RuntimeInspector').RuntimeInspector
-    | undefined;
-  declare consoleMonitor: import('@modules/monitor/ConsoleMonitor').ConsoleMonitor | undefined;
-  declare browserHandlers: import('@server/domains/browser/index').BrowserToolHandlers | undefined;
-  declare v8InspectorHandlers:
-    | import('@server/domains/v8-inspector/handlers').V8InspectorHandlers
-    | undefined;
-  declare tlsInspectorHandlers:
-    | import('@server/domains/tls-inspector/handlers').TlsInspectorHandlers
-    | undefined;
-  declare skiaCaptureHandlers:
-    | import('@server/domains/canvas/skia').SkiaCaptureHandlers
-    | undefined;
-  declare binaryInstrumentHandlers:
-    | import('@server/domains/binary-instrument/handlers').BinaryInstrumentHandlers
-    | undefined;
-  declare binarySecretsHandlers:
-    | import('@server/domains/binary-instrument/secrets/handlers').BinarySecretsHandlers
-    | undefined;
-  declare apkPackerHandlers:
-    | import('@server/domains/binary-instrument/apk-packer/handlers').ApkPackerHandlers
-    | undefined;
-  declare adbBridgeHandlers:
-    | import('@server/domains/adb-bridge/handlers').ADBBridgeHandlers
-    | undefined;
-  declare mojoIpcHandlers: import('@server/domains/mojo-ipc/handlers').MojoIPCHandlers | undefined;
-  declare syscallHookHandlers:
-    | import('@server/domains/syscall-hook/handlers').SyscallHookHandlers
-    | undefined;
-  declare protocolAnalysisHandlers:
-    | import('@server/domains/protocol-analysis/handlers').ProtocolAnalysisHandlers
-    | undefined;
-  declare extensionRegistryHandlers:
-    | import('@server/domains/extension-registry/handlers').ExtensionRegistryHandlers
-    | undefined;
-  declare crossDomainHandlers:
-    | import('@server/domains/cross-domain/handlers').CrossDomainHandlers
-    | undefined;
-  declare debuggerHandlers:
-    | import('@server/domains/debugger/index').DebuggerToolHandlers
-    | undefined;
-  declare advancedHandlers:
-    | import('@server/domains/network/index').AdvancedToolHandlers
-    | undefined;
-  declare aiHookHandlers:
-    | import('@server/domains/instrumentation/hooks/ai-handlers').AIHookToolHandlers
-    | undefined;
-  declare hookPresetHandlers:
-    | import('@server/domains/instrumentation/hooks/preset-handlers').HookPresetToolHandlers
-    | undefined;
-  declare deobfuscator: import('@modules/deobfuscator/Deobfuscator').Deobfuscator | undefined;
-  declare advancedDeobfuscator:
-    | import('@modules/deobfuscator/AdvancedDeobfuscator').AdvancedDeobfuscator
-    | undefined;
-  declare astOptimizer: import('@modules/deobfuscator/ASTOptimizer').ASTOptimizer | undefined;
-  declare obfuscationDetector:
-    | import('@modules/detector/ObfuscationDetector').ObfuscationDetector
-    | undefined;
-  declare analyzer: import('@modules/analyzer/CodeAnalyzer').CodeAnalyzer | undefined;
-  declare cryptoDetector: import('@modules/crypto/CryptoDetector').CryptoDetector | undefined;
-  declare hookManager: import('@modules/hook/HookManager').HookManager | undefined;
-  declare coreAnalysisHandlers:
-    | import('@server/domains/analysis/index').CoreAnalysisHandlers
-    | undefined;
-  declare coreMaintenanceHandlers:
-    | import('@server/domains/maintenance/index').CoreMaintenanceHandlers
-    | undefined;
-  declare extensionManagementHandlers:
-    | import('@server/domains/maintenance/index').ExtensionManagementHandlers
-    | undefined;
-  declare processHandlers: import('@server/domains/process/index').ProcessToolHandlers | undefined;
-  declare workflowHandlers: import('@server/domains/workflow/index').WorkflowHandlers | undefined;
-  declare wasmHandlers: import('@server/domains/wasm/index').WasmToolHandlers | undefined;
-  declare streamingHandlers:
-    | import('@server/domains/streaming/index').StreamingToolHandlers
-    | undefined;
-  declare encodingHandlers:
-    | import('@server/domains/encoding/index').EncodingToolHandlers
-    | undefined;
-  declare antidebugHandlers:
-    | import('@server/domains/debugger/antidebug/index').AntiDebugToolHandlers
-    | undefined;
-  declare graphqlHandlers: import('@server/domains/graphql/index').GraphQLToolHandlers | undefined;
-  declare platformHandlers:
-    | import('@server/domains/platform/index').PlatformToolHandlers
-    | undefined;
-  declare sourcemapHandlers:
-    | import('@server/domains/sourcemap/index').SourcemapToolHandlers
-    | undefined;
-  declare transformHandlers:
-    | import('@server/domains/transform/index').TransformToolHandlers
-    | undefined;
-  declare coordinationHandlers:
-    | import('@server/domains/coordination/index').CoordinationHandlers
-    | undefined;
-  declare evidenceHandlers:
-    | import('@server/domains/instrumentation/evidence/handlers').EvidenceHandlers
-    | undefined;
-  declare instrumentationHandlers:
-    | import('@server/domains/instrumentation/index').InstrumentationHandlers
-    | undefined;
+  // Declarations do not emit fields; runtime accessors are installed below.
+  declare collector: DomainInstances['collector'];
+  declare pageController: DomainInstances['pageController'];
+  declare domInspector: DomainInstances['domInspector'];
+  declare scriptManager: DomainInstances['scriptManager'];
+  declare debuggerManager: DomainInstances['debuggerManager'];
+  declare runtimeInspector: DomainInstances['runtimeInspector'];
+  declare consoleMonitor: DomainInstances['consoleMonitor'];
+  declare browserHandlers: DomainInstances['browserHandlers'];
+  declare devtoolsHandlers: DomainInstances['devtoolsHandlers'];
+  declare v8InspectorHandlers: DomainInstances['v8InspectorHandlers'];
+  declare tlsInspectorHandlers: DomainInstances['tlsInspectorHandlers'];
+  declare skiaCaptureHandlers: DomainInstances['skiaCaptureHandlers'];
+  declare binaryInstrumentHandlers: DomainInstances['binaryInstrumentHandlers'];
+  declare nativeEmulatorHandlers: DomainInstances['nativeEmulatorHandlers'];
+  declare binarySecretsHandlers: DomainInstances['binarySecretsHandlers'];
+  declare apkPackerHandlers: DomainInstances['apkPackerHandlers'];
+  declare adbBridgeHandlers: DomainInstances['adbBridgeHandlers'];
+  declare mojoIpcHandlers: DomainInstances['mojoIpcHandlers'];
+  declare syscallHookHandlers: DomainInstances['syscallHookHandlers'];
+  declare protocolAnalysisHandlers: DomainInstances['protocolAnalysisHandlers'];
+  declare extensionRegistryHandlers: DomainInstances['extensionRegistryHandlers'];
+  declare crossDomainHandlers: DomainInstances['crossDomainHandlers'];
+  declare dartInspectorHandlers: DomainInstances['dartInspectorHandlers'];
+  declare webgpuHandlers: DomainInstances['webgpuHandlers'];
+  declare debuggerHandlers: DomainInstances['debuggerHandlers'];
+  declare advancedHandlers: DomainInstances['advancedHandlers'];
+  declare aiHookHandlers: DomainInstances['aiHookHandlers'];
+  declare hookPresetHandlers: DomainInstances['hookPresetHandlers'];
+  declare deobfuscator: DomainInstances['deobfuscator'];
+  declare advancedDeobfuscator: DomainInstances['advancedDeobfuscator'];
+  declare astOptimizer: DomainInstances['astOptimizer'];
+  declare obfuscationDetector: DomainInstances['obfuscationDetector'];
+  declare analyzer: DomainInstances['analyzer'];
+  declare cryptoDetector: DomainInstances['cryptoDetector'];
+  declare hookManager: DomainInstances['hookManager'];
+  declare coreAnalysisHandlers: DomainInstances['coreAnalysisHandlers'];
+  declare coreMaintenanceHandlers: DomainInstances['coreMaintenanceHandlers'];
+  declare extensionManagementHandlers: DomainInstances['extensionManagementHandlers'];
+  declare sandboxHandlers: DomainInstances['sandboxHandlers'];
+  declare processHandlers: DomainInstances['processHandlers'];
+  declare workflowHandlers: DomainInstances['workflowHandlers'];
+  declare macroHandlers: DomainInstances['macroHandlers'];
+  declare wasmHandlers: DomainInstances['wasmHandlers'];
+  declare streamingHandlers: DomainInstances['streamingHandlers'];
+  declare encodingHandlers: DomainInstances['encodingHandlers'];
+  declare antidebugHandlers: DomainInstances['antidebugHandlers'];
+  declare graphqlHandlers: DomainInstances['graphqlHandlers'];
+  declare platformHandlers: DomainInstances['platformHandlers'];
+  declare sourcemapHandlers: DomainInstances['sourcemapHandlers'];
+  declare transformHandlers: DomainInstances['transformHandlers'];
+  declare coordinationHandlers: DomainInstances['coordinationHandlers'];
+  declare sharedStateBoardHandlers: DomainInstances['sharedStateBoardHandlers'];
+  declare traceRecorder: DomainInstances['traceRecorder'];
+  declare traceHandlers: DomainInstances['traceHandlers'];
+  declare evidenceHandlers: DomainInstances['evidenceHandlers'];
+  declare instrumentationHandlers: DomainInstances['instrumentationHandlers'];
+  declare proxyHandlers: DomainInstances['proxyHandlers'];
 
   constructor(config: Config, runtimeOptions: MCPServerRuntimeOptions = {}) {
     this.config = config;
@@ -656,7 +606,7 @@ export class MCPServer implements MCPServerContext {
 
   /** EventBus subscriptions: progress / evidence / pruning notifications. */
   private initEventSubscriptions(): void {
-    this.eventBus.on('tool:progress', async (payload) => {
+    const stopProgress = this.eventBus.on('tool:progress', async (payload) => {
       try {
         // Progress tokens are request-scoped. Bind the notification to the
         // originating request so the multiplexed HTTP transport routes it only
@@ -681,21 +631,27 @@ export class MCPServer implements MCPServerContext {
       }
     });
 
-    this.eventBus.on('evidence:updated', () => {
+    const stopEvidence = this.eventBus.on('evidence:updated', async () => {
       try {
-        void this.server.server.sendResourceUpdated({ uri: 'jshook://evidence/graph' });
+        await this.server.server.sendResourceUpdated({ uri: 'jshook://evidence/graph' });
       } catch {
         // Swallow resource updated notification errors
       }
     });
 
-    this.eventBus.on('activation:domain_pruned', (payload) => {
+    const stopPruning = this.eventBus.on('activation:domain_pruned', (payload) => {
       this.mcpLog.info('jshookmcp', {
         event: 'domain_pruned',
         domain: payload.domain,
         reason: payload.reason,
       });
     });
+
+    this.eventSubscriptionsStop = () => {
+      stopProgress();
+      stopEvidence();
+      stopPruning();
+    };
 
     this.server.server.setRequestHandler('completion/complete', async (request) => {
       try {
@@ -941,71 +897,68 @@ export class MCPServer implements MCPServerContext {
   }
 }
 
-// ── Generated backward-compatible property accessors ──
-// To add a new domain, just append its key to this array.
-// Types come from the DomainInstances interface in MCPServer.context.ts.
+// Record requires every compatibility property to have a runtime accessor.
+const DOMAIN_INSTANCE_ACCESSORS = {
+  collector: true,
+  pageController: true,
+  domInspector: true,
+  scriptManager: true,
+  debuggerManager: true,
+  runtimeInspector: true,
+  consoleMonitor: true,
+  browserHandlers: true,
+  devtoolsHandlers: true,
+  v8InspectorHandlers: true,
+  tlsInspectorHandlers: true,
+  skiaCaptureHandlers: true,
+  binaryInstrumentHandlers: true,
+  nativeEmulatorHandlers: true,
+  binarySecretsHandlers: true,
+  apkPackerHandlers: true,
+  adbBridgeHandlers: true,
+  mojoIpcHandlers: true,
+  syscallHookHandlers: true,
+  protocolAnalysisHandlers: true,
+  extensionRegistryHandlers: true,
+  crossDomainHandlers: true,
+  dartInspectorHandlers: true,
+  webgpuHandlers: true,
+  debuggerHandlers: true,
+  advancedHandlers: true,
+  aiHookHandlers: true,
+  hookPresetHandlers: true,
+  deobfuscator: true,
+  advancedDeobfuscator: true,
+  astOptimizer: true,
+  obfuscationDetector: true,
+  analyzer: true,
+  cryptoDetector: true,
+  hookManager: true,
+  coreAnalysisHandlers: true,
+  coreMaintenanceHandlers: true,
+  extensionManagementHandlers: true,
+  sandboxHandlers: true,
+  processHandlers: true,
+  workflowHandlers: true,
+  macroHandlers: true,
+  wasmHandlers: true,
+  streamingHandlers: true,
+  encodingHandlers: true,
+  antidebugHandlers: true,
+  graphqlHandlers: true,
+  platformHandlers: true,
+  sourcemapHandlers: true,
+  transformHandlers: true,
+  coordinationHandlers: true,
+  sharedStateBoardHandlers: true,
+  traceRecorder: true,
+  traceHandlers: true,
+  evidenceHandlers: true,
+  instrumentationHandlers: true,
+  proxyHandlers: true,
+} satisfies Record<keyof DomainInstanceAccessors, true>;
 
-const DOMAIN_INSTANCE_KEYS: ReadonlyArray<
-  keyof import('@server/MCPServer.context').DomainInstances
-> = [
-  'collector',
-  'pageController',
-  'domInspector',
-  'scriptManager',
-  'debuggerManager',
-  'runtimeInspector',
-  'consoleMonitor',
-  'browserHandlers',
-  'devtoolsHandlers',
-  'v8InspectorHandlers',
-  'tlsInspectorHandlers',
-  'skiaCaptureHandlers',
-  'binaryInstrumentHandlers',
-  'binarySecretsHandlers',
-  'apkPackerHandlers',
-  'adbBridgeHandlers',
-  'mojoIpcHandlers',
-  'syscallHookHandlers',
-  'protocolAnalysisHandlers',
-  'extensionRegistryHandlers',
-  'crossDomainHandlers',
-  'debuggerHandlers',
-  'advancedHandlers',
-  'aiHookHandlers',
-  'hookPresetHandlers',
-  'deobfuscator',
-  'advancedDeobfuscator',
-  'astOptimizer',
-  'obfuscationDetector',
-  'analyzer',
-  'cryptoDetector',
-  'hookManager',
-  'coreAnalysisHandlers',
-  'coreMaintenanceHandlers',
-  'extensionManagementHandlers',
-  'sandboxHandlers',
-  'processHandlers',
-  'workflowHandlers',
-  'macroHandlers',
-  'wasmHandlers',
-  'streamingHandlers',
-  'encodingHandlers',
-  'antidebugHandlers',
-  'graphqlHandlers',
-  'platformHandlers',
-  'sourcemapHandlers',
-  'transformHandlers',
-  'coordinationHandlers',
-  'sharedStateBoardHandlers',
-  'evidenceHandlers',
-  'instrumentationHandlers',
-];
-
-for (const key of DOMAIN_INSTANCE_KEYS) {
-  // Skip keys that are part of the DomainInstances map API itself
-  if (key === 'domainInstanceMap' || key === 'getDomainInstance' || key === 'setDomainInstance')
-    continue;
-
+for (const key of Object.keys(DOMAIN_INSTANCE_ACCESSORS)) {
   Object.defineProperty(MCPServer.prototype, key, {
     get(this: MCPServer) {
       return this.domainInstanceMap.get(key);

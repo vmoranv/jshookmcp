@@ -37,6 +37,8 @@ describe('Injection Validation Integration', () => {
 
   beforeEach(() => {
     originalEnv = process.env.JSHOOK_INJECTION_VALIDATION_MODE;
+    // inject_dll / inject_shellcode write to another process: opt in.
+    process.env.JSHOOK_INJECTION_ENABLE = '1';
 
     // Create mock process management
     mockProcessMgmt = {

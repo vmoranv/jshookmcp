@@ -2,7 +2,6 @@
  * Sourcemap parsing, URL resolution, and path normalization functions.
  */
 
-import { evaluateWithTimeout } from '@modules/collector/PageController';
 import type { CodeCollector } from '@server/domains/shared/modules/collector';
 import type {
   SourceMapV3,
@@ -18,7 +17,7 @@ import {
   asString,
   isIndexedSourceMap,
 } from './shared';
-import { isSsrfTarget } from '@utils/network/ssrf-policy';
+import { fetchSourceMapTextSecure, decodeSourceMapDataUri } from './sourcemap-fetch';
 
 /** A single original scope node in a serializable (JSON-friendly) shape. */
 export interface ScopeSidecarNode {
@@ -444,74 +443,12 @@ export async function fetchSourceMapText(
   resolvedUrl: string,
   collector: CodeCollector,
 ): Promise<string> {
-  if (resolvedUrl.startsWith('data:')) {
-    return decodeDataUriJson(resolvedUrl);
-  }
-  await validateFetchUrl(resolvedUrl);
-  {
-    const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), 10000);
-    try {
-      const response = await fetch(resolvedUrl, { signal: ac.signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
-      return await response.text();
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') {
-        throw new Error(`SourceMap fetch timed out after 10s: ${resolvedUrl}`, { cause: err });
-      }
-    } finally {
-      clearTimeout(t);
-    }
-  }
-  const page = await collector.getActivePage();
-  const fetched = await evaluateWithTimeout(
-    page,
-    async (url: string): Promise<string> => {
-      const ac = new AbortController();
-      const t = setTimeout(() => ac.abort(), 10000);
-      try {
-        const resp = await fetch(url, { signal: ac.signal });
-        if (!resp.ok) return `__FETCH_ERROR__HTTP ${resp.status} ${resp.statusText}`;
-        return await resp.text();
-      } catch (error) {
-        return `__FETCH_ERROR__${error instanceof Error ? error.message : String(error)}`;
-      } finally {
-        clearTimeout(t);
-      }
-    },
-    resolvedUrl,
-  );
-  if (typeof fetched !== 'string') throw new Error('Failed to fetch SourceMap content');
-  if (fetched.startsWith('__FETCH_ERROR__')) {
-    throw new Error(fetched.slice('__FETCH_ERROR__'.length) || 'Failed to fetch SourceMap content');
-  }
-  return fetched;
-}
-
-async function validateFetchUrl(url: string): Promise<void> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`Invalid URL: ${url}`);
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`Blocked: unsupported protocol "${parsed.protocol}"`);
-  }
-  // Resolve every DNS answer and reject protected addresses. Checking only the
-  // literal hostname leaves a DNS-rebinding gap (public name -> 127.0.0.1).
-  if (await isSsrfTarget(parsed.toString())) {
-    throw new Error(`SSRF blocked: "${parsed.hostname}" resolves to a protected address`);
-  }
+  if (resolvedUrl.startsWith('data:')) return decodeDataUriJson(resolvedUrl);
+  return fetchSourceMapTextSecure(resolvedUrl, collector);
 }
 
 function decodeDataUriJson(dataUri: string): string {
-  const commaIndex = dataUri.indexOf(',');
-  if (commaIndex === -1) throw new Error('Invalid data URI source map');
-  const metadata = dataUri.slice(0, commaIndex);
-  const dataPart = dataUri.slice(commaIndex + 1);
-  if (/;base64/i.test(metadata)) return Buffer.from(dataPart, 'base64').toString('utf-8');
-  return decodeURIComponent(dataPart);
+  return decodeSourceMapDataUri(dataUri);
 }
 
 export function resolveSourceMapUrl(sourceMapUrl: string, scriptUrl: string): string {

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { lookup } from 'node:dns/promises';
 import { SourcemapToolHandlersParseBase } from '../../../../src/server/domains/sourcemap/handlers.impl.sourcemap-parse-base';
 import { TEST_FTP_URLS, TEST_HTTP_URLS, TEST_URLS, withPath } from '@tests/shared/test-urls';
+import { SOURCE_MAP_MAX_BYTES } from '@server/domains/sourcemap/handlers/sourcemap-fetch';
 
 class TestParseBase extends SourcemapToolHandlersParseBase {
   public async testParseSourceMap(u: string, s?: string) {
@@ -47,6 +49,16 @@ class TestParseBase extends SourcemapToolHandlersParseBase {
   }
 }
 
+const { pinnedRequest } = vi.hoisted(() => ({ pinnedRequest: vi.fn() }));
+vi.mock('@utils/network/pinned-request', () => ({ requestPinnedText: pinnedRequest }));
+vi.mock('node:dns/promises', () => ({
+  lookup: vi.fn(async (hostname: string) => {
+    if (hostname === 'metadata' || hostname === 'metadata.google.internal')
+      throw new Error('ENOTFOUND');
+    return [{ address: '93.184.216.34', family: 4 }];
+  }),
+}));
+
 const mockEvaluateWithTimeout = vi.fn();
 vi.mock('../../../../src/modules/collector/PageController', () => ({
   evaluateWithTimeout: (...args: any[]) => mockEvaluateWithTimeout(...args),
@@ -59,7 +71,11 @@ describe('SourcemapToolHandlersParseBase', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockPage = {};
+    pinnedRequest.mockReset();
+    mockPage = {
+      url: vi.fn(() => TEST_HTTP_URLS.root),
+      cookies: vi.fn().mockResolvedValue([{ name: 'session', value: 'browser-cookie' }]),
+    };
     mockcollector = { getActivePage: vi.fn().mockResolvedValue(mockPage) };
     handlers = new TestParseBase(mockcollector as any);
   });
@@ -115,6 +131,22 @@ describe('SourcemapToolHandlersParseBase', () => {
         '{"ok":1}',
       );
     });
+    it('rejects oversized decoded and encoded inline maps', async () => {
+      const large = 'a'.repeat(SOURCE_MAP_MAX_BYTES + 1);
+      expect(() => handlers.testDecodeDataUriJson('data:application/json,' + large)).toThrow(
+        'too large',
+      );
+      expect(() =>
+        handlers.testDecodeDataUriJson(
+          'data:application/json;base64,' + Buffer.from(large).toString('base64'),
+        ),
+      ).toThrow('too large');
+      expect(() =>
+        handlers.testDecodeDataUriJson(
+          'data:application/json,' + 'a'.repeat(SOURCE_MAP_MAX_BYTES * 3 + 1),
+        ),
+      ).toThrow('too large');
+    });
     it('throws on missing comma', async () => {
       expect(() => handlers.testDecodeDataUriJson('data')).toThrow('Invalid data URI');
     });
@@ -157,53 +189,78 @@ describe('SourcemapToolHandlersParseBase', () => {
     });
   });
   describe('fetchSourceMapText', () => {
-    it('fetches via native fetch', async () => {
-      const oldFetch = global.fetch;
-      global.fetch = vi.fn().mockResolvedValue({ ok: true, text: async () => 'native-fetch-text' });
-      const res = await handlers.testFetchSourceMapText(TEST_HTTP_URLS.root);
-      expect(res).toBe('native-fetch-text');
-      global.fetch = oldFetch;
+    it.each(['DNS', 'page', 'cookies'] as const)(
+      'times out while waiting for %s before a request',
+      async (phase) => {
+        const controller = new AbortController();
+        vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+        const reason = new Error('SourceMap deadline exceeded');
+        const pendingWork = new Promise<never>(() => {});
+        if (phase === 'DNS') vi.mocked(lookup).mockReturnValueOnce(pendingWork);
+        else {
+          pinnedRequest.mockResolvedValue({ status: 401, headers: {}, text: '' });
+          if (phase === 'page') mockcollector.getActivePage.mockReturnValueOnce(pendingWork);
+          else mockPage.cookies.mockReturnValueOnce(pendingWork);
+        }
+        const result = expect(handlers.testFetchSourceMapText(TEST_HTTP_URLS.root)).rejects.toBe(
+          reason,
+        );
+        if (phase === 'page')
+          await vi.waitFor(() => expect(mockcollector.getActivePage).toHaveBeenCalledOnce());
+        if (phase === 'cookies')
+          await vi.waitFor(() => expect(mockPage.cookies).toHaveBeenCalledOnce());
+        controller.abort(reason);
+        await result;
+        expect(pinnedRequest).toHaveBeenCalledTimes(phase === 'DNS' ? 0 : 1);
+      },
+    );
+
+    it('fetches using the pinned transport', async () => {
+      pinnedRequest.mockResolvedValue({ status: 200, headers: {}, text: 'native-fetch-text' });
+      expect(await handlers.testFetchSourceMapText(TEST_HTTP_URLS.root)).toBe('native-fetch-text');
+      expect(pinnedRequest.mock.calls[0]![1]).toMatchObject({
+        address: '93.184.216.34',
+        maxBytes: 20 * 1024 * 1024,
+      });
     });
 
-    it('throws on native fetch non-ok', async () => {
-      const oldFetch = global.fetch;
-      global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
-      // Throws HTTP error and falls back to evaluate
-      mockEvaluateWithTimeout.mockResolvedValue('__FETCH_ERROR__evaluation fallback error');
+    it('propagates HTTP and timeout failures without browser fetch fallback', async () => {
+      pinnedRequest.mockResolvedValueOnce({
+        status: 404,
+        statusText: 'Not Found',
+        headers: {},
+        text: '',
+      });
       await expect(handlers.testFetchSourceMapText(TEST_HTTP_URLS.root)).rejects.toThrow(
-        'evaluation fallback error',
+        'HTTP 404',
       );
-      global.fetch = oldFetch;
-    });
-
-    it('throws custom error on abort', async () => {
-      const oldFetch = global.fetch;
-      const abortErr = new Error('AbortError');
-      abortErr.name = 'AbortError';
-      global.fetch = vi.fn().mockRejectedValue(abortErr);
+      pinnedRequest.mockRejectedValueOnce(new Error('Request timed out'));
       await expect(handlers.testFetchSourceMapText(TEST_HTTP_URLS.root)).rejects.toThrow(
-        'timed out after 10s',
+        'timed out',
       );
-      global.fetch = oldFetch;
+      expect(mockEvaluateWithTimeout).not.toHaveBeenCalled();
     });
 
-    it('falls back to browser fetch if native throws regular error', async () => {
-      const oldFetch = global.fetch;
-      global.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'));
-      mockEvaluateWithTimeout.mockResolvedValue('page-fetch-text');
-      const res = await handlers.testFetchSourceMapText(TEST_HTTP_URLS.root);
-      expect(res).toBe('page-fetch-text');
-      global.fetch = oldFetch;
+    it('retries authorization errors using same-origin cookies and the same pinned address', async () => {
+      pinnedRequest
+        .mockResolvedValueOnce({ status: 401, headers: {}, text: '' })
+        .mockResolvedValueOnce({ status: 200, headers: {}, text: 'authenticated-map' });
+      expect(await handlers.testFetchSourceMapText(TEST_HTTP_URLS.root)).toBe('authenticated-map');
+      expect(pinnedRequest.mock.calls[1]![1]).toMatchObject({
+        address: '93.184.216.34',
+        headers: { Cookie: 'session=browser-cookie' },
+      });
+      expect(mockPage.cookies).toHaveBeenCalledWith(TEST_HTTP_URLS.root + '/');
     });
 
-    it('throws if browser fetch returns non-string', async () => {
-      const oldFetch = global.fetch;
-      global.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'));
-      mockEvaluateWithTimeout.mockResolvedValue(123); // invalid
+    it('does not forward cross-origin page cookies', async () => {
+      mockPage.url.mockReturnValue(TEST_URLS.root);
+      pinnedRequest.mockResolvedValueOnce({ status: 403, headers: {}, text: '' });
       await expect(handlers.testFetchSourceMapText(TEST_HTTP_URLS.root)).rejects.toThrow(
-        'Failed to fetch SourceMap content',
+        'HTTP 403',
       );
-      global.fetch = oldFetch;
+      expect(mockPage.cookies).not.toHaveBeenCalled();
+      expect(pinnedRequest).toHaveBeenCalledOnce();
     });
   });
 

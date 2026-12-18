@@ -775,6 +775,11 @@ export class CpuEngine implements ExecutionContext {
     return Number(this.registerFile.readNamed(name));
   }
 
+  /** Read a register without losing precision for 64-bit integer values. */
+  readRegisterValue(name: string): bigint {
+    return this.registerFile.readNamed(name);
+  }
+
   /**
    * Read a SIMD/FP vector register alias (`vN`/`qN`/`dN`/`sN`/`hN`/`bN`) as the
    * alias-width little-endian byte hex string. Exposed to trace hooks so the

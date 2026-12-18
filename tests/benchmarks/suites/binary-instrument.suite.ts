@@ -15,6 +15,7 @@ import { BinaryInstrumentHandlers } from '@server/domains/binary-instrument/hand
 import { ApkPackerHandlers } from '@server/domains/binary-instrument/apk-packer/handlers.impl';
 import { BinarySecretsHandlers } from '@server/domains/binary-instrument/secrets/handlers';
 import { body, expectSuccess, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -171,7 +172,7 @@ writeFileSync(
 );
 
 const cleanup = () => rmSync(tmp, { recursive: true, force: true });
-process.once('exit', cleanup);
+registerBenchmarkCleanup(cleanup);
 
 export const binarySuite: BenchSuite = {
   name: 'binary-instrument',

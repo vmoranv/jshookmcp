@@ -9,6 +9,7 @@
  */
 import { DartInspectorHandlers } from '@server/domains/dart-inspector/handlers.impl';
 import { body, expectSuccess, type BenchSuite } from '../harness';
+import { registerBenchmarkCleanup } from '../cleanup';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -19,7 +20,7 @@ const TINY_LIBAPP_FIXTURE = resolve('tests/fixtures/dart-inspector/tiny-libapp.s
 const PACKAGES_LIBAPP_FIXTURE = resolve('tests/fixtures/dart-inspector/packages-libapp.so');
 
 const tmp = mkdtempSync(join(tmpdir(), 'jshook-bench-dart-'));
-process.once('exit', () => {
+registerBenchmarkCleanup(() => {
   try {
     require('node:fs').rmSync(tmp, { recursive: true, force: true });
   } catch {

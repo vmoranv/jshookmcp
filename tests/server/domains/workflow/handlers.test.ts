@@ -9,13 +9,15 @@ const {
   mockIsLoopbackHttpUrl,
   mockIsLocalSsrfBypassEnabled,
   mockLookup,
+  mockPinnedRequest,
 } = vi.hoisted(() => ({
   mockIsSsrfTarget: vi.fn(async () => false),
-  mockIsPrivateHost: vi.fn(() => false),
+  mockIsPrivateHost: vi.fn((_host: string) => false),
   mockIsLoopbackHost: vi.fn(() => false),
   mockIsLoopbackHttpUrl: vi.fn(() => false),
   mockIsLocalSsrfBypassEnabled: vi.fn(() => false),
   mockLookup: vi.fn(),
+  mockPinnedRequest: vi.fn(),
 }));
 
 vi.mock('@utils/network/ssrf-policy', () => ({
@@ -26,6 +28,8 @@ vi.mock('@utils/network/ssrf-policy', () => ({
   isLocalSsrfBypassEnabled: mockIsLocalSsrfBypassEnabled,
 }));
 
+vi.mock('@utils/network/pinned-request', () => ({ requestPinnedText: mockPinnedRequest }));
+
 vi.mock('node:dns/promises', () => ({
   lookup: mockLookup,
 }));
@@ -35,6 +39,8 @@ vi.mock('@src/server/extensions/ExtensionManager', () => ({
 }));
 
 import { WorkflowHandlers } from '@server/domains/workflow/handlers';
+import { AccountHandlers } from '@server/domains/workflow/handlers/account-handlers';
+import { createWorkflowSharedState } from '@server/domains/workflow/handlers/shared';
 import {
   defineWorkflow,
   toolStep,
@@ -81,9 +87,9 @@ function buildReservedDocIpv4(): string {
 }
 
 describe('WorkflowHandlers', () => {
-  const fetchMock = vi.fn();
   const deps = {
     browserHandlers: {
+      getActiveSessionAuth: vi.fn(),
       handlePageEvaluate: vi.fn(),
       handlePageNavigate: vi.fn(),
       handlePageClick: vi.fn(),
@@ -112,13 +118,24 @@ describe('WorkflowHandlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubGlobal('fetch', fetchMock);
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: null,
+      cookies: vi.fn(async () => []),
+    });
+    mockPinnedRequest.mockReset().mockResolvedValue({
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      text: 'const token = 1;',
+      truncated: false,
+    });
     mockIsSsrfTarget.mockResolvedValue(false);
     mockIsPrivateHost.mockReturnValue(false);
     mockIsLoopbackHost.mockReturnValue(false);
     mockIsLoopbackHttpUrl.mockReturnValue(false);
     mockIsLocalSsrfBypassEnabled.mockReturnValue(false);
-    mockLookup.mockResolvedValue({ address: buildReservedDocIpv4(), family: 4 });
+    mockLookup.mockResolvedValue([{ address: buildReservedDocIpv4(), family: 4 }]);
     (deps.advancedHandlers.handleNetworkGetStats as any).mockResolvedValue({
       content: [
         { type: 'text', text: JSON.stringify({ success: true, stats: { totalRequests: 3 } }) },
@@ -217,55 +234,216 @@ describe('WorkflowHandlers', () => {
     expect(body.error).toContain('baseUrl is required');
   });
 
-  it('builds api_probe_batch page code with concurrent probing', async () => {
-    (deps.browserHandlers.handlePageEvaluate as any).mockResolvedValue({
-      content: [{ type: 'text', text: JSON.stringify({ success: true, probed: 2, results: {} }) }],
+  it('probes APIs through the pinned transport and injects the same-origin browser token', async () => {
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: 'browser-token',
+      cookies: vi.fn(async () => [{ name: 'session', value: 'browser-cookie' }]),
     });
-
-    await handlers.handleApiProbeBatch({
-      baseUrl: TEST_URLS.root,
-      paths: ['/a', '/b'],
+    mockPinnedRequest.mockResolvedValue({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      text: '{"ok":true}',
+      truncated: false,
+    });
+    const body = parseJson<ApiProbeResponse>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a', '/b'],
+        method: 'GET',
+        concurrency: 2,
+      }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.probed).toBe(2);
+    expect(deps.browserHandlers.getActiveSessionAuth).toHaveBeenCalledWith(true);
+    expect(deps.browserHandlers.handlePageEvaluate).not.toHaveBeenCalled();
+    expect(mockPinnedRequest).toHaveBeenCalledTimes(2);
+    expect(mockPinnedRequest.mock.calls[0]![0].hostname).toBe(new URL(TEST_URLS.root).hostname);
+    expect(mockPinnedRequest.mock.calls[0]![1]).toMatchObject({
+      address: buildReservedDocIpv4(),
       method: 'GET',
+      headers: { Authorization: 'Bearer browser-token', Cookie: 'session=browser-cookie' },
+      truncate: true,
     });
-
-    expect(deps.browserHandlers.handlePageEvaluate).toHaveBeenCalledOnce();
-    const payload = (deps.browserHandlers.handlePageEvaluate as any).mock.calls[0]?.[0] as Record<
-      string,
-      unknown
-    >;
-    expect(String(payload.code)).toContain('Promise.all');
-    expect(String(payload.code)).toContain('concurrency');
-    // probeSleep is always injected as a utility fn; with defaults (0)
-    // it is defined but the `if (jitterMs > 0)` guard keeps it uncalled.
-    expect(String(payload.code)).toContain('probeSleep');
   });
 
-  it('injects concurrency/delayMs/jitterMs throttle knobs into api_probe_batch page code', async () => {
-    (deps.browserHandlers.handlePageEvaluate as any).mockResolvedValue({
-      content: [{ type: 'text', text: JSON.stringify({ success: true, probed: 1, results: {} }) }],
-    });
+  it.each([new URL(TEST_URLS.cdn).origin, 'null', '', undefined])(
+    'does not send automatic browser credentials for page origin %s',
+    async (origin) => {
+      const cookies = vi.fn(async () => [{ name: 'session', value: 'browser-cookie' }]);
+      deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+        origin,
+        token: 'browser-token',
+        cookies,
+      });
+      const body = parseJson<ApiProbeResponse>(
+        await handlers.handleApiProbeBatch({
+          baseUrl: TEST_URLS.root,
+          paths: ['/a'],
+        }),
+      );
+      expect(body.success).toBe(true);
+      const headers = mockPinnedRequest.mock.calls[0]![1].headers;
+      expect(headers).not.toHaveProperty('Authorization');
+      expect(headers).not.toHaveProperty('Cookie');
+      expect(cookies).not.toHaveBeenCalled();
+    },
+  );
 
+  it.each([new URL(TEST_URLS.root).origin, new URL(TEST_URLS.cdn).origin])(
+    'preserves explicit authorization for page origin %s',
+    async (origin) => {
+      deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+        origin,
+        token: 'browser-token',
+        cookies: vi.fn(async () => []),
+      });
+      const body = parseJson<ApiProbeResponse>(
+        await handlers.handleApiProbeBatch({
+          baseUrl: TEST_URLS.root,
+          paths: ['/a'],
+          headers: { authorization: 'Bearer explicit-token' },
+        }),
+      );
+      expect(body.success).toBe(true);
+      expect(deps.browserHandlers.getActiveSessionAuth).toHaveBeenCalledWith(false);
+      expect(mockPinnedRequest.mock.calls[0]![1].headers).toMatchObject({
+        authorization: 'Bearer explicit-token',
+      });
+      expect(mockPinnedRequest.mock.calls[0]![1].headers).not.toHaveProperty('Authorization');
+    },
+  );
+
+  it('leaves automatic token reading disabled while retaining same-origin cookies', async () => {
+    const cookies = vi.fn(async () => [{ name: 'session', value: 'browser-cookie' }]);
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: 'browser-token',
+      cookies,
+    });
     await handlers.handleApiProbeBatch({
       baseUrl: TEST_URLS.root,
       paths: ['/a'],
-      concurrency: 2,
-      delayMs: 150,
-      jitterMs: 50,
+      autoInjectAuth: false,
     });
+    expect(deps.browserHandlers.getActiveSessionAuth).toHaveBeenCalledWith(false);
+    expect(mockPinnedRequest.mock.calls[0]![1].headers).not.toHaveProperty('Authorization');
+    expect(mockPinnedRequest.mock.calls[0]![1].headers.Cookie).toBe('session=browser-cookie');
+    expect(cookies).toHaveBeenCalledWith(new URL('/a', TEST_URLS.root).toString());
+  });
 
-    const payload = (deps.browserHandlers.handlePageEvaluate as any).mock.calls[0]?.[0] as Record<
-      string,
-      unknown
-    >;
-    const code = String(payload.code);
-    expect(code).toContain('var concurrency');
-    expect(code).toContain('var delayMs');
-    expect(code).toContain('var jitterMs');
-    expect(code).toContain('Math.min(paths.length, 2)');
-    expect(code).toContain('delayMs = 150');
-    expect(code).toContain('jitterMs = 50');
-    expect(code).toContain('probeSleep');
-    expect(code).toContain('Math.random()');
+  it('times out API base DNS authorization before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    mockLookup.mockReturnValue(new Promise(() => {}));
+    const pending = handlers.handleApiProbeBatch({ baseUrl: TEST_URLS.root, paths: ['/a'] });
+    controller.abort(new Error('DNS authorization timed out'));
+    const body = parseJson<ApiProbeResponse>(await pending);
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('DNS authorization timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('times out browser authentication setup before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    deps.browserHandlers.getActiveSessionAuth.mockImplementation(() => {
+      controller.abort(new Error('Browser authentication timed out'));
+      return new Promise(() => {});
+    });
+    const body = parseJson<ApiProbeResponse>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+      }),
+    );
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('Browser authentication timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('times out endpoint DNS authorization before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    mockLookup
+      .mockResolvedValueOnce([{ address: buildReservedDocIpv4(), family: 4 }])
+      .mockImplementationOnce(() => {
+        controller.abort(new Error('Endpoint DNS timed out'));
+        return new Promise(() => {});
+      });
+    const body = parseJson<{ success: boolean; results: Record<string, { error: string }> }>(
+      await handlers.handleApiProbeBatch({ baseUrl: TEST_URLS.root, paths: ['/a'] }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.results['/a']!.error).toContain('Endpoint DNS timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('times out endpoint cookie reads before opening the transport', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    deps.browserHandlers.getActiveSessionAuth.mockResolvedValue({
+      origin: new URL(TEST_URLS.root).origin,
+      token: null,
+      cookies: vi.fn(() => {
+        controller.abort(new Error('Cookie read timed out'));
+        return new Promise(() => {});
+      }),
+    });
+    const body = parseJson<{ success: boolean; results: Record<string, { error: string }> }>(
+      await handlers.handleApiProbeBatch({ baseUrl: TEST_URLS.root, paths: ['/a'] }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.results['/a']!.error).toContain('Cookie read timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('caps API body reading and skips HTML or unrequested bodies', async () => {
+    mockPinnedRequest.mockImplementation(async (_url, options) => {
+      expect(options.maxBytes).toBe(12);
+      expect(options.readBody(200, { 'content-type': 'text/html' })).toBe(false);
+      expect(options.readBody(404, { 'content-type': 'application/json' })).toBe(false);
+      expect(options.readBody(200, { 'content-type': 'application/json' })).toBe(true);
+      return { status: 200, headers: {}, text: 'abcdef', truncated: true };
+    });
+    const body = parseJson<{ success: boolean; results: Record<string, { snippet: string }> }>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+        maxBodySnippetLength: 2,
+        autoInjectAuth: false,
+      }),
+    );
+    expect(body.success).toBe(true);
+    expect(body.results['/a']!.snippet).toBe('ab...[truncated]');
+  });
+
+  it('rejects API redirects and hostname overrides', async () => {
+    mockPinnedRequest.mockResolvedValue({
+      status: 302,
+      headers: { location: 'http://127.0.0.1' },
+      text: '',
+    });
+    const body = parseJson<{ results: Record<string, { status: number; error: string }> }>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+        autoInjectAuth: false,
+      }),
+    );
+    expect(body.results['/a']!.status).toBe(-1);
+    expect(body.results['/a']!.error).toContain('Redirects are disabled');
+    const blocked = parseJson<ApiProbeResponse>(
+      await handlers.handleApiProbeBatch({
+        baseUrl: TEST_URLS.root,
+        paths: ['/a'],
+        headers: { Host: 'other.example' },
+        autoInjectAuth: false,
+      }),
+    );
+    expect(blocked.success).toBe(false);
+    expect(mockPinnedRequest).toHaveBeenCalledOnce();
   });
 
   it('lists loaded extension workflows', async () => {
@@ -401,98 +579,221 @@ describe('WorkflowHandlers', () => {
     });
   });
 
-  it('keeps https bundle fetches on hostname to preserve TLS validation', async () => {
-    mockLookup.mockResolvedValue({ address: buildReservedDocIpv4(), family: 4 });
-    fetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      headers: { get: vi.fn(() => null) },
-      text: vi.fn(async () => 'const token = "abc";'),
-    });
-
+  it('passes the HTTPS hostname and authorized address to the transport', async () => {
     const body = parseJson<BundleSearchResponse>(
       await handlers.handleJsBundleSearch({
         url: withPath(TEST_URLS.root, 'assets/main.js'),
         patterns: [{ name: 'auth', regex: 'token' }],
       }),
     );
-
     expect(body.success).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(
-      withPath(TEST_URLS.root, 'assets/main.js'),
-      expect.objectContaining({
-        redirect: 'manual',
-        headers: {},
-      }),
-    );
+    expect(mockPinnedRequest).toHaveBeenCalledOnce();
+    expect(mockPinnedRequest.mock.calls[0]![0].hostname).toBe(new URL(TEST_URLS.root).hostname);
+    expect(mockPinnedRequest.mock.calls[0]![1]).toMatchObject({ address: buildReservedDocIpv4() });
   });
 
-  it('blocks remote http bundle fetches unless they are loopback', async () => {
-    fetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      headers: { get: vi.fn(() => null) },
-      text: vi.fn(async () => 'const token = "abc";'),
-    });
-
+  it('blocks remote HTTP bundle fetches by default', async () => {
     const body = parseJson<BundleSearchResponse>(
       await handlers.handleJsBundleSearch({
         url: withPath(TEST_HTTP_URLS.root, 'assets/main.js'),
         patterns: [{ name: 'auth', regex: 'token' }],
       }),
     );
-
     expect(body.success).toBe(false);
     expect(body.error).toContain('networkPolicy.allowInsecureHttp');
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
   });
 
-  it('honors WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS on the non-cached fetch path', async () => {
-    // The workflow constants are evaluated at module load, so the env knob
-    // must be set before (re-)importing the handlers.
-    vi.useFakeTimers();
+  it('advances zero-width matches whether noise filtering accepts or discards them', async () => {
+    mockPinnedRequest.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      text: 'data:image/png;base64,AAAA',
+    });
+    const filtered = parseJson<{ success: boolean; results: { empty: unknown[] } }>(
+      await handlers.handleJsBundleSearch({
+        url: TEST_URLS.root,
+        patterns: [{ name: 'empty', regex: '^' }],
+        stripNoise: true,
+      }),
+    );
+    expect(filtered.success).toBe(true);
+    expect(filtered.results.empty).toEqual([]);
+    mockPinnedRequest.mockResolvedValueOnce({ status: 200, headers: {}, text: 'ab' });
+    const kept = parseJson<{ results: { empty: Array<{ index: number }> } }>(
+      await handlers.handleJsBundleSearch({
+        url: TEST_URLS.root,
+        patterns: [{ name: 'empty', regex: '(?:)' }],
+        stripNoise: false,
+        cacheBundle: false,
+      }),
+    );
+    expect(kept.results.empty.map((entry) => entry.index)).toEqual([0, 1, 2]);
+  });
+
+  it('reauthorizes every bundle redirect before opening a connection', async () => {
+    mockPinnedRequest.mockResolvedValueOnce({
+      status: 302,
+      headers: { location: 'https://127.0.0.1/main.js' },
+      text: '',
+    });
+    mockIsPrivateHost.mockImplementation((host) => host === '127.0.0.1');
+    const body = parseJson<BundleSearchResponse>(
+      await handlers.handleJsBundleSearch({
+        url: TEST_URLS.root,
+        patterns: [{ name: 'auth', regex: 'token' }],
+      }),
+    );
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('private/reserved');
+    expect(mockPinnedRequest).toHaveBeenCalledOnce();
+  });
+
+  it('reauthorizes cached redirect destinations under a stricter policy', async () => {
+    mockIsPrivateHost.mockImplementation((host) => host === '127.0.0.1');
+    mockPinnedRequest
+      .mockResolvedValueOnce({
+        status: 302,
+        headers: { location: 'https://127.0.0.1/main.js' },
+        text: '',
+      })
+      .mockResolvedValueOnce({ status: 200, headers: {}, text: 'token' });
+    const args = { url: TEST_URLS.root, patterns: [{ name: 'auth', regex: 'token' }] };
+    const first = parseJson<BundleSearchResponse>(
+      await handlers.handleJsBundleSearch({
+        ...args,
+        networkPolicy: {
+          allowPrivateNetwork: true,
+          allowedHosts: [new URL(TEST_URLS.root).hostname, '127.0.0.1'],
+        },
+      }),
+    );
+    expect(first.success).toBe(true);
+    const restricted = parseJson<BundleSearchResponse>(await handlers.handleJsBundleSearch(args));
+    expect(restricted.success).toBe(false);
+    expect(restricted.error).toContain('private/reserved');
+    expect(mockPinnedRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses byte counts and replaces a cached bundle when forced to refresh', async () => {
+    mockPinnedRequest.mockResolvedValue({ status: 200, headers: {}, text: '中文' });
+    const args = { url: TEST_URLS.root, patterns: [{ name: 'text', regex: '中' }] };
+    const first = parseJson<{ bundleSize: number }>(await handlers.handleJsBundleSearch(args));
+    expect(first.bundleSize).toBe(6);
+    await handlers.handleJsBundleSearch({ ...args, forceRefresh: true });
+    await handlers.handleJsBundleSearch(args);
+    expect(mockPinnedRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('accounts for the current cached entry when overlapping refreshes complete', async () => {
+    const state = createWorkflowSharedState(
+      deps as unknown as Parameters<typeof createWorkflowSharedState>[0],
+    );
+    const account = new AccountHandlers(state);
+    state.bundleCache.set(TEST_URLS.root, { text: 'old', cachedAt: Date.now() });
+    state.bundleCacheBytes = 3;
+    let finishFirst!: (response: { status: number; headers: object; text: string }) => void;
+    let finishSecond!: typeof finishFirst;
+    mockPinnedRequest
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSecond = resolve;
+          }),
+      );
+    const args = {
+      url: TEST_URLS.root,
+      patterns: [{ name: 'text', regex: '.' }],
+      forceRefresh: true,
+    };
+    const first = account.handleJsBundleSearch(args);
+    const second = account.handleJsBundleSearch(args);
+    await vi.waitFor(() => expect(mockPinnedRequest).toHaveBeenCalledTimes(2));
+    finishSecond({ status: 200, headers: {}, text: '中文' });
+    await second;
+    expect(state.bundleCacheBytes).toBe(6);
+    finishFirst({ status: 200, headers: {}, text: 'new' });
+    await first;
+    expect(state.bundleCacheBytes).toBe(3);
+    expect(state.bundleCache.get(TEST_URLS.root)?.text).toBe('new');
+  });
+
+  it('times out bundle DNS authorization before opening a connection', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    mockLookup.mockImplementation(() => {
+      controller.abort(new Error('Bundle DNS timed out'));
+      return new Promise(() => {});
+    });
+    const body = parseJson<BundleSearchResponse>(
+      await handlers.handleJsBundleSearch({
+        url: TEST_URLS.root,
+        patterns: [{ name: 'auth', regex: 'token' }],
+      }),
+    );
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('Bundle DNS timed out');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+  });
+
+  it('times out cached redirect authorization without returning the cached bundle', async () => {
+    const state = createWorkflowSharedState(
+      deps as unknown as Parameters<typeof createWorkflowSharedState>[0],
+    );
+    const account = new AccountHandlers(state);
+    const redirectedUrl = withPath(TEST_URLS.root, 'assets/redirected.js');
+    state.bundleCache.set(TEST_URLS.root, {
+      text: 'token',
+      cachedAt: Date.now(),
+      authorizationUrls: [TEST_URLS.root, redirectedUrl],
+    });
+    state.bundleCacheBytes = 5;
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    mockLookup
+      .mockResolvedValueOnce([{ address: buildReservedDocIpv4(), family: 4 }])
+      .mockImplementationOnce(() => {
+        controller.abort(new Error('Cached redirect DNS timed out'));
+        return new Promise(() => {});
+      });
+    const body = parseJson<BundleSearchResponse>(
+      await account.handleJsBundleSearch({
+        url: TEST_URLS.root,
+        patterns: [{ name: 'auth', regex: 'token' }],
+      }),
+    );
+    expect(mockLookup).toHaveBeenCalledTimes(2);
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('Cached redirect DNS timed out');
+    expect(body).not.toHaveProperty('results');
+    expect(mockPinnedRequest).not.toHaveBeenCalled();
+    expect(state.bundleCacheBytes).toBe(5);
+  });
+
+  it('passes the configured timeout to non-cached bundle requests', async () => {
     vi.resetModules();
-    const original = process.env.WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS;
-    process.env.WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS = '50';
+    vi.stubEnv('WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS', '50');
     try {
       const { WorkflowHandlers: FreshWorkflowHandlers } =
         await import('@server/domains/workflow/handlers');
       const fresh = new FreshWorkflowHandlers(
         deps as unknown as ConstructorParameters<typeof FreshWorkflowHandlers>[0],
       );
-      mockLookup.mockResolvedValue({ address: buildReservedDocIpv4(), family: 4 });
-      let rejectFetch: (error: Error) => void = () => {};
-      fetchMock.mockReturnValue(
-        new Promise((_, reject) => {
-          rejectFetch = reject;
-        }),
-      );
-
-      const promise = fresh.handleJsBundleSearch({
-        url: withPath(TEST_URLS.root, 'assets/main.js'),
+      await fresh.handleJsBundleSearch({
+        url: TEST_URLS.root,
         patterns: [{ name: 'auth', regex: 'token' }],
         cacheBundle: false,
       });
-
-      await vi.advanceTimersByTimeAsync(10);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const signal = (fetchMock.mock.calls[0]![1] as { signal: AbortSignal }).signal;
-      expect(signal.aborted).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(50);
-      expect(signal.aborted).toBe(true);
-
-      // A real fetch would reject on abort; emulate that so the handler's
-      // catch path resolves instead of hanging.
-      rejectFetch(new Error('The operation was aborted'));
-      const body = parseJson<BundleSearchResponse>(await promise);
-      expect(body.success).toBe(false);
+      expect(mockPinnedRequest.mock.calls[0]![1].timeoutMs).toBe(50);
+      expect(mockPinnedRequest.mock.calls[0]![1].signal).toBeInstanceOf(AbortSignal);
     } finally {
-      process.env.WORKFLOW_JS_BUNDLE_FETCH_TIMEOUT_MS = original;
-      vi.useRealTimers();
+      vi.unstubAllEnvs();
     }
   });
 });

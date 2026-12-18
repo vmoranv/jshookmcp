@@ -4,7 +4,7 @@
  * Manages:
  * - 31 general-purpose registers (X0..X30) as BigInt
  * - Stack pointer (SP) as BigInt
- * - Program counter (PC) as JS number (< 2^53)
+ * - Program counter (PC) with exact named access and a numeric execution cursor
  * - NZCV condition flags
  * - 32 SIMD/FP vector registers (V0..V31, 128-bit each)
  *
@@ -19,6 +19,8 @@ export class RegisterFile {
   private _sp = 0n;
   // eslint-disable-next-line no-underscore-dangle
   private _pc = 0;
+  /** Retain exact external writes until the numeric execution cursor advances. */
+  private exactPc: bigint | null = null;
   private flagN = false;
   private flagZ = false;
   private flagC = false;
@@ -87,6 +89,7 @@ export class RegisterFile {
     if (lower === 'pc') {
       // eslint-disable-next-line no-underscore-dangle
       this._pc = Number(value);
+      this.exactPc = value;
       return;
     }
     if (lower === 'xzr') return;
@@ -98,7 +101,7 @@ export class RegisterFile {
     // eslint-disable-next-line no-underscore-dangle
     if (lower === 'sp') return this._sp;
     // eslint-disable-next-line no-underscore-dangle
-    if (lower === 'pc') return BigInt(this._pc);
+    if (lower === 'pc') return this.exactPc ?? BigInt(this._pc);
     if (lower === 'xzr') return 0n;
     return this.gpr[this.gprIndex(lower)] ?? 0n;
   }
@@ -133,6 +136,7 @@ export class RegisterFile {
   set pc(value: number) {
     // eslint-disable-next-line no-underscore-dangle
     this._pc = value;
+    this.exactPc = null;
   }
 
   // ── NZCV condition flags ──

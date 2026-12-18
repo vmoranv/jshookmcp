@@ -6,7 +6,9 @@
  */
 export interface GdbEmulatorEngine {
   readRegister(name: string): number;
-  writeRegister(name: string, value: number): void;
+  /** Exact integer read surface for engines whose registers exceed JS number precision. */
+  readRegisterValue?(name: string): bigint;
+  writeRegister(name: string, value: number | bigint): void;
   readMemory(address: number, length: number): Uint8Array;
   /**
    * Optional memory write. Engines that cannot write memory must omit this;

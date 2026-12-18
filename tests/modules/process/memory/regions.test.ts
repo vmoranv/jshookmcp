@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 
 const state = vi.hoisted(() => ({
   executePowerShellScript: vi.fn(),
@@ -154,6 +155,35 @@ describe('memory/regions', () => {
     expect(script).toContain(`>= 0x${USERSPACE_MAX_ADDRESS.toString(16)}`);
     expect(options.maxBuffer).toBe(MEMORY_ENUM_REGIONS_MAX_BUFFER_BYTES);
   });
+
+  it.skipIf(process.platform !== 'win32')(
+    'compiles the generated Windows region enumerator without invoking native operations',
+    async () => {
+      state.executePowerShellScript.mockResolvedValue({
+        stdout: '{"success":true,"regions":[]}',
+        stderr: '',
+      });
+      await enumerateRegions('win32', 8);
+
+      const script = state.executePowerShellScript.mock.calls[0]?.[0] as string;
+      const declarationEnd = script.indexOf('\n"@');
+      expect(declarationEnd).toBeGreaterThan(0);
+      // Compile only Add-Type; the following PowerShell block would invoke OpenProcess.
+      const declaration = script.slice(0, declarationEnd + 3);
+      const compileScript = `$ErrorActionPreference = 'Stop'\n$ProgressPreference = 'SilentlyContinue'\n${declaration}\n[RegionEnumerator] | Out-Null\nWrite-Output 'compiled'\n`;
+      const output = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-EncodedCommand',
+          Buffer.from(compileScript, 'utf16le').toString('base64'),
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 10_000 },
+      );
+      expect(output.trim()).toBe('compiled');
+    },
+  );
 
   it('checkMemoryProtection falls back to PowerShell on Windows and surfaces silent output errors', async () => {
     state.isKoffiAvailable.mockReturnValue(true);

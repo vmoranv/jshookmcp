@@ -113,8 +113,6 @@ public class RegionEnumerator {
                 addr = new IntPtr(nextAddr);
                 if (addr.ToInt64() >= 0x${USERSPACE_MAX_ADDRESS.toString(16)}) break;
             }
-
-            return true;
         } finally {
             CloseHandle(hProcess);
         }
