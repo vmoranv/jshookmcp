@@ -62,10 +62,14 @@ describe('Node process exit boundary', () => {
     const marker = join(dir, 'marker');
     const script = [
       "const fs = require('node:fs');",
-      `process.on('exit', () => fs.writeFileSync(${JSON.stringify(marker)}, 'exit'));`,
+      "process.on('exit', () => fs.writeFileSync('marker', 'exit'));",
       'process.exit(0);',
     ].join('\n');
-    const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore', windowsHide: true });
+    const child = spawn(process.execPath, ['-e', script], {
+      stdio: 'ignore',
+      windowsHide: true,
+      cwd: dir,
+    });
     children.push(child);
     const result = await waitForClose(child);
     expect(result).toEqual({ code: 0, signal: null });
@@ -78,13 +82,14 @@ describe('Node process exit boundary', () => {
     const marker = join(dir, 'marker');
     const script = [
       "const fs = require('node:fs');",
-      `process.on('exit', () => fs.writeFileSync(${JSON.stringify(marker)}, 'exit'));`,
+      "process.on('exit', () => fs.writeFileSync('marker', 'exit'));",
       "process.send('ready');",
       'setInterval(() => {}, 1000);',
     ].join('\n');
     const child = spawn(process.execPath, ['-e', script], {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       windowsHide: true,
+      cwd: dir,
     });
     children.push(child);
     const closed = waitForClose(child);
