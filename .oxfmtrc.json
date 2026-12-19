@@ -3,5 +3,5 @@
   "singleQuote": true,
   "trailingComma": "all",
   "semi": true,
-  "ignorePatterns": ["dist/**", "*.md"]
+  "ignorePatterns": ["dist/**", "*.md", ".claude/**"]
 }

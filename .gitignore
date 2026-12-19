@@ -131,10 +131,19 @@ DESIGN.md
 
 # Other AI/tool local configs
 .augment/
-.claude/
 .serena/
-AGENTS.md
 .ccg/
+# treewarden-generated structure guard + policy docs are committed: the write
+# guard (.claude/settings.json PreToolUse -> .claude/hooks/treewarden-guard.mjs)
+# and the drift-checked block in AGENTS.md only exist in a repo if tracked.
+# Everything else under .claude/ (local settings, sessions, skills) stays local.
+!/.claude/
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
+/.claude/hooks/*
+!/.claude/hooks/treewarden-guard.mjs
+!/AGENTS.md
 # WorkBuddy agent workspace: cross-session memory + scratch. Local to this
 # machine, never a deliverable. Without this entry the directory is untracked
 # AND unignored, so any `git clean -fd` wipes it — which happened twice on
