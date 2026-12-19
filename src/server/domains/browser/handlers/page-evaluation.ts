@@ -350,9 +350,11 @@ export class PageEvaluationHandlers {
       }
 
       const result = await this.deps.pageController.waitForSelector(selector, timeout);
-      return R.ok()
-        .merge(result as Record<string, unknown>)
-        .build();
+      // Chrome 控制器通过返回值报告超时，需同步设置 MCP 错误标记。
+      if (!result.success) {
+        return R.fail(result.message).build();
+      }
+      return R.ok().build(result);
     } catch (e) {
       return R.fail(e).build();
     }
