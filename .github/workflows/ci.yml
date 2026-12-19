@@ -94,7 +94,7 @@ jobs:
           fi
 
       - name: Treewarden structure check
-        uses: vmoranv/treewarden@7d58b25fe3a1ac322dff01c37f98d392b3883566 # v1.0.6
+        uses: vmoranv/treewarden@4fd9bfb1763f46780bf376004edd9d376e0daeb3 # v1.0.8
         with:
           args: check
 

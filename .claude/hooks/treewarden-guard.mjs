@@ -5,7 +5,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const POLICY = {"layout":{"allow":[".codacy.yaml",".codacy.yml",".env.example",".fallowrc.json",".gitattributes",".gitignore",".gitleaks.toml",".ignore",".lychee.toml",".markdownlint-cli2.jsonc",".npmignore",".npmrc",".oxfmtrc.json",".oxlintrc.json",".trivyignore.yaml","CITATION.cff","CODE_OF_CONDUCT.md","CONTRIBUTING.md","DISCLOSURE","LICENSE","README.md","README.zh.md","SECURITY.md","AGENTS.md","treewarden.json",".treewarden/**",".github/**",".claude/**",".claude-plugin/**",".cursor/**","docs/**","packages/**","scripts/**","skills/**","src/**","tests/**","glama.json","lefthook.yml","openapi.json","package.json","pnpm-lock.yaml","pnpm-workspace.yaml","renovate.json","server.json","tsconfig*.json","tsdown.config.ts","vitest*.config.*"],"deny":[],"ignore":[".git/**","node_modules/**","dist/**","build/**","coverage/**","vendor/**",".cache/**",".temp/**",".tmp_mcp_artifacts/**",".context/**",".workbuddy-ai/**",".ccg/**",".serena/**",".codegraph/**",".jshookmcp/**","artifacts/**","screenshots/**","debugger-sessions/**","openspec/**",".release-artifacts/**","test/**","plugins/**","telemetry/**","docs/adr/**","docs/agents/**","docs/research/**",".github/skills/**",".github/prompts/**",".ace-tool/**",".mimosa/**",".kilo/**",".ruff_cache/**"]},"modules":{"root":"src/modules","isolated":true,"aliases":{"@errors":"src/errors","@extension-sdk":"packages/extension-sdk/src","@internal-types":"src/types","@jshookmcp/extension-sdk":"packages/extension-sdk/src","@modules":"src/modules","@native":"src/native","@server":"src/server","@src":"src","@tests":"tests","@utils":"src/utils"}},"guard":{"protected":[".treewarden/**",".claude/hooks/treewarden-guard.mjs",".claude/settings.json"]},"exceptions":[],"ratchet":{"enabled":true,"baseline":".treewarden/baseline.json"}};
+const POLICY = loadGuardPolicy();
 const AGENT = process.argv.includes('--agent=cursor') ? 'cursor' : 'claude';
 const regexCache = new Map();
 
@@ -31,14 +31,17 @@ const RESULT = (() => {
     const rel = loc.rel;
     if (isProtected(rel)) {
       return deny(
-        `${rel} is protected by treewarden.json. Edit treewarden.json (or the policy owner) instead of changing generated guard files by hand.`
+        `${rel} is protected by treewarden.json. Edit treewarden.json (or the policy owner) instead of changing generated guard files by hand.`,
       );
     }
     if (isIgnored(rel)) return allow();
     const layoutExcepted = isExcepted(rel, 'layout') || isExcepted(rel, 'all');
-    if (!layoutExcepted && (matchesAny(rel, POLICY.layout.deny) || !matchesAny(rel, POLICY.layout.allow))) {
+    if (
+      !layoutExcepted &&
+      (matchesAny(rel, POLICY.layout.deny) || !matchesAny(rel, POLICY.layout.allow))
+    ) {
       return deny(
-        `${rel} is not in the allowed layout. Allowed: ${POLICY.layout.allow.join(', ')}. Move the file into an allowed directory (e.g. src/, tests/, docs/) and retry.`
+        `${rel} is not in the allowed layout. Allowed: ${POLICY.layout.allow.join(', ')}. Move the file into an allowed directory (e.g. src/, tests/, docs/) and retry.`,
       );
     }
     const content = collectContent(ti);
@@ -46,7 +49,7 @@ const RESULT = (() => {
     const cross = modulesExcepted ? null : crossModuleImport(rel, content);
     if (cross) {
       return deny(
-        `${rel} (module "${cross.from}") imports "${cross.spec}" from module "${cross.to}". Modules under ${POLICY.modules.root}/ must not import each other; extract shared code or call through a public boundary.`
+        `${rel} (module "${cross.from}") imports "${cross.spec}" from module "${cross.to}". Modules under ${POLICY.modules.root}/ must not import each other; extract shared code or call through a public boundary.`,
       );
     }
     return allow();
@@ -55,12 +58,137 @@ const RESULT = (() => {
   }
 })();
 
+function stringList(value) {
+  return Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [];
+}
+function stripJsonc(text) {
+  let out = '';
+  let i = 0;
+  let inString = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.replace(/,(\s*[}\]])/g, '$1');
+}
+function normalizeGuardAliases(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out = {};
+  for (const rawKey of Object.keys(value)) {
+    const key = String(rawKey).trim().replace(/\/+$/, '');
+    if (!key) continue;
+    const rawTarget = value[rawKey];
+    if (typeof rawTarget !== 'string' || !rawTarget.trim()) continue;
+    out[key] = normalizeImportPath(rawTarget.trim().replace(/\\/g, '/'));
+  }
+  const sorted = {};
+  for (const key of Object.keys(out).toSorted()) sorted[key] = out[key];
+  return sorted;
+}
+function detectGuardAliases(root) {
+  let raw;
+  try {
+    raw = JSON.parse(stripJsonc(readFileSync(join(root, 'tsconfig.json'), 'utf8')));
+  } catch {
+    return {};
+  }
+  const paths = raw && raw.compilerOptions && raw.compilerOptions.paths;
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths)) return {};
+  const out = {};
+  for (const rawKey of Object.keys(paths)) {
+    if (!rawKey.endsWith('/*')) continue;
+    const target = paths[rawKey];
+    if (!Array.isArray(target) || target.length !== 1 || typeof target[0] !== 'string') continue;
+    if (!target[0].endsWith('/*')) continue;
+    const key = rawKey.slice(0, -2).trim();
+    const value = target[0].replace(/^\.\//, '').replace(/\/\*$/, '');
+    if (!key || !value) continue;
+    out[key] = normalizeImportPath(value);
+  }
+  return out;
+}
+function loadGuardPolicy() {
+  const allowAll = {
+    layout: { allow: ['**'], deny: [], ignore: [] },
+    modules: { root: 'src/modules', isolated: false, aliases: {} },
+    guard: { protected: [] },
+    exceptions: [],
+  };
+  const root = guardRoot();
+  if (!root) return allowAll;
+  let raw;
+  try {
+    raw = JSON.parse(stripJsonc(readFileSync(join(root, 'treewarden.json'), 'utf8')));
+  } catch {
+    return allowAll;
+  }
+  const layout = raw && typeof raw.layout === 'object' && raw.layout ? raw.layout : {};
+  const guard = raw && typeof raw.guard === 'object' && raw.guard ? raw.guard : {};
+  const modules = raw && typeof raw.modules === 'object' && raw.modules ? raw.modules : {};
+  const aliases = normalizeGuardAliases(
+    modules.aliases === undefined ? detectGuardAliases(root) : modules.aliases,
+  );
+  return {
+    layout: {
+      allow: stringList(layout.allow),
+      deny: stringList(layout.deny),
+      ignore: stringList(layout.ignore),
+    },
+    modules: {
+      root:
+        typeof modules.root === 'string' && modules.root.trim()
+          ? normalizeImportPath(modules.root.trim().replace(/\\/g, '/'))
+          : 'src/modules',
+      isolated: modules.isolated !== false,
+      aliases,
+    },
+    guard: { protected: stringList(guard.protected) },
+    exceptions: Array.isArray(raw && raw.exceptions)
+      ? raw.exceptions.filter(
+          (e) =>
+            e &&
+            typeof e === 'object' &&
+            typeof e.path === 'string' &&
+            (e.rule === 'all' || typeof e.rule === 'string'),
+        )
+      : [],
+  };
+}
 function allow() {
   return AGENT === 'cursor' ? { output: JSON.stringify({ permission: 'allow' }) } : { output: '' };
 }
 function deny(reason) {
   if (AGENT === 'cursor') {
-    return { output: JSON.stringify({ permission: 'deny', user_message: reason, agent_message: reason }) };
+    return {
+      output: JSON.stringify({ permission: 'deny', user_message: reason, agent_message: reason }),
+    };
   }
   return {
     output: JSON.stringify({
@@ -108,7 +236,11 @@ function normalizePosix(p) {
   for (const seg of p.split('/')) {
     if (!seg || seg === '.') continue;
     if (seg === '..') {
-      if (parts.length && parts[parts.length - 1] !== '..' && !(parts.length === 1 && /^[A-Za-z]:$/.test(parts[0]))) {
+      if (
+        parts.length &&
+        parts[parts.length - 1] !== '..' &&
+        !(parts.length === 1 && /^[A-Za-z]:$/.test(parts[0]))
+      ) {
         parts.pop();
       } else if (!abs) {
         parts.push('..');
@@ -154,7 +286,10 @@ function relativePath(file, cwd, root) {
   const raw = toSlash(String(file || ''));
   if (!raw) return { rel: null };
   const cwdStr = normalizePosix(toSlash(cwd));
-  const abs = /^[A-Za-z]:\//.test(raw) || raw.startsWith('/') ? normalizePosix(raw) : normalizePosix(cwdStr + '/' + raw);
+  const abs =
+    /^[A-Za-z]:\//.test(raw) || raw.startsWith('/')
+      ? normalizePosix(raw)
+      : normalizePosix(cwdStr + '/' + raw);
   if (!root) return { rel: null };
   const caseFold = process.platform === 'win32' || isWindowsPath(abs) || isWindowsPath(root);
   const rootC = canonical(root).replace(/\/+$/, '');
@@ -162,9 +297,13 @@ function relativePath(file, cwd, root) {
   const rel = stripPrefix(candC, rootC, caseFold);
   if (rel !== null) return rel ? { rel } : { rel: null };
   // Lexically inside the repo but canonical target left the repo: symlink or ".." escape.
-  const lexical = stripPrefix(normalizePosix(abs), rootC, caseFold) ?? stripPrefix(normalizePosix(abs), normalizePosix(toSlash(root)).replace(/\/+$/, ''), caseFold);
+  const lexical =
+    stripPrefix(normalizePosix(abs), rootC, caseFold) ??
+    stripPrefix(normalizePosix(abs), normalizePosix(toSlash(root)).replace(/\/+$/, ''), caseFold);
   if (lexical !== null && lexical !== undefined) {
-    return { deny: `${normalizePosix(abs)} resolves outside the repository root; writes outside the repo are not permitted through a repo path.` };
+    return {
+      deny: `${normalizePosix(abs)} resolves outside the repository root; writes outside the repo are not permitted through a repo path.`,
+    };
   }
   return { rel: null };
 }
@@ -258,7 +397,7 @@ function isProtected(rel) {
 }
 function isExcepted(rel, rule) {
   return (POLICY.exceptions || []).some(
-    (e) => (e.rule === 'all' || e.rule === rule) && globToRegex(e.path).test(rel)
+    (e) => (e.rule === 'all' || e.rule === rule) && globToRegex(e.path).test(rel),
   );
 }
 function normalizeImportPath(p) {
@@ -290,7 +429,8 @@ function crossModuleImport(rel, content) {
   const slash = tail.indexOf('/');
   if (slash <= 0) return null;
   const from = tail.slice(0, slash);
-  const re = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)(?:['"]([^'"]+)['"]|`([^`$\\]+)`)/g;
+  const re =
+    /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)(?:['"]([^'"]+)['"]|`([^`$\\]+)`)/g;
   let m;
   while ((m = re.exec(content))) {
     const spec = m[1] ?? m[2];

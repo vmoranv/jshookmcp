@@ -3,5 +3,5 @@
   "singleQuote": true,
   "trailingComma": "all",
   "semi": true,
-  "ignorePatterns": ["dist/**", "*.md", ".claude/hooks/treewarden-guard.mjs"]
+  "ignorePatterns": ["dist/**", "*.md"]
 }
