@@ -137,21 +137,19 @@ export class SearchQualityTracker implements SnapshotSource {
   }
 
   recordToolUsed(recordId: string, toolName: string): void {
-    const arr = this.records.toArray();
-    for (let i = arr.length - 1; i >= 0; i--) {
-      const record = arr[i]!;
-      if (record.id === recordId) {
-        // Only record usage when the tool was actually returned by the search,
-        // matching associateLastSearch. Recording usedTool without a rank would
-        // count toward toolUsedRate while contributing nothing to
-        // avgUsedRank/MRR, silently diluting those metrics.
-        const rank = record.returnedTools.indexOf(toolName);
-        if (rank < 0) return;
-        record.usedTool = toolName;
-        record.usedToolRank = rank + 1;
-        this.dirty = true;
-        return;
-      }
+    // Read the matching record straight off the ring: toArray() would copy all
+    // 1000 entries on every call just to look at the newest one.
+    const record = this.records.findLast((r) => r.id === recordId);
+    if (record) {
+      // Only record usage when the tool was actually returned by the search,
+      // matching associateLastSearch. Recording usedTool without a rank would
+      // count toward toolUsedRate while contributing nothing to
+      // avgUsedRank/MRR, silently diluting those metrics.
+      const rank = record.returnedTools.indexOf(toolName);
+      if (rank < 0) return;
+      record.usedTool = toolName;
+      record.usedToolRank = rank + 1;
+      this.dirty = true;
     }
   }
 
@@ -167,20 +165,18 @@ export class SearchQualityTracker implements SnapshotSource {
    */
   associateLastSearch(toolName: string, ok?: boolean): number | undefined {
     if (!this.lastRecordId) return undefined;
-    const arr = this.records.toArray();
-    for (let i = arr.length - 1; i >= 0; i--) {
-      const record = arr[i]!;
-      if (record.id === this.lastRecordId) {
-        const rank = record.returnedTools.indexOf(toolName);
-        if (rank >= 0) {
-          record.usedTool = toolName;
-          record.usedToolRank = rank + 1;
-          this.dirty = true;
-          emitSearchFeedbackMetric(rank, toolName, record.id, ok);
-          return rank;
-        }
-        return undefined;
-      }
+    // This is on the tool-execution path: scanning the ring directly avoids
+    // copying all 1000 records per tool call, and the newest record matches
+    // almost immediately.
+    const record = this.records.findLast((r) => r.id === this.lastRecordId);
+    if (!record) return undefined;
+    const rank = record.returnedTools.indexOf(toolName);
+    if (rank >= 0) {
+      record.usedTool = toolName;
+      record.usedToolRank = rank + 1;
+      this.dirty = true;
+      emitSearchFeedbackMetric(rank, toolName, record.id, ok);
+      return rank;
     }
     return undefined;
   }

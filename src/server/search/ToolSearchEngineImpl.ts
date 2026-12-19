@@ -276,6 +276,13 @@ export class ToolSearchEngine {
    * different mode. Exposed to the cache-key builder at search time.
    */
   private readonly stemMode: StemMode;
+  /**
+   * `SEARCH_STEM_DRIFT_THRESHOLD`, pinned at construction for the same reason as
+   * `stemMode`: it shapes rankings, and `scripts/search-tune/stem-scan.ts` sets
+   * it per variant before constructing each engine. Reading it inside the
+   * per-document loop meant a parse per candidate per search.
+   */
+  private readonly stemDriftThreshold: number;
   /** Per-tool recency tracker for frequency / recency boosts. */
   private readonly recencyTracker = new Map<string, number>();
 
@@ -428,6 +435,13 @@ export class ToolSearchEngine {
     // so a mid-process SEARCH_STEM_MODE change can neither desync the two
     // sides nor replay rankings computed under the prior mode.
     this.stemMode = readStemMode();
+    // Strict parse: the old parseInt accepted numeric prefixes ('2junk')
+    // and negative/out-of-range values, silently overriding the measured
+    // default. readEnvInteger rejects junk and out-of-range, falling back to 2.
+    this.stemDriftThreshold = readEnvInteger('SEARCH_STEM_DRIFT_THRESHOLD', 2, {
+      min: 0,
+      max: 100,
+    });
     // Construction-time only: a mid-process flip would change rankings while the
     // query cache key (and any external baseline) still assumes the old value.
     this.strategyFlags.enableWorkflowTransitions =
@@ -729,13 +743,7 @@ export class ToolSearchEngine {
       // Stem modes shift the matchedContent distribution upward (folded
       // variants match more tokens), so the threshold is env-tunable for the
       // stem scan; the default keeps the measured <=2 behaviour.
-      // Strict parse: the old parseInt accepted numeric prefixes ('2junk')
-      // and negative/out-of-range values, silently overriding the measured
-      // default. readEnvInteger rejects junk and out-of-range, falling back to 2.
-      const driftThreshold = readEnvInteger('SEARCH_STEM_DRIFT_THRESHOLD', 2, {
-        min: 0,
-        max: 100,
-      });
+      const driftThreshold = this.stemDriftThreshold;
       if (matchedContent <= driftThreshold) {
         multiplier *= Math.max(0.1, matchedContent / queryTokenSet.size);
       }

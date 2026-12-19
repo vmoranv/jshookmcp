@@ -68,6 +68,62 @@ describe('SearchQualityTracker', () => {
       const records = tracker.getRecentRecords();
       expect(records[0]!.usedTool).toBeUndefined();
     });
+
+    it('resolves a non-newest surviving record id', () => {
+      const oldId = tracker.recordSearch('old query', ['tool_a', 'tool_b'], [0.9, 0.8], 5);
+      tracker.recordSearch('mid query', ['tool_c'], [0.7], 4);
+      tracker.recordSearch('new query', ['tool_d'], [0.6], 3);
+
+      tracker.recordToolUsed(oldId, 'tool_b');
+
+      const records = tracker.getRecentRecords(10);
+      expect(records[0]!.id).toBe(oldId);
+      expect(records[0]!.usedTool).toBe('tool_b');
+      expect(records[0]!.usedToolRank).toBe(2);
+      // Newer records must stay untouched.
+      expect(records[1]!.usedTool).toBeUndefined();
+      expect(records[2]!.usedTool).toBeUndefined();
+    });
+
+    it('does not throw and mutates nothing when the record id was evicted by the 1000-entry cap', () => {
+      const localTracker = new SearchQualityTracker();
+      const evictedId = localTracker.recordSearch('evicted', ['tool_evicted'], [0.9], 5);
+      for (let i = 0; i < 1000; i++) {
+        localTracker.recordSearch(`q${i}`, [`tool_${i}`], [0.5], i);
+      }
+      localTracker.markPersisted();
+      const before = localTracker.exportSnapshot();
+
+      expect(() => localTracker.recordToolUsed(evictedId, 'tool_evicted')).not.toThrow();
+
+      // Evicted id must be gone from the ring and nothing may have been touched.
+      expect(localTracker.getRecentRecords(1000).some((r) => r.id === evictedId)).toBe(false);
+      expect(localTracker.exportSnapshot()).toEqual(before);
+      expect(localTracker.isPersistDirty()).toBe(false);
+    });
+
+    it('leaves usedTool unset and emits no metric when the tool was not returned', () => {
+      const instrumentation = getGlobalInstrumentation();
+      const metricSpy = vi.spyOn(instrumentation, 'emitMetric').mockImplementation(() => {});
+      const spanSpy = vi.spyOn(instrumentation, 'startSpan');
+
+      const id = tracker.recordSearch('hook fetch', ['fetch_hook'], [0.9], 5);
+      tracker.recordToolUsed(id, 'not_returned');
+      // associateLastSearch shares the same "must be in returnedTools" rule.
+      tracker.recordSearch('hook fetch again', ['fetch_hook'], [0.9], 5);
+      tracker.associateLastSearch('not_returned');
+
+      const records = tracker.getRecentRecords(10);
+      expect(records[0]!.usedTool).toBeUndefined();
+      expect(records[0]!.usedToolRank).toBeUndefined();
+      expect(records[1]!.usedTool).toBeUndefined();
+      expect(records[1]!.usedToolRank).toBeUndefined();
+      expect(metricSpy).not.toHaveBeenCalled();
+      expect(spanSpy).not.toHaveBeenCalled();
+
+      metricSpy.mockRestore();
+      spanSpy.mockRestore();
+    });
   });
 
   describe('search.feedback span', () => {
@@ -159,6 +215,62 @@ describe('SearchQualityTracker', () => {
 
     it('does nothing when no searches have been recorded', () => {
       expect(() => tracker.associateLastSearch('tool')).not.toThrow();
+    });
+
+    it('returns undefined on an empty tracker', () => {
+      expect(tracker.associateLastSearch('tool')).toBeUndefined();
+    });
+
+    it('resolves a non-newest surviving record id via restoreSnapshot', () => {
+      // After a restore the tracked `lastRecordId` may point at a record that
+      // is NOT the newest in the ring; findLast must still walk to it.
+      tracker.restoreSnapshot({
+        lastRecordId: 'sq-restored-1',
+        records: [
+          {
+            id: 'sq-restored-1',
+            query: 'older restored query',
+            timestamp: 1,
+            returnedTools: ['tool_a', 'tool_b'],
+            returnedScores: [0.9, 0.8],
+            latencyMs: 5,
+          },
+          {
+            id: 'sq-restored-2',
+            query: 'newer restored query',
+            timestamp: 2,
+            returnedTools: ['tool_c'],
+            returnedScores: [0.7],
+            latencyMs: 3,
+          },
+        ],
+      });
+
+      expect(tracker.associateLastSearch('tool_b')).toBe(1);
+
+      const records = tracker.getRecentRecords(10);
+      expect(records[0]!.id).toBe('sq-restored-1');
+      expect(records[0]!.usedTool).toBe('tool_b');
+      expect(records[0]!.usedToolRank).toBe(2);
+      // The newer record is not the association target and stays untouched.
+      expect(records[1]!.usedTool).toBeUndefined();
+    });
+
+    it('returns undefined when lastRecordId points at a record evicted by the cap', () => {
+      // Restore one record too many: the ring drops the oldest, and
+      // lastRecordId (restored verbatim) still points at it.
+      const records = Array.from({ length: 1001 }, (_, i) => ({
+        id: `sq-${i}`,
+        query: `q${i}`,
+        timestamp: i,
+        returnedTools: ['tool_a'],
+        returnedScores: [0.9],
+        latencyMs: 5,
+      }));
+      tracker.restoreSnapshot({ lastRecordId: 'sq-0', records });
+
+      expect(tracker.getRecentRecords(1000).some((r) => r.id === 'sq-0')).toBe(false);
+      expect(tracker.associateLastSearch('tool_a')).toBeUndefined();
     });
 
     it('associates only the most recent search, not older ones', () => {

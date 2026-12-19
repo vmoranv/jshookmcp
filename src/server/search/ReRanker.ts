@@ -132,6 +132,14 @@ export class ReRanker {
   /** Domain ids: a word that names a whole family cannot pick a tool out of it. */
   private readonly domainNames = new Set<string>();
   private nameDocCount = 0;
+  /** Flattened `domainKeywords`, built once on first use. */
+  private allIntentKeywords: ReadonlySet<string> | null = null;
+  /**
+   * Per-query intent tokens. Keyed by the `queryTokens` array identity that
+   * `reRank` passes down, so it is scoped to a single search rather than a
+   * long-lived cache.
+   */
+  private readonly queryIntentCache = new WeakMap<readonly string[], readonly string[]>();
 
   constructor(weights?: Partial<ReRankWeights>) {
     this.weights = weights ? { ...DEFAULT_WEIGHTS, ...weights } : DEFAULT_WEIGHTS;
@@ -170,6 +178,8 @@ export class ReRanker {
       const sorted = [...tokenFreq.entries()].toSorted((a, b) => b[1] - a[1]).slice(0, 15);
       this.domainKeywords.set(domain, new Set(sorted.map(([t]) => t)));
     }
+    // domainKeywords changed, so the flattened set must be rebuilt.
+    this.allIntentKeywords = null;
   }
 
   private diversifyWithMMR(
@@ -255,6 +265,9 @@ export class ReRanker {
     const queryTokenSet = new Set(queryTokens);
 
     const targetDomains = this.inferTargetDomain(queryTokens);
+    // Warm the per-query intent cache once, so the candidate loop below hits it
+    // instead of each candidate recomputing the same filter.
+    this.queryIntentTokensFor(queryTokens);
 
     // Min-max normalise the upstream retrieval scores so the blend with the
     // [0,1] lexical reRank score is dimensionally consistent.
@@ -395,15 +408,10 @@ export class ReRanker {
     if (queryTokens.length === 0 || this.domainKeywords.size === 0) return 0;
     const lowerDesc = description.toLowerCase();
 
-    const allIntentKeywords: string[] = [];
-    for (const keywords of this.domainKeywords.values()) {
-      for (const kw of keywords) {
-        allIntentKeywords.push(kw);
-      }
-    }
-
-    const queryIntentTokens = queryTokens.filter((t) => allIntentKeywords.includes(t));
-
+    // `queryIntentTokens` depends only on the query, and `domainKeywords` is
+    // fixed after buildFromTools — so both are computed once per reRank()
+    // instead of once per candidate.
+    const queryIntentTokens = this.queryIntentTokensFor(queryTokens);
     if (queryIntentTokens.length === 0) return 0;
 
     let matchCount = 0;
@@ -414,5 +422,25 @@ export class ReRanker {
     }
 
     return matchCount / queryIntentTokens.length;
+  }
+
+  /** Query tokens that are intent keywords in any domain; memoised per query. */
+  private queryIntentTokensFor(queryTokens: string[]): readonly string[] {
+    const cached = this.queryIntentCache.get(queryTokens);
+    if (cached) return cached;
+
+    let all = this.allIntentKeywords;
+    if (!all) {
+      const built = new Set<string>();
+      for (const keywords of this.domainKeywords.values()) {
+        for (const kw of keywords) built.add(kw);
+      }
+      all = built;
+      this.allIntentKeywords = built;
+    }
+
+    const filtered = queryTokens.filter((t) => all.has(t));
+    this.queryIntentCache.set(queryTokens, filtered);
+    return filtered;
   }
 }
