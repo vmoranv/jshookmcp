@@ -93,6 +93,11 @@ jobs:
             exit 1
           fi
 
+      - name: Treewarden structure check
+        uses: vmoranv/treewarden@7d58b25fe3a1ac322dff01c37f98d392b3883566 # v1.0.6
+        with:
+          args: check
+
       - name: Contract & drift guards
         # Read-only checks mirror the release gate so drift, injection policy,
         # async assertions, and complexity regressions fail on pull requests.

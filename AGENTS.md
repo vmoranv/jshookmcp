@@ -7,7 +7,7 @@ Policy: `treewarden.json` — jshookmcp repository structure policy — one MCP 
 - Allowed: `.codacy.yaml`, `.codacy.yml`, `.env.example`, `.fallowrc.json`, `.gitattributes`, `.gitignore`, `.gitleaks.toml`, `.ignore`, `.lychee.toml`, `.markdownlint-cli2.jsonc`, `.npmignore`, `.npmrc`, `.oxfmtrc.json`, `.oxlintrc.json`, `.trivyignore.yaml`, `CITATION.cff`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `DISCLOSURE`, `LICENSE`, `README.md`, `README.zh.md`, `SECURITY.md`, `AGENTS.md`, `treewarden.json`, `.treewarden/**`, `.github/**`, `.claude/**`, `.claude-plugin/**`, `.cursor/**`, `docs/**`, `packages/**`, `scripts/**`, `skills/**`, `src/**`, `tests/**`, `glama.json`, `lefthook.yml`, `openapi.json`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `renovate.json`, `server.json`, `tsconfig*.json`, `tsdown.config.ts`, `vitest*.config.*`
 - Ignored: `.git/**`, `node_modules/**`, `dist/**`, `build/**`, `coverage/**`, `vendor/**`, `.cache/**`, `.temp/**`, `.tmp_mcp_artifacts/**`, `.context/**`, `.workbuddy-ai/**`, `.ccg/**`, `.serena/**`, `.codegraph/**`, `.jshookmcp/**`, `artifacts/**`, `screenshots/**`, `debugger-sessions/**`, `openspec/**`, `.release-artifacts/**`, `test/**`, `plugins/**`, `telemetry/**`, `docs/adr/**`, `docs/agents/**`, `docs/research/**`, `.github/skills/**`, `.github/prompts/**`, `.ace-tool/**`, `.mimosa/**`, `.kilo/**`, `.ruff_cache/**`
 - Modules under `src/modules/` are isolated: no relative imports across modules.
-- Do not edit generated files (`.claude/**`, `.cursor/**`, `.github/workflows/treewarden.yml`, this block); change `treewarden.json` and run `treewarden sync`.
+- Do not edit generated files (`.claude/**`, this block); change `treewarden.json` and run `treewarden sync`.
 - Verify with `treewarden check`; fix layout violations by moving files, not by adding exceptions.
 <!-- treewarden:end -->
 
@@ -61,6 +61,7 @@ All commands are `corepack pnpm` scripts from `package.json` (run from repo root
 - `pnpm check` — full gate: `metadata:check && openapi:check && skills:check && audit:domains && audit:events && audit:promises && audit:complexity && audit:eval && lint && format:check && lint:md && check:core`. `check:core` (`scripts/ci/check-parallel.mjs`) runs `typecheck` + `test` in parallel (`CHECK_SERIAL=1` for serial). Drift guards live in `scripts/generate/*.mjs` and `scripts/audit/*.mjs`; `metadata:sync` / `openapi:generate` regenerate `server.json`, README metadata blocks, and `openapi.json`.
 - `pnpm docs:generate` / `pnpm docs:dev` / `pnpm docs:build` / `pnpm docs:preview` — VitePress reference generation + site.
 - `pnpm audit:tools`, `pnpm audit:domains`, `pnpm audit:events`, `pnpm audit:promises`, `pnpm audit:complexity` — integrity guards (`audit:complexity` is a ratchet against `scripts/audit/ts-complexity.baseline.json`).
+- `pnpm run treewarden:check` — repo structure policy check (`treewarden.json`); `pnpm run treewarden:sync` regenerates the guard/AGENTS block after policy edits.
 
 ## Code Conventions & Common Patterns
 

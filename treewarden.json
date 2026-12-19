@@ -93,27 +93,10 @@
   },
   "modules": {
     "root": "src/modules",
-    "isolated": true,
-    "aliases": {
-      "@src": "src",
-      "@extension-sdk": "packages/extension-sdk/src",
-      "@jshookmcp/extension-sdk": "packages/extension-sdk/src",
-      "@errors": "src/errors",
-      "@modules": "src/modules",
-      "@native": "src/native",
-      "@server": "src/server",
-      "@tests": "tests",
-      "@internal-types": "src/types",
-      "@utils": "src/utils"
-    }
+    "isolated": true
   },
   "guard": {
-    "protected": [
-      ".treewarden/**",
-      ".claude/hooks/treewarden-guard.mjs",
-      ".claude/settings.json",
-      ".github/workflows/treewarden.yml"
-    ]
+    "protected": [".treewarden/**", ".claude/hooks/treewarden-guard.mjs", ".claude/settings.json"]
   },
   "exceptions": [],
   "ratchet": {
@@ -122,23 +105,7 @@
   },
   "integrations": {
     "agentsMd": true,
-    "ci": {
-      "enabled": true,
-      "actionPins": {
-        "actions/checkout": {
-          "ref": "v7.0.1",
-          "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1"
-        },
-        "actions/setup-node": {
-          "ref": "v7.2.0",
-          "sha": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"
-        },
-        "vmoranv/treewarden": {
-          "ref": "v1.0.3",
-          "sha": "c8ab7f734ebab12e9635e2dea31d1dbbe96b9b23"
-        }
-      }
-    },
+    "ci": false,
     "dependencyCruiser": false
   }
 }
