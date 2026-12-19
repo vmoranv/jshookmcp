@@ -286,6 +286,15 @@ export class PEAnalyzer {
       numberOfNames * 2,
     );
 
+    // Read the function-RVA array in one call (same pattern as namesBuf /
+    // ordsBuf above) instead of one 4-byte read per export. Falls back to the
+    // per-entry read whenever the array is not fully covered.
+    const funcsBuf = readBulkOrNull(
+      hProcess,
+      base + BigInt(addressOfFunctionsRva),
+      MAX_EXPORTED_FUNCTIONS * 4,
+    );
+
     for (let i = 0; i < Math.min(numberOfNames, MAX_EXPORTED_FUNCTIONS); i++) {
       const nameRva = namesBuf.readUInt32LE(i * 4);
       const ordIndex = ordsBuf.readUInt16LE(i * 2);
@@ -298,11 +307,12 @@ export class PEAnalyzer {
         .toString('ascii');
 
       // Read function RVA
-      const funcRva = ReadProcessMemory(
+      const funcRva = readUInt32FromBulk(
         hProcess,
         base + BigInt(addressOfFunctionsRva + ordIndex * 4),
-        4,
-      ).readUInt32LE(0);
+        funcsBuf,
+        ordIndex * 4,
+      );
 
       // Check for forwarded export (RVA points inside export directory)
       let forwardedTo: string | null = null;
@@ -695,11 +705,22 @@ export class PEAnalyzer {
     const functions: ImportFunction[] = [];
     const ordinal = ordinalFlag(isPE32Plus);
 
+    // Read the whole (capped) thunk array in one call instead of one read per
+    // thunk; falls back to the per-thunk read when the span is not trustworthy.
+    const thunkArray = readBulkOrNull(
+      hProcess,
+      base + BigInt(thunkRva),
+      MAX_THUNK_ENTRIES * thunkSize,
+      thunkSize,
+    );
+
     for (let i = 0; i < MAX_THUNK_ENTRIES; i++) {
-      const thunkData = ReadProcessMemory(
+      const thunkData = readBulkSlice(
         hProcess,
         base + BigInt(thunkRva + i * thunkSize),
         thunkSize,
+        thunkArray,
+        i * thunkSize,
       );
       const thunkValue = isPE32Plus
         ? thunkData.readBigUInt64LE(0)
@@ -1014,6 +1035,68 @@ function readImportDllName(hProcess: bigint, base: bigint, nameRva: number): str
   const nameData = ReadProcessMemory(hProcess, base + BigInt(nameRva), MAX_DLL_NAME_BYTES);
   const nullIdx = nameData.indexOf(0);
   return nameData.subarray(0, nullIdx > 0 ? nullIdx : MAX_DLL_NAME_BYTES).toString('ascii');
+}
+
+/**
+ * One-call read of a contiguous table, or `null` when the span cannot be
+ * trusted (throws, is short, or the caller asked for a verification probe that
+ * disagrees). Callers then issue their original per-item read for that entry,
+ * so a partially mapped / unmapped span degrades to exactly the old result.
+ */
+function readBulkOrNull(
+  hProcess: bigint,
+  address: bigint,
+  size: number,
+  probeSize = 0,
+): Buffer | null {
+  if (size <= 0) return null;
+  let buf: Buffer;
+  try {
+    buf = ReadProcessMemory(hProcess, address, size);
+  } catch {
+    return null;
+  }
+  if (buf.length !== size) return null;
+  if (probeSize > 0) {
+    // A bulk span can silently return zero-filled bytes where an exact-size
+    // read succeeds. Cross-check the first and last entries against direct
+    // reads and drop the whole span when they disagree.
+    try {
+      const head = ReadProcessMemory(hProcess, address, probeSize);
+      const tail = ReadProcessMemory(hProcess, address + BigInt(size - probeSize), probeSize);
+      if (head.length !== probeSize || tail.length !== probeSize) return null;
+      if (!buf.subarray(0, probeSize).equals(head)) return null;
+      if (!buf.subarray(size - probeSize).equals(tail)) return null;
+    } catch {
+      return null;
+    }
+  }
+  return buf;
+}
+
+/** `ReadProcessMemory` for one table entry, served from a bulk read when the
+ * bulk span fully covers it. */
+function readBulkSlice(
+  hProcess: bigint,
+  address: bigint,
+  size: number,
+  bulk: Buffer | null,
+  offset: number,
+): Buffer {
+  if (bulk && offset >= 0 && offset + size <= bulk.length) {
+    return bulk.subarray(offset, offset + size);
+  }
+  return ReadProcessMemory(hProcess, address, size);
+}
+
+/** 4-byte LE value from a bulk table, else a direct 4-byte read. */
+function readUInt32FromBulk(
+  hProcess: bigint,
+  address: bigint,
+  bulk: Buffer | null,
+  offset: number,
+): number {
+  return readBulkSlice(hProcess, address, 4, bulk, offset).readUInt32LE(0);
 }
 
 /** Resolve the loaded module that a DLL name refers to (exact, then stem). */

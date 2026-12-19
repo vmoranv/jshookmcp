@@ -211,6 +211,30 @@ type KoffiCallable = {
  * thread boundary (the call runs on a worker, the callback on the main thread),
  * so callers of this helper must not rely on `GetLastError` after an async call.
  */
+/**
+ * koffi re-parses the prototype, regenerates the FFI trampoline and re-resolves
+ * the symbol on EVERY `LibraryHandle.func()` call (~9400 ns vs ~4 ns for a
+ * memoized callable), so cache each declared prototype.
+ *
+ * The cache is keyed by prototype string alone — every prototype declared in
+ * this module names a distinct exported symbol, so no two libraries can
+ * collide. It stays lazy: the library is only touched on the first call for a
+ * given prototype, and `unloadLibraries()` drops every cached callable
+ * alongside the handles they were bound to.
+ */
+type KoffiFunc = ReturnType<LibraryHandle['func']>;
+
+const declaredFuncs = new Map<string, KoffiFunc>();
+
+function libFunc(getLib: () => LibraryHandle, prototype: string): KoffiFunc {
+  let fn = declaredFuncs.get(prototype);
+  if (!fn) {
+    fn = getLib().func(prototype);
+    declaredFuncs.set(prototype, fn);
+  }
+  return fn;
+}
+
 function koffiAsync<TResult>(fn: KoffiCallable, ...args: unknown[]): Promise<TResult> {
   return new Promise<TResult>((resolve, reject) => {
     fn.async(...args, (err: unknown, result: TResult) => {
@@ -233,7 +257,7 @@ export function OpenProcess(
   bInheritHandle: boolean,
   dwProcessId: number,
 ): bigint {
-  const fn = getKernel32().func('void * OpenProcess(uint32, int, uint32)');
+  const fn = libFunc(getKernel32, 'void * OpenProcess(uint32, int, uint32)');
   return toPointerBigInt(fn(dwDesiredAccess, bInheritHandle ? 1 : 0, dwProcessId));
 }
 
@@ -241,7 +265,7 @@ export function OpenProcess(
  * Close a handle
  */
 export function CloseHandle(hObject: bigint): boolean {
-  const fn = getKernel32().func('int CloseHandle(void *)');
+  const fn = libFunc(getKernel32, 'int CloseHandle(void *)');
   return fn(hObject) !== 0;
 }
 
@@ -258,7 +282,8 @@ export function ReadProcessMemory(hProcess: bigint, lpBaseAddress: bigint, size:
     }
   }
 
-  const fn = getKernel32().func(
+  const fn = libFunc(
+    getKernel32,
     'int ReadProcessMemory(void *, void *, _Out_ uint8_t *, size_t, _Out_ size_t *)',
   );
   const buffer = Buffer.alloc(size);
@@ -288,7 +313,8 @@ export function WriteProcessMemory(hProcess: bigint, lpBaseAddress: bigint, data
     }
   }
 
-  const fn = getKernel32().func(
+  const fn = libFunc(
+    getKernel32,
     'int WriteProcessMemory(void *, void *, uint8_t *, size_t, _Out_ size_t *)',
   );
   const bytesWrittenBuf = Buffer.alloc(8);
@@ -323,7 +349,8 @@ export async function ReadProcessMemoryAsync(
     }
   }
 
-  const fn = getKernel32().func(
+  const fn = libFunc(
+    getKernel32,
     'int ReadProcessMemory(void *, void *, _Out_ uint8_t *, size_t, _Out_ size_t *)',
   );
   const buffer = Buffer.alloc(size);
@@ -366,7 +393,8 @@ export async function WriteProcessMemoryAsync(
     }
   }
 
-  const fn = getKernel32().func(
+  const fn = libFunc(
+    getKernel32,
     'int WriteProcessMemory(void *, void *, uint8_t *, size_t, _Out_ size_t *)',
   );
   const bytesWrittenBuf = Buffer.alloc(8);
@@ -399,7 +427,7 @@ export function VirtualQueryEx(
   // MEMORY_BASIC_INFORMATION on x64: 48 bytes
   // void* BaseAddress (8) + void* AllocationBase (8) + uint32 AllocationProtect (4) + padding (4)
   // + size_t RegionSize (8) + uint32 State (4) + uint32 Protect (4) + uint32 Type (4) + padding (4)
-  const fn = getKernel32().func('size_t VirtualQueryEx(void *, void *, _Out_ uint8_t *, size_t)');
+  const fn = libFunc(getKernel32, 'size_t VirtualQueryEx(void *, void *, _Out_ uint8_t *, size_t)');
 
   const structSize = 48;
   const buffer = Buffer.alloc(structSize);
@@ -445,7 +473,8 @@ export function VirtualProtectEx(
     }
   }
 
-  const fn = getKernel32().func(
+  const fn = libFunc(
+    getKernel32,
     'int VirtualProtectEx(void *, void *, size_t, uint32, _Out_ uint32 *)',
   );
   const oldProtectBuf = Buffer.alloc(4);
@@ -477,7 +506,7 @@ export function VirtualAllocEx(
     }
   }
 
-  const fn = getKernel32().func('void * VirtualAllocEx(void *, void *, size_t, uint32, uint32)');
+  const fn = libFunc(getKernel32, 'void * VirtualAllocEx(void *, void *, size_t, uint32, uint32)');
   return toPointerBigInt(fn(hProcess, lpAddress, BigInt(dwSize), flAllocationType, flProtect));
 }
 
@@ -500,7 +529,7 @@ export function VirtualFreeEx(
     }
   }
 
-  const fn = getKernel32().func('int VirtualFreeEx(void *, void *, size_t, uint32)');
+  const fn = libFunc(getKernel32, 'int VirtualFreeEx(void *, void *, size_t, uint32)');
   return fn(hProcess, lpAddress, BigInt(dwSize), dwFreeType) !== 0;
 }
 
@@ -512,7 +541,8 @@ export function CreateRemoteThread(
   lpStartAddress: bigint,
   lpParameter: bigint,
 ): { handle: bigint; threadId: number } {
-  const fn = getKernel32().func(
+  const fn = libFunc(
+    getKernel32,
     'void * CreateRemoteThread(void *, void *, size_t, void *, void *, uint32, _Out_ uint32 *)',
   );
   const threadIdBuf = Buffer.alloc(4);
@@ -529,13 +559,13 @@ export function CreateRemoteThread(
 
 /** Wait for a kernel object to become signalled. */
 export function WaitForSingleObject(hHandle: bigint, timeoutMs: number): number {
-  const fn = getKernel32().func('uint32 WaitForSingleObject(void *, uint32)');
+  const fn = libFunc(getKernel32, 'uint32 WaitForSingleObject(void *, uint32)');
   return fn(hHandle, timeoutMs);
 }
 
 /** Read a completed thread's 32-bit exit code. */
 export function GetExitCodeThread(hThread: bigint): { success: boolean; exitCode: number } {
-  const fn = getKernel32().func('int GetExitCodeThread(void *, _Out_ uint32 *)');
+  const fn = libFunc(getKernel32, 'int GetExitCodeThread(void *, _Out_ uint32 *)');
   const exitCodeBuf = Buffer.alloc(4);
   const success = fn(hThread, exitCodeBuf) !== 0;
   return { success, exitCode: exitCodeBuf.readUInt32LE(0) };
@@ -545,7 +575,7 @@ export function GetExitCodeThread(hThread: bigint): { success: boolean; exitCode
  * Get module handle by name
  */
 export function GetModuleHandle(lpModuleName: string | null): bigint {
-  const fn = getKernel32().func('void * GetModuleHandleA(char *)');
+  const fn = libFunc(getKernel32, 'void * GetModuleHandleA(char *)');
   return toPointerBigInt(fn(lpModuleName));
 }
 
@@ -553,7 +583,7 @@ export function GetModuleHandle(lpModuleName: string | null): bigint {
  * Get function address from module
  */
 export function GetProcAddress(hModule: bigint, lpProcName: string): bigint {
-  const fn = getKernel32().func('void * GetProcAddress(void *, char *)');
+  const fn = libFunc(getKernel32, 'void * GetProcAddress(void *, char *)');
   return toPointerBigInt(fn(hModule, lpProcName));
 }
 
@@ -561,7 +591,7 @@ export function GetProcAddress(hModule: bigint, lpProcName: string): bigint {
  * Get last error code
  */
 export function GetLastError(): number {
-  const fn = getKernel32().func('uint32 GetLastError()');
+  const fn = libFunc(getKernel32, 'uint32 GetLastError()');
   return fn();
 }
 
@@ -574,7 +604,8 @@ export function NtQueryInformationProcess(
   hProcess: bigint,
   processInformationClass: number,
 ): { status: number; debugPort: number } {
-  const fn = getNtdll().func(
+  const fn = libFunc(
+    getNtdll,
     'int32 NtQueryInformationProcess(void *, uint32, _Out_ void *, uint32, void *)',
   );
   const debugPortBuf = Buffer.alloc(8);
@@ -596,7 +627,8 @@ export function EnumProcessModules(
   hProcess: bigint,
   maxModules: number = 1024,
 ): { success: boolean; modules: bigint[]; count: number } {
-  const fn = getPsapi().func(
+  const fn = libFunc(
+    getPsapi,
     'int EnumProcessModules(void *, _Out_ void *, uint32, _Out_ uint32 *)',
   );
   const moduleBuf = Buffer.alloc(maxModules * 8);
@@ -630,7 +662,7 @@ export function GetModuleBaseName(
   hModule: bigint,
   maxSize: number = 260,
 ): string {
-  const fn = getPsapi().func('uint32 GetModuleBaseNameA(void *, void *, _Out_ char *, uint32)');
+  const fn = libFunc(getPsapi, 'uint32 GetModuleBaseNameA(void *, void *, _Out_ char *, uint32)');
   const buffer = Buffer.alloc(maxSize);
 
   fn(hProcess, hModule, buffer, maxSize);
@@ -653,7 +685,7 @@ export function GetModuleFileNameEx(
   hModule: bigint,
   maxSize: number = 32_768,
 ): string | null {
-  const fn = getPsapi().func('uint32 GetModuleFileNameExA(void *, void *, _Out_ char *, uint32)');
+  const fn = libFunc(getPsapi, 'uint32 GetModuleFileNameExA(void *, void *, _Out_ char *, uint32)');
   const buffer = Buffer.alloc(maxSize);
   const result = fn(hProcess, hModule, buffer, maxSize);
   if (typeof result !== 'number' || result <= 0) {
@@ -678,7 +710,7 @@ export function GetModuleInformation(
 ): { success: boolean; info: ModuleInfoType } {
   // MODULEINFO on x64: 24 bytes
   // void* lpBaseOfDll (8) + uint32 SizeOfImage (4) + padding (4) + void* EntryPoint (8)
-  const fn = getPsapi().func('int GetModuleInformation(void *, void *, _Out_ uint8_t *, uint32)');
+  const fn = libFunc(getPsapi, 'int GetModuleInformation(void *, void *, _Out_ uint8_t *, uint32)');
 
   const buffer = Buffer.alloc(24);
   const result = fn(hProcess, hModule, buffer, 24);
@@ -738,6 +770,10 @@ export function openProcessForMemory(pid: number, writeAccess: boolean = false):
  * Unload all loaded libraries
  */
 export function unloadLibraries(): void {
+  // Callables are bound to the handle they were declared on, so they must be
+  // dropped with it — otherwise the next call would invoke into an unloaded
+  // library.
+  declaredFuncs.clear();
   if (kernel32) {
     kernel32.unload();
     kernel32 = null;

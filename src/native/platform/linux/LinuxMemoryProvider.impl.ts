@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { parseProcMaps } from './mapsParser.js';
+import type { LinuxMemoryRegion } from './mapsParser.js';
 import type { PlatformMemoryAPI } from '../PlatformMemoryAPI.js';
 import {
   MemoryProtection,
@@ -70,6 +71,17 @@ function normalizePattern(pattern: Buffer | string): Buffer {
 class LinuxMemoryProviderImpl implements PlatformMemoryAPI {
   private readonly pid: number;
   readonly platform = 'linux';
+
+  /**
+   * Parsed /proc/<pid>/maps for the handle that produced it, or null.
+   *
+   * A region walk calls queryRegion once per region (MemoryScanner.getFilteredRegions),
+   * and each call used to re-read and re-parse the whole maps file. The snapshot is
+   * keyed by the ProcessHandle object identity, and openProcess returns a fresh
+   * object per scan, so the snapshot lives exactly as long as one scan and is
+   * replaced on the next one — it cannot outlive its scan and serve stale regions.
+   */
+  private mapsSnapshot: { handle: ProcessHandle; regions: LinuxMemoryRegion[] } | null = null;
 
   constructor(pid: number = process.pid) {
     this.pid = pid;
@@ -158,7 +170,9 @@ class LinuxMemoryProviderImpl implements PlatformMemoryAPI {
     };
   }
 
-  closeProcess(_handle: ProcessHandle): void {}
+  closeProcess(_handle: ProcessHandle): void {
+    this.mapsSnapshot = null;
+  }
 
   async readMemory(
     handle: ProcessHandle,
@@ -202,9 +216,7 @@ class LinuxMemoryProviderImpl implements PlatformMemoryAPI {
   }
 
   queryRegion(handle: ProcessHandle, address: bigint): MemoryRegionInfo | null {
-    const mapsPath = `/proc/${handle.pid}/maps`;
-    const content = fs.readFileSync(mapsPath, 'utf8');
-    const parsed = parseProcMaps(content);
+    const parsed = this.readMaps(handle);
 
     for (const region of parsed) {
       if (address >= region.start && address < region.end) {
@@ -223,6 +235,26 @@ class LinuxMemoryProviderImpl implements PlatformMemoryAPI {
   }
 
   /**
+   * Parsed /proc/<pid>/maps for a handle. A region walk calls queryRegion once per
+   * region, so re-reading and re-parsing the file per call is O(regions x maps).
+   * The snapshot is tied to the ProcessHandle object identity, which openProcess
+   * mints fresh per scan, so it is bounded to a single scan: a new handle always
+   * re-reads, and closeProcess drops it. No time-based TTL — a stale region list
+   * would cause reads of unmapped memory.
+   */
+  private readMaps(handle: ProcessHandle): LinuxMemoryRegion[] {
+    const snapshot = this.mapsSnapshot;
+    if (snapshot && snapshot.handle === handle) {
+      return snapshot.regions;
+    }
+
+    const mapsPath = `/proc/${handle.pid}/maps`;
+    const regions = parseProcMaps(fs.readFileSync(mapsPath, 'utf8'));
+    this.mapsSnapshot = { handle, regions };
+    return regions;
+  }
+
+  /**
    * Bulk region listing from /proc/<pid>/maps. Unlike queryRegion, this does
    * not stop at the first unmapped gap (address 0 is never mapped).
    */
@@ -232,8 +264,7 @@ class LinuxMemoryProviderImpl implements PlatformMemoryAPI {
     if (!Number.isInteger(handle.pid) || handle.pid <= 0) {
       throw new Error(`Invalid process pid: ${handle.pid}`);
     }
-    const mapsPath = `/proc/${handle.pid}/maps`;
-    const parsed = parseProcMaps(fs.readFileSync(mapsPath, 'utf8'));
+    const parsed = parseProcMaps(fs.readFileSync(`/proc/${handle.pid}/maps`, 'utf8'));
     return parsed.map((region) =>
       toRegionInfo({
         start: region.start,
@@ -261,6 +292,7 @@ class LinuxMemoryProviderImpl implements PlatformMemoryAPI {
     if (newProtection & MemoryProtection.Execute) linuxProt |= 0x4;
 
     remoteMprotect(handle.pid, address, size, linuxProt);
+    this.mapsSnapshot = null;
     return { oldProtection: oldProt };
   }
 
@@ -275,11 +307,13 @@ class LinuxMemoryProviderImpl implements PlatformMemoryAPI {
     if (protection & MemoryProtection.Execute) linuxProt |= 0x4;
 
     const addr = remoteMmap(handle.pid, size, linuxProt);
+    this.mapsSnapshot = null;
     return { address: addr };
   }
 
   freeMemory(handle: ProcessHandle, address: bigint, size: number): void {
     remoteMunmap(handle.pid, address, size);
+    this.mapsSnapshot = null;
   }
 
   enumerateModules(handle: ProcessHandle): ModuleInfo[] {

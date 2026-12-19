@@ -46,6 +46,24 @@ import { ToolError } from '@errors/ToolError';
  */
 const SCAN_YIELD_CHUNK_INTERVAL = 8;
 
+/**
+ * Next-scan read coalescing.
+ *
+ * A next-scan re-reads every candidate address with its own ReadProcessMemory
+ * call; with SCAN_MAX_RESULTS_PER_SCAN = 100k that is up to 100k syscalls, and
+ * the syscall/context switch — not the bytes copied — dominates the cost.
+ * Neighbouring candidates are therefore read as one block and sliced per
+ * address. The gap threshold bounds the wasted bytes: at 256 bytes of filler
+ * per merged candidate the copy is still far cheaper than a syscall, while
+ * larger holes usually mean a different allocation (and a higher chance of
+ * spanning an unmapped page). The read cap keeps buffers small and limits how
+ * many candidates a single failed block read can drag down.
+ * Any block read that fails (or returns short) falls back to per-address reads
+ * for exactly those candidates, so results stay identical.
+ */
+const NEXT_SCAN_COALESCE_MAX_GAP_BYTES = 256;
+const NEXT_SCAN_COALESCE_MAX_READ_BYTES = 64 * 1024;
+
 /** Yield to the event loop (macrotask) without a fixed delay. */
 async function yieldToEventLoop(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -230,6 +248,82 @@ export class MemoryScanner {
   /**
    * Next scan: re-read stored addresses, filter using comparator.
    */
+  private async readNextScanValues(
+    handle: ProcessHandle,
+    prevAddresses: readonly bigint[],
+    valueSize: number,
+  ): Promise<Array<Buffer | null>> {
+    // Read candidates in address order so neighbours can share one block
+    // read, but keep results indexed by the original position so the emitted
+    // address order is unchanged.
+    const order = prevAddresses
+      .map((_, index) => index)
+      .toSorted((a, b) => {
+        const x = prevAddresses[a]!;
+        const y = prevAddresses[b]!;
+        return x < y ? -1 : x > y ? 1 : a - b;
+      });
+    const current: Array<Buffer | null> = Array.from({ length: prevAddresses.length }, () => null);
+
+    const readSingle = async (addr: bigint): Promise<Buffer | null> => {
+      try {
+        return (await this.provider.readMemory(handle, addr, valueSize)).data;
+      } catch {
+        return null; // Address no longer readable
+      }
+    };
+
+    const maxGap = BigInt(NEXT_SCAN_COALESCE_MAX_GAP_BYTES);
+    const maxRead = BigInt(NEXT_SCAN_COALESCE_MAX_READ_BYTES);
+    const valueSizeBig = BigInt(valueSize);
+    let readsSinceYield = 0;
+
+    for (let i = 0; i < order.length;) {
+      const startAddr = prevAddresses[order[i]!]!;
+      let endAddr = startAddr + valueSizeBig;
+      let j = i + 1;
+      while (j < order.length) {
+        const nextAddr = prevAddresses[order[j]!]!;
+        if (nextAddr - endAddr > maxGap) break;
+        const nextEnd = nextAddr + valueSizeBig;
+        if (nextEnd - startAddr > maxRead) break;
+        endAddr = nextEnd;
+        j++;
+      }
+
+      let filled = false;
+      if (j - i > 1) {
+        const span = Number(endAddr - startAddr);
+        try {
+          const block = (await this.provider.readMemory(handle, startAddr, span)).data;
+          if (block.length >= span) {
+            for (let k = i; k < j; k++) {
+              const offset = Number(prevAddresses[order[k]!]! - startAddr);
+              current[order[k]!] = block.subarray(offset, offset + valueSize);
+            }
+            filled = true;
+          }
+        } catch {
+          // Block spans an unreadable page; fall through to per-address reads.
+        }
+      }
+      if (!filled) {
+        for (let k = i; k < j; k++) {
+          current[order[k]!] = await readSingle(prevAddresses[order[k]!]!);
+        }
+      }
+
+      readsSinceYield += j - i;
+      i = j;
+      if (readsSinceYield >= SCAN_YIELD_CHUNK_INTERVAL * 1024) {
+        readsSinceYield = 0;
+        await yieldToEventLoop();
+      }
+    }
+
+    return current;
+  }
+
   async nextScan(
     sessionId: string,
     mode: ScanCompareMode,
@@ -250,19 +344,13 @@ export class MemoryScanner {
       );
     }
 
-    // Parse target values if provided
-    let targetBuf: Buffer | null = null;
-    let target2Buf: Buffer | null = null;
-    if (value !== undefined) {
+    const parseTarget = (raw: string | undefined): Buffer | null => {
+      if (raw === undefined) return null;
       const effectiveType = valueType === 'pointer' ? 'uint64' : valueType;
-      const { patternBytes } = parsePattern(value, effectiveType);
-      targetBuf = Buffer.from(patternBytes);
-    }
-    if (value2 !== undefined) {
-      const effectiveType = valueType === 'pointer' ? 'uint64' : valueType;
-      const { patternBytes } = parsePattern(value2, effectiveType);
-      target2Buf = Buffer.from(patternBytes);
-    }
+      return Buffer.from(parsePattern(raw, effectiveType).patternBytes);
+    };
+    const targetBuf = parseTarget(value);
+    const target2Buf = parseTarget(value2);
 
     const newAddresses: bigint[] = [];
     const newValues = new Map<bigint, Buffer>();
@@ -270,41 +358,38 @@ export class MemoryScanner {
 
     const handle = this.provider.openProcess(pid, false);
     try {
-      for (const addr of prevAddresses) {
-        let currentBuf: Buffer;
-        try {
-          currentBuf = (await this.provider.readMemory(handle, addr, valueSize)).data;
-        } catch {
-          continue; // Address no longer readable
-        }
+      const current = await this.readNextScanValues(handle, prevAddresses, valueSize);
 
+      for (let index = 0; index < prevAddresses.length; index++) {
+        const currentBuf = current[index];
+        if (!currentBuf) continue; // Address no longer readable
+        const addr = prevAddresses[index]!;
         const prevBuf = previousValues.get(addr) ?? null;
 
-        if (
-          compareScanValues(
-            currentBuf,
-            prevBuf,
-            targetBuf,
-            target2Buf,
-            mode,
-            valueType,
-            delta,
-            tolerance,
-          )
-        ) {
-          newAddresses.push(addr);
-          newValues.set(addr, Buffer.from(currentBuf));
+        const matches = compareScanValues(
+          currentBuf,
+          prevBuf,
+          targetBuf,
+          target2Buf,
+          mode,
+          valueType,
+          delta,
+          tolerance,
+        );
+        if (!matches) continue;
 
-          // For changed_by_variable, compute per-address delta
-          if (mode === 'changed_by_variable' && prevBuf) {
-            const curVal = readTypedValue(currentBuf, valueType);
-            const prevVal = readTypedValue(prevBuf, valueType);
-            const diff =
-              typeof curVal === 'bigint' && typeof prevVal === 'bigint'
-                ? Number(curVal - prevVal)
-                : Number(curVal) - Number(prevVal);
-            deltasByAddress.set(addr, diff);
-          }
+        newAddresses.push(addr);
+        newValues.set(addr, Buffer.from(currentBuf));
+
+        // For changed_by_variable, compute per-address delta
+        if (mode === 'changed_by_variable' && prevBuf) {
+          const curVal = readTypedValue(currentBuf, valueType);
+          const prevVal = readTypedValue(prevBuf, valueType);
+          const diff =
+            typeof curVal === 'bigint' && typeof prevVal === 'bigint'
+              ? Number(curVal - prevVal)
+              : Number(curVal) - Number(prevVal);
+          deltasByAddress.set(addr, diff);
         }
       }
     } finally {
