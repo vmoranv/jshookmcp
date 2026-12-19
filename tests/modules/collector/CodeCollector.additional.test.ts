@@ -405,7 +405,7 @@ describe('CodeCollector – additional coverage', () => {
       expect(pages).toEqual([]);
     });
 
-    it('returns page metadata', async () => {
+    it('reads page titles from adapters without CDP target IDs', async () => {
       const target = createTargetMock(testUrls.TEST_URLS.root);
       const browser = createBrowserMock();
       browser.targets.mockReturnValue([target]);
@@ -419,8 +419,72 @@ describe('CodeCollector – additional coverage', () => {
       expect(pages[0]).toMatchObject({
         index: 0,
         url: testUrls.TEST_URLS.root,
-        title: '',
+        title: 'Example',
       });
+    });
+
+    it('matches titles by target ID even for duplicate URLs and reversed CDP order', async () => {
+      const first = { ...createTargetMock(), _targetId: 'first' };
+      const second = { ...createTargetMock(), _targetId: 'second' };
+      const browser = createBrowserMock();
+      browser.targets.mockReturnValue([first, second]);
+      mocks.launch.mockResolvedValue(browser);
+      const collector = new TestCodeCollector({ headless: true, timeout: 1000 } as PuppeteerConfig);
+      await collector.init();
+      const tabs = vi.spyOn(collector, 'listCdpTargets').mockResolvedValue([
+        { targetId: 'second', type: 'page', url: TEST_URLS.root, title: 'Second', attached: true },
+        { targetId: 'first', type: 'page', url: TEST_URLS.root, title: 'First', attached: true },
+      ]);
+
+      expect(await collector.listPages()).toEqual([
+        { index: 0, url: TEST_URLS.root, title: 'First' },
+        { index: 1, url: TEST_URLS.root, title: 'Second' },
+      ]);
+      expect(first.page).not.toHaveBeenCalled();
+      expect(second.page).not.toHaveBeenCalled();
+
+      await collector.selectPage(1);
+      expect(tabs).toHaveBeenCalledExactlyOnceWith({ type: 'page', discoverOOPIF: false });
+      expect(first.page).not.toHaveBeenCalled();
+      expect(second.page).toHaveBeenCalledOnce();
+    });
+
+    it('keeps tab indexes and URLs when the browser cannot list CDP titles', async () => {
+      const target = { ...createTargetMock(), _targetId: 'closed' };
+      const browser = createBrowserMock();
+      browser.targets.mockReturnValue([target]);
+      mocks.launch.mockResolvedValue(browser);
+      const collector = new TestCodeCollector({ headless: true, timeout: 1000 } as PuppeteerConfig);
+      await collector.init();
+      vi.spyOn(collector, 'listCdpTargets').mockRejectedValue(new Error('Session closed'));
+
+      expect(await collector.listPages()).toEqual([{ index: 0, url: TEST_URLS.root, title: '' }]);
+      expect(target.page).not.toHaveBeenCalled();
+    });
+
+    it('does not let a stalled or closed adapter page hide other tabs', async () => {
+      const stalled = createTargetMock();
+      stalled.page.mockReturnValue(new Promise(() => {}));
+      const closed = createTargetMock();
+      closed.page.mockRejectedValue(new Error('Page closed'));
+      const browser = createBrowserMock();
+      browser.targets.mockReturnValue([stalled, closed, createTargetMock()]);
+      mocks.launch.mockResolvedValue(browser);
+      const collector = new TestCodeCollector({ headless: true, timeout: 1000 } as PuppeteerConfig);
+      await collector.init();
+
+      vi.useFakeTimers();
+      try {
+        const pages = collector.listPages();
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(await pages).toEqual([
+          { index: 0, url: TEST_URLS.root, title: '' },
+          { index: 1, url: TEST_URLS.root, title: '' },
+          { index: 2, url: TEST_URLS.root, title: 'Example' },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

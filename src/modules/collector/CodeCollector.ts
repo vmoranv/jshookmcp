@@ -72,6 +72,27 @@ interface CollectionScope {
 
 const DEFAULT_COLLECTION_SCOPE = 'default';
 const MAX_COLLECTION_SCOPES = 256;
+const TAB_TITLE_TIMEOUT_MS = 1500;
+
+/** 关闭或无响应的标签页不应阻塞其他标签的枚举和切换。 */
+async function readTabTitles<T>(read: () => Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Tab title lookup timed out'));
+        }, TAB_TITLE_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (error) {
+    logger.debug('Failed to read tab title metadata:', error);
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function chromeConnectRequestKey(endpointOrOptions: string | ChromeConnectOptions): string {
   if (typeof endpointOrOptions === 'string') {
@@ -398,17 +419,31 @@ export class CodeCollector {
     return urlMatch?.index ?? null;
   }
   async listPages(): Promise<Array<{ index: number; url: string; title: string }>> {
-    this.lifecycleManager.touch();
-    const browser = this.lifecycleManager.getBrowser();
-    if (!browser) {
-      return [];
-    }
     const targets = this.getPageTargets();
-    return targets.map((target, index) => ({
-      index,
-      url: target.url(),
-      title: '',
-    }));
+    // Puppeteer 的 CDP 目标带有内部 ID，相同网址的标签也可据此区分。
+    // 在浏览器端批量读取标题，避免逐个唤醒可能卡住的 WebGL 页面。
+    const entries = targets.map((target) => {
+      const id: unknown = Reflect.get(target, '_targetId');
+      return { target, id: typeof id === 'string' ? id : null };
+    });
+    const titles = new Map<string, string>();
+    if (entries.some(({ id }) => id)) {
+      const tabs = await readTabTitles(
+        () => this.listCdpTargets({ type: 'page', discoverOOPIF: false }),
+        [],
+      );
+      for (const tab of tabs) titles.set(tab.targetId, tab.title);
+    }
+
+    return Promise.all(
+      entries.map(async ({ target, id }, index) => {
+        // Playwright 适配器不暴露 CDP 目标 ID，其页面句柄可以直接读取标题。
+        const title = id
+          ? (titles.get(id) ?? '')
+          : await readTabTitles(async () => (await target.page())?.title() ?? '', '');
+        return { index, url: target.url(), title };
+      }),
+    );
   }
   async listResolvedPages(timeoutMs = 1500): Promise<ResolvedPageDescriptor[]> {
     this.lifecycleManager.touch();
@@ -490,15 +525,11 @@ export class CodeCollector {
     if (!browser) {
       throw new Error('Browser not connected');
     }
-    const pages = await this.listPages();
-    if (index < 0 || index >= pages.length) {
-      throw new Error(`Page index ${index} out of range (0-${pages.length - 1})`);
-    }
-
-    // `pages` is an earlier snapshot than the target list; a tab can close in
-    // between, so validate the fresh target instead of non-null asserting an
-    // undefined entry into resolvePageTargetHandle().
+    // 同一份快照完成下标校验与目标选择，避免切页时重复查询所有标签的标题。
     const pageTargets = this.getPageTargets();
+    if (index < 0 || index >= pageTargets.length) {
+      throw new Error(`Page index ${index} out of range (0-${pageTargets.length - 1})`);
+    }
     const pageTarget = pageTargets[index];
     if (!pageTarget) {
       throw new Error(`Page index ${index} is no longer valid (the tab may have closed)`);
@@ -515,9 +546,7 @@ export class CodeCollector {
         pageTarget,
         8000, // 8s timeout — WebGL tabs typically hang, this lets us fail fast
       );
-      logger.info(
-        `Active page index set to ${index}: ${pages[index]?.url ?? pageTarget.url()} (cached)`,
-      );
+      logger.info(`Active page index set to ${index}: ${pageTarget.url()} (cached)`);
     } catch (error) {
       // WebGL / game tabs: resolvePageTargetHandle times out. Leave cache null
       // so getActivePage() falls through to the lazy path (which will also timeout,
