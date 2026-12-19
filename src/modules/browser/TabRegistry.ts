@@ -303,7 +303,8 @@ export class TabRegistry<PageLike = unknown> {
     if (this.pendingTitleReads.has(handle)) return;
 
     const title = await this.readPageTitle(handle, page);
-    if (title === null || entry.stale || entry.meta.url !== url) return;
+    const currentEntry = this.currentPageId ? this.tabsById.get(this.currentPageId) : null;
+    if (title === null || currentEntry !== entry || entry.meta.url !== url) return;
 
     let currentUrl: string;
     try {
