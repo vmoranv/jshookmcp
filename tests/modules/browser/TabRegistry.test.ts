@@ -125,6 +125,149 @@ describe('TabRegistry', () => {
     expect(registry.getSharedContext('token')).toEqual({ value: null, found: false });
   });
 
+  it('drops the previous title while navigating and retries a failed title read', async () => {
+    const registry = new TabRegistry();
+    const page = {
+      url: () => TEST_URLS.b,
+      title: vi.fn(async () => 'B').mockRejectedValueOnce(new Error('Context destroyed')),
+    };
+    const pageId = registry.registerPage(page, { index: 1, url: TEST_URLS.a, title: 'A' });
+    registry.setCurrentPageId(pageId);
+
+    await registry.refreshCurrentPageMeta();
+    expect(registry.getContextMeta()).toEqual({ pageId, tabIndex: 1, url: TEST_URLS.b, title: '' });
+    await registry.refreshCurrentPageMeta();
+    expect(registry.getContextMeta().title).toBe('B');
+  });
+
+  it('waits for the new route title before caching it after navigation', async () => {
+    const registry = new TabRegistry();
+    const page = {
+      url: () => TEST_URLS.b,
+      title: vi
+        .fn(async () => 'A')
+        .mockResolvedValueOnce('A')
+        .mockResolvedValueOnce('B'),
+    };
+    const pageId = registry.registerPage(page, { index: 0, url: TEST_URLS.a, title: 'A' });
+    registry.setCurrentPageId(pageId);
+
+    await registry.refreshCurrentPageMeta();
+    expect(registry.getContextMeta()).toEqual({
+      pageId,
+      tabIndex: 0,
+      url: TEST_URLS.b,
+      title: '',
+    });
+    await registry.refreshCurrentPageMeta();
+    expect(registry.getContextMeta().title).toBe('B');
+  });
+
+  it('keeps the latest URL when navigation completes during the title read', async () => {
+    const registry = new TabRegistry();
+    const pending = Promise.withResolvers<string>();
+    let currentUrl = TEST_URLS.b;
+    const page = { url: () => currentUrl, title: () => pending.promise };
+    const pageId = registry.registerPage(page, { index: 0, url: TEST_URLS.a, title: 'A' });
+    registry.setCurrentPageId(pageId);
+
+    const refresh = registry.refreshCurrentPageMeta();
+    currentUrl = TEST_URLS.c;
+    pending.resolve('B');
+    await refresh;
+
+    expect(registry.getContextMeta()).toEqual({
+      pageId,
+      tabIndex: 0,
+      url: TEST_URLS.c,
+      title: '',
+    });
+  });
+
+  it('does not start another title read while a timed-out read is still pending', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new TabRegistry();
+      const pending = Promise.withResolvers<string>();
+      const page = { url: () => TEST_URLS.b, title: vi.fn(() => pending.promise) };
+      const pageId = registry.registerPage(page, { index: 0, url: TEST_URLS.a, title: 'A' });
+      registry.setCurrentPageId(pageId);
+
+      const first = registry.refreshCurrentPageMeta();
+      await vi.advanceTimersByTimeAsync(500);
+      await first;
+      expect(registry.getContextMeta().title).toBe('');
+      expect(page.title).toHaveBeenCalledTimes(1);
+
+      const blocked = registry.refreshCurrentPageMeta();
+      await blocked;
+      expect(page.title).toHaveBeenCalledTimes(1);
+
+      pending.resolve('B');
+      await pending.promise;
+      await registry.refreshCurrentPageMeta();
+      expect(registry.getContextMeta().title).toBe('B');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds title lookup and ignores late results after another navigation', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new TabRegistry();
+      const pending = Promise.withResolvers<string>();
+      const page = { url: () => TEST_URLS.b, title: () => pending.promise };
+      const pageId = registry.registerPage(page, { index: 0, url: TEST_URLS.a, title: 'A' });
+      registry.setCurrentPageId(pageId);
+      const refresh = registry.refreshCurrentPageMeta();
+      await vi.advanceTimersByTimeAsync(500);
+      await refresh;
+      expect(registry.getContextMeta().title).toBe('');
+      registry.upsertPage(page, { url: TEST_URLS.root, title: 'Home' });
+      pending.resolve('B');
+      await pending.promise;
+      expect(registry.getContextMeta().title).toBe('Home');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes the title even when the page URL is unchanged', async () => {
+    const registry = new TabRegistry();
+    const page = { url: () => TEST_URLS.a, title: vi.fn(async () => 'Updated') };
+    const pageId = registry.registerPage(page, { index: 0, url: TEST_URLS.a, title: 'Initial' });
+    registry.setCurrentPageId(pageId);
+
+    await registry.refreshCurrentPageMeta();
+    expect(registry.getContextMeta()).toEqual({
+      pageId,
+      tabIndex: 0,
+      url: TEST_URLS.a,
+      title: 'Updated',
+    });
+  });
+
+  it('clears cached metadata when the current page URL cannot be read', async () => {
+    const registry = new TabRegistry();
+    const page = {
+      url: vi.fn(() => {
+        throw new Error('Target closed');
+      }),
+      title: vi.fn(async () => 'Old'),
+    };
+    const pageId = registry.registerPage(page, { index: 0, url: TEST_URLS.a, title: 'Old' });
+    registry.setCurrentPageId(pageId);
+
+    await registry.refreshCurrentPageMeta();
+    expect(registry.getContextMeta()).toEqual({
+      pageId,
+      tabIndex: 0,
+      url: '',
+      title: '',
+    });
+  });
+
   it('upserts current page metadata without changing the stable page id', () => {
     const registry = new TabRegistry<object>();
     const page = {};

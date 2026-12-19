@@ -1216,6 +1216,45 @@ describe('MCPServer', () => {
     expect(bodyB._tabContext).toMatchObject({ url: TEST_URLS.b, tabIndex: 1 });
   });
 
+  it('refreshes the current tab after a delayed navigation triggered by a click', async () => {
+    const server = new MCPServer(baseConfig) as any;
+    const coordinator = server.getDomainInstance(
+      'browserSessionCoordinator',
+    ) as BrowserSessionCoordinator;
+    server.handlerDeps.browserHandlers = {
+      getTabRegistry: () => coordinator.getTabRegistry(coordinator.getCurrentSessionId()),
+    };
+    const sessionId = 'click-session';
+    const registry = coordinator.getTabRegistry(sessionId);
+    const page = { url: vi.fn(() => TEST_URLS.a), title: vi.fn(async () => 'B') };
+    const pageId = registry.registerPage(page, { index: 2, url: TEST_URLS.a, title: 'A' });
+    registry.setCurrentPageId(pageId);
+    server.router.execute = vi.fn().mockImplementation(async () => ({
+      content: [{ type: 'text', text: '{"success":true}' }],
+    }));
+    const args = { _meta: { sessionId } };
+
+    await server.executeToolWithTracking('page_click', args);
+    expect(page.title).toHaveBeenCalledTimes(1);
+    // 模拟点击返回后才完成的同标签页跳转。
+    page.url.mockReturnValue(TEST_URLS.b);
+    const response = await server.executeToolWithTracking('page_wait_for_selector', args);
+    expect(JSON.parse(response.content[0].text)._tabContext).toEqual({
+      url: TEST_URLS.b,
+      title: '',
+      tabIndex: 2,
+      pageId,
+    });
+    const confirmResponse = await server.executeToolWithTracking('page_evaluate', args);
+    expect(JSON.parse(confirmResponse.content[0].text)._tabContext).toEqual({
+      url: TEST_URLS.b,
+      title: 'B',
+      tabIndex: 2,
+      pageId,
+    });
+    expect(page.title).toHaveBeenCalledTimes(3);
+  });
+
   it('registerCaches catches errors from createCacheAdapters and logs them', async () => {
     const server = new MCPServer(baseConfig) as any;
     server.collector = { getCache: vi.fn(), getCompressor: vi.fn() };

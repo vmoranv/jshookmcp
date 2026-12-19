@@ -1149,6 +1149,13 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
                   parseBrowserSessionSnapshot(response),
                 );
               }
+              if (
+                browserCoordinator &&
+                !response.isError &&
+                ctx.contextGuard.isContextSensitive(name)
+              ) {
+                await browserCoordinator.getTabRegistry(sessionId).refreshCurrentPageMeta();
+              }
               ctx.contextGuard.recordCall(name);
               const enrichedResponse = ctx.contextGuard.enrichResponse(name, response);
               handlerReturned = true;
