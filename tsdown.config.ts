@@ -14,6 +14,7 @@ export default defineConfig(async () => ({
   format: 'esm' as const,
   clean: true,
   dts: false,
+  suppressWarnings: [/TypeScript Go is experimental/],
   minify: true,
   plugins: analyzeEnabled
     ? [

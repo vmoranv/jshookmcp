@@ -11,4 +11,5 @@ export default defineConfig({
   target: 'node20.19.0',
   clean: true,
   dts: true,
+  suppressWarnings: [/TypeScript Go is experimental/],
 });
