@@ -307,18 +307,26 @@ export class NativeBridgeHandlers {
     const backend = (args.backend as string) || 'all';
     const results: Record<string, unknown>[] = [];
 
+    // The backends are fully independent, and each checkBridgeHealth costs two
+    // sequential fetches (/health then /capabilities). Awaiting them one at a
+    // time made backend:'all' up to 8 * NATIVE_BRIDGE_TIMEOUT_MS (120 s) of
+    // serial waiting; Promise.all keeps the worst case at 2 * timeout while
+    // preserving the ghidra → ida → rizin → binaryninja result order.
+    const probes: Promise<Record<string, unknown>>[] = [];
     if (backend === 'ghidra' || backend === 'all') {
-      results.push(await checkBridgeHealth(this.getGhidraEndpoint(args), 'ghidra'));
+      probes.push(checkBridgeHealth(this.getGhidraEndpoint(args), 'ghidra'));
     }
     if (backend === 'ida' || backend === 'all') {
-      results.push(await checkBridgeHealth(this.getIdaEndpoint(args), 'ida'));
+      probes.push(checkBridgeHealth(this.getIdaEndpoint(args), 'ida'));
     }
     if (backend === 'rizin' || backend === 'all') {
-      results.push(await checkBridgeHealth(this.getRizinEndpoint(args), 'rizin'));
+      probes.push(checkBridgeHealth(this.getRizinEndpoint(args), 'rizin'));
     }
     if (backend === 'binaryninja' || backend === 'all') {
-      results.push(await checkBridgeHealth(this.getBinaryNinjaEndpoint(args), 'binaryninja'));
+      probes.push(checkBridgeHealth(this.getBinaryNinjaEndpoint(args), 'binaryninja'));
     }
+
+    results.push(...(await Promise.all(probes)));
 
     return asJsonResponse({
       success: true,

@@ -95,12 +95,13 @@ export class EvidenceHandlers {
       return asTextResponse(md);
     }
 
-    const danglingNoInbound = snapshot.nodes.filter(
-      (n) => snapshot.edges.filter((e) => e.target === n.id).length === 0,
-    );
-    const danglingNoOutbound = snapshot.nodes.filter(
-      (n) => snapshot.edges.filter((e) => e.source === n.id).length === 0,
-    );
+    // Build the inbound/outbound endpoint sets once: the previous per-node
+    // `snapshot.edges.filter(...)` rescans the whole edge array for every node,
+    // which is O(nodes × edges) on graphs capped at 100k/100k.
+    const inboundTargets = new Set(snapshot.edges.map((e) => e.target));
+    const outboundSources = new Set(snapshot.edges.map((e) => e.source));
+    const danglingNoInbound = snapshot.nodes.filter((n) => !inboundTargets.has(n.id));
+    const danglingNoOutbound = snapshot.nodes.filter((n) => !outboundSources.has(n.id));
     const lowConfidenceEdges = snapshot.edges.filter(
       (e) => e.metadata && typeof e.metadata.confidence === 'number' && e.metadata.confidence < 0.3,
     );

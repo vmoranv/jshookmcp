@@ -81,8 +81,9 @@ export class TlsInspectorTlsHandlers extends TlsInspectorBaseHandlers {
 
   async handleTlsKeylogParse(args: Record<string, unknown>): Promise<unknown> {
     const path = argString(args, 'path') ?? null;
-    const entries = this.keyLogExtractor.parseKeyLog(path ?? undefined);
-    const summary = this.keyLogExtractor.summarizeKeyLog(path ?? undefined);
+    // Parse once: the previous pair of calls read and re-parsed the keylog twice.
+    const entries = await this.keyLogExtractor.parseKeyLog(path ?? undefined);
+    const summary = this.keyLogExtractor.summarizeKeyLog(entries);
 
     return {
       path: path ?? this.keyLogExtractor.getKeyLogFilePath(),
@@ -136,8 +137,9 @@ export class TlsInspectorTlsHandlers extends TlsInspectorBaseHandlers {
       // File path: parse fresh, then borrow the class summarize for firstSeen/
       // lastSeen (the temporal window is the only datum the standalone helper
       // does not compute). cachedEntries is now populated for later lookup.
-      entries = this.keyLogExtractor.parseKeyLog(path ?? undefined);
-      const temporal = this.keyLogExtractor.summarizeKeyLog(path ?? undefined);
+      // Derived from the SAME entries so the file is not read and re-parsed twice.
+      entries = await this.keyLogExtractor.parseKeyLog(path ?? undefined);
+      const temporal = this.keyLogExtractor.summarizeKeyLog(entries);
       firstSeen = temporal.firstSeen;
       lastSeen = temporal.lastSeen;
     }
@@ -168,7 +170,8 @@ export class TlsInspectorTlsHandlers extends TlsInspectorBaseHandlers {
       return { ok: true, clientRandom: normalizeHex(clientRandom), secret: cached };
     }
 
-    const secret = lookupSecretEntry(this.keyLogExtractor.parseKeyLog(), clientRandom, label);
+    // Index miss: parse once (async) and apply the label-aware helper.
+    const secret = lookupSecretEntry(await this.keyLogExtractor.parseKeyLog(), clientRandom, label);
     return {
       ok: secret !== null,
       clientRandom: normalizeHex(clientRandom),

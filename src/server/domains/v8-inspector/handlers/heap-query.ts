@@ -72,6 +72,20 @@ interface PathQueueItem {
   visited: Set<number>;
 }
 
+/**
+ * Parsed-parser cache keyed by the snapshot's `chunks` array identity.
+ *
+ * Bounded by construction: a WeakMap entry dies with the array it is keyed on,
+ * and that array is only ever reachable from the snapshot cache entry. When
+ * `enforceSnapshotCacheRetention` / `enforceSnapshotRetention` / release evict a
+ * snapshot, its chunks array becomes unreachable and the parsed parser goes with
+ * it — so a cached parser can never outlive its snapshot or exceed the cache's
+ * count/byte budget. `heap-snapshot.ts` re-`set`s an entry after persistence
+ * with a spread that keeps the same `chunks` reference, so the cache survives
+ * that refresh.
+ */
+const parserCache = new WeakMap<string[], HeapSnapshotParserType>();
+
 async function loadSnapshot(snapshotId: string): Promise<LoadedSnapshot> {
   const snapshot = getSnapshot(snapshotId);
   if (!snapshot) {
@@ -80,9 +94,13 @@ async function loadSnapshot(snapshotId: string): Promise<LoadedSnapshot> {
     });
   }
 
-  const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
-  const parser = new HeapSnapshotParser();
-  parser.feedChunk(snapshot.chunks);
+  let parser = parserCache.get(snapshot.chunks);
+  if (!parser) {
+    const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
+    parser = new HeapSnapshotParser();
+    parser.feedChunk(snapshot.chunks);
+    parserCache.set(snapshot.chunks, parser);
+  }
   return { parser, nodes: parser.parseNodes(), edges: parser.parseEdges() };
 }
 

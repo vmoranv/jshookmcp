@@ -158,104 +158,32 @@ function isRegexOpener(code: string, pos: number): boolean {
   );
 }
 
-/** Mutable scanner state shared by the state-machine step functions. */
-interface LexicalScanState {
-  inStr: "'" | '"' | '`' | null;
-  inBlockComment: boolean;
-  inLineComment: boolean;
-  inRegex: boolean;
-}
+/**
+ * One-entry memo of the last protected-range computation, so several rules in
+ * a pass that all see the same string share one Babel parse. Keyed by string
+ * value, so a mutated output never matches a stale entry. `parsed` records
+ * whether Babel produced the ranges or {@link collectProtectedRangesLexical}
+ * did.
+ */
+let lastRangeParse: { code: string; ranges: ProtectedRange[]; parsed: boolean } | null = null;
 
-function insideStringLiteralOrComment(code: string, offset: number): boolean {
-  const st: LexicalScanState = {
-    inStr: null,
-    inBlockComment: false,
-    inLineComment: false,
-    inRegex: false,
+/**
+ * The single protected-range authority for a code string: Babel ranges when it
+ * parses, otherwise the lexical scan. Both callers below go through here, so
+ * unparseable code gets identical protected ranges in every pass.
+ */
+function resolveProtectedRanges(code: string): { ranges: ProtectedRange[]; parsed: boolean } {
+  if (lastRangeParse?.code === code) {
+    return lastRangeParse;
+  }
+  const astRanges = collectProtectedRangesWithAst(code);
+  const entry = {
+    code,
+    ranges: mergeProtectedRanges(astRanges ?? collectProtectedRangesLexical(code)),
+    parsed: astRanges !== null,
   };
-
-  let index = 0;
-  while (index < offset) {
-    index = stepLexicalScan(code, offset, index, st);
-  }
-
-  return st.inStr !== null || st.inBlockComment || st.inLineComment || st.inRegex;
-}
-
-/** Advance `index` past a regex body + flags; returns the new index. */
-function skipRegexBody(code: string, offset: number, index: number): number {
-  index++;
-  while (index < offset && /[gimsuy]/.test(code[index]!)) {
-    index++;
-  }
-  return index;
-}
-
-/** Advance `index` past a regex character class ([...]); returns the new index. */
-function skipRegexClass(code: string, offset: number, index: number): number {
-  index++;
-  while (index < offset && code[index] !== ']') {
-    if (code[index] === '\\') {
-      index++;
-    }
-    index++;
-  }
-  return index;
-}
-
-/** One state-machine step of the lexical scanner (comment/string/regex). */
-function stepLexicalScan(
-  code: string,
-  offset: number,
-  index: number,
-  st: LexicalScanState,
-): number {
-  const char = code[index]!;
-  if (st.inBlockComment) {
-    if (char === '*' && code[index + 1] === '/') {
-      st.inBlockComment = false;
-      return index + 2;
-    }
-    return index + 1;
-  }
-  if (st.inLineComment) {
-    if (char === '\n') {
-      st.inLineComment = false;
-    }
-    return index + 1;
-  }
-  if (st.inRegex) {
-    if (char === '\\') return index + 2;
-    if (char === '/') {
-      st.inRegex = false;
-      return skipRegexBody(code, offset, index);
-    }
-    if (char === '[') return skipRegexClass(code, offset, index);
-    return index + 1;
-  }
-  if (st.inStr) {
-    if (char === '\\') return index + 2;
-    if (char === st.inStr) {
-      st.inStr = null;
-    }
-    return index + 1;
-  }
-  if (char === '/' && code[index + 1] === '/') {
-    st.inLineComment = true;
-    return index + 2;
-  }
-  if (char === '/' && code[index + 1] === '*') {
-    st.inBlockComment = true;
-    return index + 2;
-  }
-  if (char === '/' && isRegexOpener(code, index)) {
-    st.inRegex = true;
-    return index + 1;
-  }
-  if (char === "'" || char === '"' || char === '`') {
-    st.inStr = char;
-  }
-  return index + 1;
+  lastRangeParse = entry;
+  return entry;
 }
 
 /**
@@ -280,10 +208,11 @@ function isOffsetInRanges(offset: number, ranges: ProtectedRange[]): boolean {
 }
 
 /**
- * Single-pass lexical fallback for {@link createProtectedRangeResolver} when
- * Babel parsing fails. Records string/comment/regex ranges in one O(n) scan so
- * `isProtected` can binary-search them instead of re-running the O(n) scanner
- * per match. Mirrors the state machine in {@link insideStringLiteralOrComment}.
+ * Single-pass lexical fallback used when Babel parsing fails. Records
+ * string/comment/regex ranges in one O(n) scan so `isProtected` can
+ * binary-search them instead of re-running an O(n) scanner per match. This is
+ * the only parse-failure scanner: it uses start-inclusive, half-open ranges
+ * (`start <= offset < end`), the same semantics as the Babel ranges.
  */
 /** Line comment: `//` through the newline (exclusive) or EOF. */
 function scanLineCommentRange(code: string, length: number, start: number): ProtectedRange {
@@ -401,6 +330,11 @@ export interface ProtectedRangeResolver {
   getRanges(): ProtectedRange[];
   /** Whether `offset` falls inside a protected range (binary search). */
   isProtected(offset: number): boolean;
+  /**
+   * Whether Babel produced these ranges. False means they came from the
+   * lexical scan, which selects the per-match application path.
+   */
+  readonly parsed?: boolean;
 }
 
 /**
@@ -410,28 +344,29 @@ export interface ProtectedRangeResolver {
  * On Babel parse failure, falls back to a single lexical scan so `isProtected`
  * stays O(log n) instead of re-running the O(n) scanner per match.
  *
- * BEHAVIOR CHANGE: before the resolver, Babel parse failure was handled by the
- * per-match `insideStringLiteralOrComment` scanner in the
- * `replaceOutsideProtectedRanges` `protectedRanges === null` branch. With the
- * resolver, parse failure routes through `collectProtectedRangesLexical`, so
- * `getRanges()` is never null and that per-match branch is bypassed for
- * source-matching code. The two scanners are intended to be equivalent but are
- * distinct implementations. Secondary: the resolver's ranges only apply while
- * `resolver.source === code` (see {@link replaceOutsideProtectedRanges}); after
- * the first pass mutates the output, later passes re-parse, and if that parse
- * also fails they fall back to `insideStringLiteralOrComment` — so unparseable
- * code mixes the two scanners across passes.
+ * UNIFIED BEHAVIOR: there is now exactly one parse-failure scanner
+ * ({@link collectProtectedRangesLexical}), shared by the resolver and by
+ * {@link replaceOutsideProtectedRanges}. The former per-match
+ * `insideStringLiteralOrComment` state machine was removed: it disagreed with
+ * the range scanner on 19 of 21 probed inputs (it was start-EXCLUSIVE, so the
+ * opening delimiter of every string, template, regex and block comment was
+ * unprotected, and it treated the newline ending a line comment as still
+ * inside it). Unparseable code therefore gets identical protected ranges in
+ * every pass instead of mixing two implementations.
+ *
+ * Application still differs by parseability, because it must: parsed code is
+ * rewritten by slicing around the ranges (a match spanning a range is split and
+ * dropped), while unparseable code skips a match when its START offset is
+ * protected (so `name('0x1')` is still resolved even though it spans a string).
+ * Both now read the same ranges from the same scanner.
  */
 export function createProtectedRangeResolver(code: string): ProtectedRangeResolver {
-  let ranges = collectProtectedRangesWithAst(code);
-  if (ranges === null) {
-    ranges = collectProtectedRangesLexical(code);
-  }
-  const merged = mergeProtectedRanges(ranges);
+  const { ranges, parsed } = resolveProtectedRanges(code);
   return {
     source: code,
-    getRanges: () => merged,
-    isProtected: (offset) => isOffsetInRanges(offset, merged),
+    parsed,
+    getRanges: () => ranges,
+    isProtected: (offset) => isOffsetInRanges(offset, ranges),
   };
 }
 
@@ -447,20 +382,19 @@ export function replaceOutsideProtectedRanges(
       : input.replace(cloneRegex(pattern), replacement);
   // Reuse the resolver's ranges only when they were computed from this exact
   // code string; a mutated output has shifted offsets and must be re-parsed.
-  // BEHAVIOR CHANGE: a source-matching resolver uses its precomputed ranges
-  // (lexical when the parse failed), while the re-parse / no-resolver path on
-  // parse failure uses the per-match `insideStringLiteralOrComment` scanner —
-  // see {@link createProtectedRangeResolver}.
-  const protectedRanges =
+  // The re-parse goes through the same memoized authority, so N rules in a pass
+  // that see one string share a single parse.
+  const resolved =
     resolver && resolver.source === code
-      ? resolver.getRanges()
-      : collectProtectedRangesWithAst(code);
+      ? { ranges: resolver.getRanges(), parsed: resolver.parsed !== false }
+      : resolveProtectedRanges(code);
+  const protectedRanges = resolved.ranges;
 
-  if (protectedRanges === null) {
+  if (!resolved.parsed) {
     return code.replace(cloneRegex(pattern), (...args: unknown[]) => {
       const fullMatch = typeof args[0] === 'string' ? args[0] : '';
       const offset = getReplaceCallbackOffset(args);
-      if (offset !== null && insideStringLiteralOrComment(code, offset)) {
+      if (offset !== null && isOffsetInRanges(offset, protectedRanges)) {
         return fullMatch;
       }
       return typeof replacement === 'string'

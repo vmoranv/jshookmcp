@@ -410,18 +410,21 @@ export class CrossDomainHandlers {
         // (request→initiator). We iterate the snapshot edges to find
         // the matching network-initiated-by edges just created.
         const snapshot = this.evidenceBridge.exportGraph();
+        // Index the freshly-created network-initiated-by edges by requestId
+        // once. Filtering the whole edge array per correlation was O(N × E)
+        // (e.g. 500 requests × 100k edges); the Map keeps it O(N + E) while
+        // preserving edge order within each requestId bucket.
+        const initiatedByRequestId = new Map<string, typeof snapshot.edges>();
+        for (const edge of snapshot.edges) {
+          if (edge.type !== 'network-initiated-by' || !edge.metadata) continue;
+          const requestId = edge.metadata['requestId'];
+          if (typeof requestId !== 'string') continue;
+          const bucket = initiatedByRequestId.get(requestId);
+          if (bucket) bucket.push(edge);
+          else initiatedByRequestId.set(requestId, [edge]);
+        }
         for (const corr of netV8Result.correlations) {
-          const matchingEdges = snapshot.edges.filter(
-            (e: {
-              type: string;
-              metadata?: Record<string, unknown>;
-              source: string;
-              target: string;
-            }) =>
-              e.type === 'network-initiated-by' &&
-              e.metadata &&
-              (e.metadata as Record<string, unknown>)['requestId'] === corr.requestId,
-          );
+          const matchingEdges = initiatedByRequestId.get(corr.requestId) ?? [];
           for (const edge of matchingEdges) {
             this.evidenceBridge
               .getGraph()
@@ -468,6 +471,14 @@ export class CrossDomainHandlers {
 
     let nodes: EvidenceNode[];
     let chainDirection: 'forward' | 'backward' | undefined;
+    // A single snapshot serves both the node_type/metadata lookups and the
+    // edge filter below. Re-exporting the whole graph per read is O(graph)
+    // each time; queries never mutate the graph, so one export is exact.
+    let snapshot: EvidenceGraphSnapshot | undefined;
+    const getSnapshot = (): EvidenceGraphSnapshot => {
+      snapshot ??= this.evidenceBridge.exportGraph();
+      return snapshot;
+    };
     switch (queryType) {
       case 'network_url':
         requireQueryValue(queryType, value);
@@ -493,10 +504,10 @@ export class CrossDomainHandlers {
       }
       case 'node_type':
         requireQueryValue(queryType, value);
-        nodes = this.evidenceBridge.exportGraph().nodes.filter((node) => node.type === value);
+        nodes = getSnapshot().nodes.filter((node) => node.type === value);
         break;
       case 'metadata':
-        nodes = queryNodesByMetadata(this.evidenceBridge.exportGraph().nodes, args);
+        nodes = queryNodesByMetadata(getSnapshot().nodes, args);
         break;
       case 'chain':
         requireQueryValue(queryType, value);
@@ -512,9 +523,9 @@ export class CrossDomainHandlers {
     const total = nodes.length;
     const returnedNodes = nodes.slice(0, limit);
     const returnedNodeIds = new Set(returnedNodes.map((node) => node.id));
-    const edges = this.evidenceBridge
-      .exportGraph()
-      .edges.filter((edge) => returnedNodeIds.has(edge.source) && returnedNodeIds.has(edge.target));
+    const edges = getSnapshot().edges.filter(
+      (edge) => returnedNodeIds.has(edge.source) && returnedNodeIds.has(edge.target),
+    );
 
     return asJsonResponse({
       query: {

@@ -10,6 +10,7 @@ import {
   enumerateFieldsViaIntrospection,
   postGraphqlJson,
   type GraphqlErrorPayload,
+  type GraphqlJsonResponse,
 } from '@server/domains/graphql/handlers/schema-enum.helpers';
 
 const FIELD_SUGGESTION_RE =
@@ -133,56 +134,84 @@ export class SchemaEnumHandlers {
 
       const queue: Array<{ path: string[]; depth: number; typeName: string }> = [];
       const discovered = new Map<string, string[]>();
+      // Keys are reserved synchronously at enqueue time (no await in between),
+      // so a concurrent worker can never enqueue the same path twice.
+      const reserved = new Set<string>();
       discovered.set(rootSuggestions.typeName, rootSuggestions.suggestions);
+      reserved.add(rootSuggestions.typeName);
 
       if (maxDepth > 1) {
         for (const field of rootSuggestions.suggestions) {
           const nextPath = [field];
           const dedupeKey = nextPath.join('.');
-          if (!discovered.has(dedupeKey)) {
+          if (!reserved.has(dedupeKey)) {
+            reserved.add(dedupeKey);
             discovered.set(dedupeKey, []);
             queue.push({ path: nextPath, depth: 1, typeName: field });
           }
         }
       }
 
-      while (queue.length > 0) {
-        const current = queue.shift()!;
-        const response = await postGraphqlJson(endpoint, headers, {
-          query: buildProbeQuery(current.path),
-        });
-        if (!response.ok) {
-          return toResponse({
-            success: false,
-            endpoint,
-            typeName,
-            parentType,
-            status: response.status,
-            statusText: response.statusText,
-            error: response.error ?? 'Schema enumeration request failed',
-          });
-        }
+      // `concurrency` used to be parsed, clamped and echoed but never applied,
+      // so every probe round-trip was serial no matter what the caller asked
+      // for. A bounded worker pool over the shared queue honours it without
+      // changing what is discovered: each queued item is claimed exactly once
+      // (`cursor++` is synchronous), path dedupe stays a synchronous reserve at
+      // enqueue time, and `maxDepth` is still evaluated per item.
+      let cursor = 0;
+      let failed = false;
+      const failures = new Map<number, GraphqlJsonResponse>();
+      await Promise.all(
+        Array.from({ length: Math.max(1, Math.min(concurrency, queue.length)) }, async () => {
+          while (!failed && cursor < queue.length) {
+            const current = queue[cursor++]!;
+            const response = await postGraphqlJson(endpoint, headers, {
+              query: buildProbeQuery(current.path),
+            });
+            if (!response.ok) {
+              failures.set(cursor - 1, response);
+              failed = true;
+              return;
+            }
 
-        const suggestions = this.extractSuggestions(response.errors);
-        if (!suggestions) {
-          discovered.set(current.typeName, []);
-          continue;
-        }
+            const suggestions = this.extractSuggestions(response.errors);
+            if (!suggestions) {
+              discovered.set(current.typeName, []);
+              continue;
+            }
 
-        discovered.set(suggestions.typeName, suggestions.suggestions);
+            discovered.set(suggestions.typeName, suggestions.suggestions);
 
-        if (current.depth + 1 >= maxDepth) {
-          continue;
-        }
+            if (current.depth + 1 >= maxDepth) {
+              continue;
+            }
 
-        for (const field of suggestions.suggestions) {
-          const nextPath = [...current.path, field];
-          const dedupeKey = nextPath.join('.');
-          if (!discovered.has(dedupeKey)) {
-            discovered.set(dedupeKey, []);
-            queue.push({ path: nextPath, depth: current.depth + 1, typeName: field });
+            for (const field of suggestions.suggestions) {
+              const nextPath = [...current.path, field];
+              const dedupeKey = nextPath.join('.');
+              if (!reserved.has(dedupeKey)) {
+                reserved.add(dedupeKey);
+                discovered.set(dedupeKey, []);
+                queue.push({ path: nextPath, depth: current.depth + 1, typeName: field });
+              }
+            }
           }
-        }
+        }),
+      );
+
+      if (failures.size > 0) {
+        // Report the failure the serial loop would have hit first (lowest queue
+        // index) so the response does not depend on which worker lost the race.
+        const response = failures.get(Math.min(...failures.keys()))!;
+        return toResponse({
+          success: false,
+          endpoint,
+          typeName,
+          parentType,
+          status: response.status,
+          statusText: response.statusText,
+          error: response.error ?? 'Schema enumeration request failed',
+        });
       }
 
       return buildEnumResponse({

@@ -373,16 +373,24 @@ export function previewHex(buffer: Buffer, maxBytes: number): string {
     .join(' ');
 }
 
+/** Precomputed two-char lowercase hex for every byte value (avoids per-byte
+ *  toString/padStart allocations on multi-MB dumps). */
+const HEX_PAIR: string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+
 export function hexDump(buffer: Buffer, bytesPerRow = 16): string {
   const lines: string[] = [];
   for (let offset = 0; offset < buffer.length; offset += bytesPerRow) {
     const row = buffer.subarray(offset, offset + bytesPerRow);
-    const hex = Array.from(row.values())
-      .map((v) => v.toString(16).padStart(2, '0'))
-      .join(' ');
-    const ascii = Array.from(row.values())
-      .map((v) => (v >= 0x20 && v <= 0x7e ? String.fromCharCode(v) : '.'))
-      .join('');
+    // One pass over the row builds both columns: no intermediate arrays and no
+    // per-byte string objects beyond the pair table lookup.
+    let hex = '';
+    let ascii = '';
+    for (let i = 0; i < row.length; i++) {
+      const v = row[i] ?? 0;
+      const pair = HEX_PAIR[v] ?? '00';
+      hex += i === 0 ? pair : ` ${pair}`;
+      ascii += v >= 0x20 && v <= 0x7e ? String.fromCharCode(v) : '.';
+    }
     lines.push(`${offset.toString(16).padStart(8, '0')}  ${hex.padEnd(47)}  |${ascii}|`);
   }
   return lines.join('\n');

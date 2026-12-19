@@ -190,6 +190,9 @@ export class CrossDomainEvidenceBridge {
     edgeCount: number;
     nodesByType: Record<string, number>;
   } {
+    // Counts come from the graph's O(1) getters rather than the snapshot
+    // lengths; the per-type breakdown still needs the node list, so a single
+    // export remains.
     const snapshot = this.graph.exportJson();
     const nodesByType: Record<string, number> = {};
     for (const node of snapshot.nodes) {
@@ -198,12 +201,11 @@ export class CrossDomainEvidenceBridge {
     }
 
     return {
-      nodeCount: snapshot.nodes.length,
-      edgeCount: snapshot.edges.length,
+      nodeCount: this.graph.nodeCount,
+      edgeCount: this.graph.edgeCount,
       nodesByType,
     };
   }
-
   private collectConnectedNodes(nodeIds: string[]): EvidenceNode[] {
     const collected = new Map<string, EvidenceNode>();
     for (const nodeId of nodeIds) {
