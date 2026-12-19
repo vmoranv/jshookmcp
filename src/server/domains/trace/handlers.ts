@@ -6,7 +6,7 @@
  */
 
 import type { MCPServerContext } from '@server/MCPServer.context';
-import type { TraceQueryResult } from '@modules/trace/TraceDB.types';
+import type { NetworkTraceResource, TraceQueryResult } from '@modules/trace/TraceDB.types';
 import { TraceDB } from '@modules/trace/TraceDB';
 import { type TraceRecorder } from '@modules/trace/TraceRecorder';
 import type { CDPSessionLike } from '@modules/trace/TraceRecorder';
@@ -534,7 +534,12 @@ export class TraceToolHandlers {
       const db = getDbForReading(this.recorder, dbPath);
       if (dbPath) tempDb = db;
 
-      const resource = db.getNetworkResource(requestId);
+      // The writer keys `network_resources` on a per-HTTP-request key derived
+      // from the CDP requestId (`<id>`, `<id>#1`, …) so redirects and id-reused
+      // unrelated requests keep separate rows. A caller holding only the bare
+      // CDP id must still see every hop, so resolve all of them, hop 0 first.
+      const resources = db.getNetworkResourcesByRequestId(requestId);
+      const resource = resources[0];
       if (!resource) {
         throw new ToolError(
           'NOT_FOUND',
@@ -542,26 +547,44 @@ export class TraceToolHandlers {
         );
       }
 
-      const chunks = includeChunks ? db.getNetworkChunks(requestId, chunkLimit) : [];
+      // `events.request_id` holds the raw CDP id, so this already covers every
+      // hop of the id.
       const events = includeEvents ? db.getEventsByRequestId(requestId) : [];
-      const body = includeBody
-        ? await readTraceBody(resource, { maxBodyBytes, returnSummary })
-        : null;
+
+      const readHop = async (hop: NetworkTraceResource) => {
+        const hopChunks = includeChunks ? db.getNetworkChunks(hop.requestId, chunkLimit) : [];
+        const hopBody = includeBody
+          ? await readTraceBody(hop, { maxBodyBytes, returnSummary })
+          : null;
+        return {
+          requestId: hop.requestId,
+          request: formatNetworkResource(hop),
+          body: hopBody,
+          chunks: includeChunks
+            ? {
+                total: hop.chunkCount,
+                returned: hopChunks.length,
+                limit: chunkLimit,
+                hasMore: hop.chunkCount > hopChunks.length,
+                items: hopChunks.map(formatNetworkChunk),
+              }
+            : null,
+        };
+      };
+
+      const first = await readHop(resource);
+      // A bare id with no redirect hop stays byte-identical to the single-flow
+      // response; `hops` only appears when the id really has several HTTP
+      // requests behind it.
+      const hops = resources.length > 1 ? await Promise.all(resources.map(readHop)) : null;
 
       const flowData = await smartHandleDetailed(this.ctx, {
         requestId,
-        request: formatNetworkResource(resource),
-        body,
-        chunks: includeChunks
-          ? {
-              total: resource.chunkCount,
-              returned: chunks.length,
-              limit: chunkLimit,
-              hasMore: resource.chunkCount > chunks.length,
-              items: chunks.map(formatNetworkChunk),
-            }
-          : null,
+        request: first.request,
+        body: first.body,
+        chunks: first.chunks,
         events: includeEvents ? events.map(formatTraceEvent) : null,
+        ...(hops ? { hopCount: hops.length, hops } : {}),
       });
       return R.ok()
         .merge(flowData as Record<string, unknown>)

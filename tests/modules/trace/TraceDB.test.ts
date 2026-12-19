@@ -7,7 +7,7 @@ import { rm, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { TraceDB } from '@modules/trace/TraceDB';
-import type { TraceEvent, MemoryDelta } from '@modules/trace/TraceDB.types';
+import type { NetworkTraceResource, TraceEvent, MemoryDelta } from '@modules/trace/TraceDB.types';
 import { TEST_URLS, withPath } from '@tests/shared/test-urls';
 
 function makeEvent(overrides?: Partial<TraceEvent>): TraceEvent {
@@ -648,6 +648,71 @@ describe('TraceDB', () => {
     expect(chunks).toHaveLength(1);
     expect(chunks[0]?.sequence).toBe(1);
     expect(chunks[0]?.chunkIsBase64).toBe(true);
+  });
+
+  it('resolves every hop of a bare CDP requestId without clobbering rows', () => {
+    // The writer derives `<id>#<hop>` keys so a redirect chain (or an unrelated
+    // request Chromium reused the id for) keeps its own row; a reader holding
+    // only the bare id must still see all of them.
+    const makeResource = (requestId: string, status: number): NetworkTraceResource => ({
+      requestId,
+      url: withPath(TEST_URLS.root, 'api'),
+      method: 'GET',
+      resourceType: 'XHR',
+      requestHeaders: '{}',
+      requestPostData: null,
+      status,
+      statusText: String(status),
+      responseHeaders: '{}',
+      mimeType: 'text/html',
+      protocol: 'h2',
+      remoteAddress: '127.0.0.1:443',
+      fromDiskCache: false,
+      fromServiceWorker: false,
+      startedWallTime: 1000,
+      responseWallTime: 1100,
+      finishedWallTime: 1200,
+      startedMonotonicTime: 10,
+      responseMonotonicTime: 20,
+      finishedMonotonicTime: 30,
+      encodedDataLength: 0,
+      receivedDataLength: 0,
+      receivedEncodedDataLength: 0,
+      chunkCount: 0,
+      streamingEnabled: false,
+      streamingSupported: null,
+      streamingError: null,
+      bodyCaptureState: 'none',
+      bodyInline: null,
+      bodyArtifactPath: null,
+      bodyBase64Encoded: false,
+      bodySize: null,
+      bodyTruncated: false,
+      bodyError: null,
+      failed: false,
+      errorText: null,
+    });
+
+    db.upsertNetworkResource(makeResource('req-hop', 302));
+    db.upsertNetworkResource(makeResource('req-hop#1', 200));
+    db.upsertNetworkResource(makeResource('req-hop#2', 200));
+    // A different request whose id merely starts with the bare id must not match.
+    db.upsertNetworkResource(makeResource('req-hop-other', 200));
+    db.upsertNetworkResource(makeResource('req-hop#x', 200));
+    db.flush();
+
+    const hops = db.getNetworkResourcesByRequestId('req-hop');
+    expect(hops.map((r) => r.requestId)).toEqual(['req-hop', 'req-hop#1', 'req-hop#2']);
+    expect(hops.map((r) => r.status)).toEqual([302, 200, 200]);
+
+    // An already-derived key resolves to itself only.
+    expect(db.getNetworkResourcesByRequestId('req-hop#1').map((r) => r.requestId)).toEqual([
+      'req-hop#1',
+    ]);
+    // Unknown id → no rows (the handler turns this into NOT_FOUND).
+    expect(db.getNetworkResourcesByRequestId('nope')).toEqual([]);
+    // Single-hop callers keep the old contract.
+    expect(db.getNetworkResource('req-hop')?.status).toBe(302);
   });
 
   it('prunes oldest events beyond maxRows on flush', () => {

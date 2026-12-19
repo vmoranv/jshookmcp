@@ -307,8 +307,15 @@ export class TraceRecorder {
       });
 
       const snapshotStr = chunks.join('');
-      const snapshotBuffer = Buffer.from(snapshotStr, 'utf-8');
+      // Release the per-chunk strings before allocating the BLOB: the joined
+      // string is a full copy of the snapshot, and holding chunks[] as well
+      // keeps two more copies alive for the whole insert.
+      chunks.length = 0;
+      // Parse BEFORE building the Buffer: extractHeapSummary's parsed graph is
+      // unreachable once it returns, so the peak is {string, parsed} and then
+      // {string, buffer} instead of {chunks, string, buffer, parsed}.
       const summary = this.extractHeapSummary(snapshotStr);
+      const snapshotBuffer = Buffer.from(snapshotStr, 'utf-8');
 
       // stop() may have closed the DB while we were awaiting the snapshot —
       // re-check before touching the DB.

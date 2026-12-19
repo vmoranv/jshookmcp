@@ -67,6 +67,46 @@ const PRUNED_TABLES = [
 const DEFAULT_MAX_ROWS = 100_000;
 
 /**
+ * SQL predicate matching a bare CDP `requestId` against every key the writer
+ * derives from it.
+ *
+ * `TraceRecorder.network.ts` keys `network_resources` on the CDP `requestId`
+ * alone; because CDP reuses an id across redirects and across unrelated
+ * requests (crbug 40279701 / 40778475) each HTTP request derives a fresh key:
+ * hop 0 keeps the bare id, later hops become `<id>#1`, `<id>#2`, …
+ *
+ * A reader holding only the bare CDP id must therefore see every hop, but a
+ * derived key must never match a different request. So the match is exact for
+ * hop 0 plus a literal `<id>#<digits>` suffix — no `LIKE`/`GLOB` on the id
+ * itself, which would let a `%` or `*` inside a request id match unrelated
+ * rows.
+ */
+const HOP_KEY_PREDICATE = `(
+  request_id = ?
+  OR (
+    length(request_id) > length(?) + 1
+    AND substr(request_id, 1, length(?) + 1) = ? || '#'
+    AND substr(request_id, length(?) + 2) NOT GLOB '*[^0-9]*'
+  )
+)`;
+
+/** Hop 0 (the bare id) sorts first, then hops in numeric order. */
+const HOP_KEY_ORDER = `CASE WHEN request_id = ? THEN -1
+  ELSE CAST(substr(request_id, length(?) + 2) AS INTEGER) END`;
+
+/** Positional bindings for {@link HOP_KEY_PREDICATE} (one per `?`). */
+const HOP_KEY_PREDICATE_PARAMS = (requestId: string): unknown[] => [
+  requestId,
+  requestId,
+  requestId,
+  requestId,
+  requestId,
+];
+
+/** Positional bindings for {@link HOP_KEY_ORDER} (one per `?`). */
+const HOP_KEY_ORDER_PARAMS = (requestId: string): unknown[] => [requestId, requestId];
+
+/**
  * Unbuffered inserts (samples, console logs, exceptions) are high-frequency and
  * one row each; running a full prune per row would turn O(1) inserts into O(n)
  * deletes. Instead prune every N rows so overshoot is bounded by this interval.
@@ -409,6 +449,33 @@ export class TraceDB {
 
     const row = stmt.get(requestId) as Record<string, unknown> | undefined;
     return row ? mapNetworkResourceRow(row, this.fromSqliteBoolean) : null;
+  }
+
+  /**
+   * Every persisted hop of a bare CDP `requestId`, hop 0 first.
+   *
+   * The writer derives `<id>#<hop>` keys so redirects and id-reused unrelated
+   * requests never clobber each other's row; a caller holding only the bare id
+   * would otherwise see hop 0 only. An already-derived key resolves to itself
+   * (a derived key never matches a different request), so this stays a strict
+   * superset of {@link getNetworkResource}.
+   */
+  getNetworkResourcesByRequestId(requestId: string): NetworkTraceResource[] {
+    this.ensureOpen();
+    this.flush();
+
+    const stmt = this.db.prepare(`
+      SELECT *
+      FROM network_resources
+      WHERE ${HOP_KEY_PREDICATE}
+      ORDER BY ${HOP_KEY_ORDER}
+    `);
+
+    const rows = stmt.all(
+      ...HOP_KEY_PREDICATE_PARAMS(requestId),
+      ...HOP_KEY_ORDER_PARAMS(requestId),
+    ) as Array<Record<string, unknown>>;
+    return rows.map((row) => mapNetworkResourceRow(row, this.fromSqliteBoolean));
   }
 
   getNetworkChunks(requestId: string, limit?: number): NetworkTraceChunk[] {

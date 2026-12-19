@@ -484,6 +484,68 @@ describe('TraceRecorder', () => {
     }
   });
 
+  it('does not merge two HTTP requests that share a CDP request id', async () => {
+    const mockCdp = createMockCDPSession();
+    await recorder.start(eventBus, mockCdp);
+
+    const requestHandler = Array.from(mockCdp.listeners.get('Network.requestWillBeSent') || [])[0];
+    const responseHandler = Array.from(mockCdp.listeners.get('Network.responseReceived') || [])[0];
+    const finishedHandler = Array.from(mockCdp.listeners.get('Network.loadingFinished') || [])[0];
+
+    // First request with the id.
+    requestHandler?.({
+      requestId: 'req-shared',
+      timestamp: 1,
+      wallTime: 100,
+      type: 'XHR',
+      request: { url: withPath(TEST_URLS.root, 'first'), method: 'GET', headers: {} },
+    });
+    responseHandler?.({
+      requestId: 'req-shared',
+      timestamp: 1.5,
+      response: { url: withPath(TEST_URLS.root, 'first'), status: 200, headers: {} },
+    });
+    finishedHandler?.({ requestId: 'req-shared', timestamp: 2 });
+
+    // Chromium reuses the id (redirect hop or unrelated non-overlapping request).
+    requestHandler?.({
+      requestId: 'req-shared',
+      timestamp: 3,
+      wallTime: 300,
+      type: 'XHR',
+      redirectResponse: { url: withPath(TEST_URLS.root, 'first'), status: 302 },
+      request: { url: withPath(TEST_URLS.root, 'second'), method: 'POST', headers: {} },
+    });
+    responseHandler?.({
+      requestId: 'req-shared',
+      timestamp: 3.5,
+      response: { url: withPath(TEST_URLS.root, 'second'), status: 201, headers: {} },
+    });
+    finishedHandler?.({ requestId: 'req-shared', timestamp: 4 });
+
+    await recorder.stop();
+
+    const db = new TraceDB({ dbPath: recorder.getSession()!.dbPath });
+    try {
+      const rows = db.query('SELECT request_id, url, method, status FROM network_resources');
+      expect(rows.rowCount).toBe(2);
+
+      const first = db.getNetworkResource('req-shared');
+      const second = db.getNetworkResource('req-shared#1');
+      expect(first?.url).toBe(withPath(TEST_URLS.root, 'first'));
+      expect(first?.method).toBe('GET');
+      expect(first?.status).toBe(200);
+      expect(second?.url).toBe(withPath(TEST_URLS.root, 'second'));
+      expect(second?.method).toBe('POST');
+      expect(second?.status).toBe(201);
+      // The second request must not inherit the first request's counters.
+      expect(second?.receivedDataLength).toBe(0);
+      expect(second?.chunkCount).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
   it('captures a heap snapshot via CDP', async () => {
     const mockCdp = createMockCDPSession();
     await recorder.start(eventBus, mockCdp);
