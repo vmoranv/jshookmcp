@@ -41,6 +41,7 @@ import {
 import type {
   CategoryRule,
   CategoryRuleInput,
+  ExtractedStrings,
   ExtractOptions,
   RuleMode,
 } from '@modules/dart-inspector/types';
@@ -48,6 +49,7 @@ import { ToolError } from '@errors/ToolError';
 import {
   DART_CALL_GRAPH_MAX_EDGES,
   DART_EXEC_MAX_STEPS,
+  DART_MAX_RESULT_BYTES,
   DART_TRACE_MAX_STEPS,
 } from '@src/constants/dart';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
@@ -119,6 +121,52 @@ function compileCustomRules(raw: unknown): CategoryRule[] | undefined {
     }
     return compileRuleInput(ruleInput);
   });
+}
+
+/** UTF-8 byte size of a value's JSON serialization (the payload that ships). */
+function byteLengthOf(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8');
+}
+
+/**
+ * Bound the serialized `strings` payload at DART_MAX_RESULT_BYTES.
+ *
+ * The cap lives here, not in StringsExtractor: the extractor only produces
+ * categories, while only the handler knows what the response actually
+ * serializes to. Truncation is preferred over throwing — a caller asking for
+ * strings from a huge binary gets a bounded, explicitly-marked answer instead
+ * of a hard failure, so the useful prefix still reaches the agent.
+ *
+ * Entries are dropped from the tail of every category round-robin, so no single
+ * large category can starve the others.
+ */
+function truncateStringsToBudget(
+  strings: ExtractedStrings,
+  limit: number,
+): { strings: ExtractedStrings; truncated: boolean } {
+  let bytes = byteLengthOf(strings);
+  if (bytes <= limit) {
+    return { strings, truncated: false };
+  }
+
+  const lists = Object.entries(strings).map(([key, entries]) => ({ key, entries: [...entries] }));
+  let progressed = true;
+  while (bytes > limit && progressed) {
+    progressed = false;
+    for (const list of lists) {
+      const dropped = list.entries.pop();
+      if (dropped === undefined) continue;
+      // `+1` accounts for the separating comma; a slight over-estimate is
+      // conservative (we may keep marginally less than the limit).
+      bytes -= byteLengthOf(dropped) + 1;
+      progressed = true;
+      if (bytes <= limit) break;
+    }
+  }
+
+  const capped: ExtractedStrings = { ...strings };
+  for (const list of lists) capped[list.key] = list.entries;
+  return { strings: capped, truncated: true };
 }
 
 /** One call-graph edge ("pool" = ObjectPool heuristic, "bl" = BL decode). */
@@ -349,7 +397,8 @@ export class DartInspectorHandlers {
       if (scanStride !== undefined) opts.scanStride = scanStride;
 
       const strings = await this.extractor.extractFromFile(filePath, opts);
-      return { strings };
+      const bounded = truncateStringsToBudget(strings, DART_MAX_RESULT_BYTES);
+      return { strings: bounded.strings, truncated: bounded.truncated };
     });
   }
 

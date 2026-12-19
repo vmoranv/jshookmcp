@@ -1,11 +1,33 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Buffer } from 'node:buffer';
 
+/**
+ * `node:fs/promises` exports are not configurable in ESM, so `stat` cannot be
+ * spied on directly. Delegate to the real `stat` unless a test sets
+ * `statSizeOverride.size` — that is how the over-size ceiling is exercised
+ * without allocating a real 1 GiB file.
+ */
+const statSizeOverride = vi.hoisted(() => ({ size: undefined as number | undefined }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      const stats = await actual.stat(...args);
+      return statSizeOverride.size === undefined
+        ? stats
+        : ({ ...stats, size: statSizeOverride.size } as typeof stats);
+    },
+  };
+});
+
 import { StringsExtractor } from '@modules/dart-inspector/StringsExtractor';
 import type { CategoryRule, ExtractedString } from '@modules/dart-inspector/types';
+import { DART_MAX_EXTRACT_DURATION_MS, DART_SNAPSHOT_MAX_FILE_BYTES } from '@src/constants';
 import { TEST_URLS, buildTestUrl, withPath } from '@tests/shared/test-urls';
 
 const API_URL = withPath(TEST_URLS.api, '/login');
@@ -331,5 +353,101 @@ describe('StringsExtractor.extractFromFile - result shape consistency', () => {
       expect(Array.isArray(s.offsets)).toBe(true);
       expect(s.offsets.length).toBeGreaterThan(0);
     }
+  });
+});
+
+/**
+ * Regression coverage for the input ceiling (checked right after `stat`), the
+ * per-chunk duration budget, and the `seenOffsets` cap.
+ */
+describe('StringsExtractor.extractFromFile - resource budgets', () => {
+  describe('DART_SNAPSHOT_MAX_FILE_BYTES ceiling', () => {
+    it('throws ToolError PERMISSION for an over-size file', async () => {
+      const extractor = new StringsExtractor();
+      statSizeOverride.size = DART_SNAPSHOT_MAX_FILE_BYTES + 1;
+      try {
+        await expect(extractor.extractFromFile(basicFixturePath)).rejects.toThrowError(
+          expect.objectContaining({ name: 'ToolError', code: 'PERMISSION' }),
+        );
+      } finally {
+        statSizeOverride.size = undefined;
+      }
+    });
+
+    it('does NOT reject a file at exactly the ceiling', async () => {
+      const extractor = new StringsExtractor();
+      statSizeOverride.size = DART_SNAPSHOT_MAX_FILE_BYTES;
+      try {
+        const result = await extractor.extractFromFile(basicFixturePath);
+        expect(result.urls?.map((s) => s.value)).toEqual([API_URL]);
+      } finally {
+        statSizeOverride.size = undefined;
+      }
+    });
+
+    it('does NOT reject an under-size file', async () => {
+      const extractor = new StringsExtractor();
+      const result = await extractor.extractFromFile(basicFixturePath);
+      expect(result.urls?.map((s) => s.value)).toEqual([API_URL]);
+    });
+  });
+
+  describe('DART_MAX_EXTRACT_DURATION_MS budget', () => {
+    it('throws ToolError TIMEOUT once the per-chunk budget is exceeded', async () => {
+      // Fake timers only — never a real 30 s wait. `performance.now` advances by
+      // one budget length per read, so the second chunk trips the guard.
+      vi.useFakeTimers();
+      try {
+        let now = 0;
+        const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+          const current = now;
+          now += DART_MAX_EXTRACT_DURATION_MS + 1;
+          return current;
+        });
+
+        const extractor = new StringsExtractor();
+        const promise = extractor.extractFromFile(crossChunkFixturePath, {
+          maxChunkBytes: 256,
+        });
+        // Surface the rejection before the unhandled-rejection guard sees it.
+        const settled = promise.then(
+          () => 'resolved',
+          (error: unknown) => error,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+
+        const outcome = await settled;
+        expect(outcome).toBeInstanceOf(Error);
+        expect(outcome).toMatchObject({ name: 'ToolError', code: 'TIMEOUT' });
+        perfSpy.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('seenOffsets memory cap', () => {
+    it('stops growing seenOffsets once offsets is capped', async () => {
+      // A fixture with the SAME string repeated many times: with the dedupe Set
+      // uncapped, `seenOffsets` would grow by one entry per occurrence.
+      const repeats = 200;
+      const buf = Buffer.alloc(repeats * 32, 0xff);
+      for (let i = 0; i < repeats; i++) {
+        writeAscii(buf, i * 32, 'REPEATED_TOKEN_VALUE');
+      }
+      const p = join(tmpDir, 'seen-cap.bin');
+      await writeFile(p, buf);
+
+      const extractor = new StringsExtractor();
+      const result = await extractor.extractFromFile(p, {
+        includeRaw: true,
+        maxOffsetsPerString: 3,
+      });
+
+      const hit = result.raw?.find((s) => s.value === 'REPEATED_TOKEN_VALUE');
+      expect(hit).toBeDefined();
+      expect(hit?.offsets).toHaveLength(3);
+      expect(hit?.truncated).toBe(true);
+    });
   });
 });

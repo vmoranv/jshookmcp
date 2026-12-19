@@ -17,6 +17,7 @@ import {
   DART_REGEX_TIMEOUT_MS,
 } from '@src/constants';
 import { ToolError } from '@errors/ToolError';
+import { hasNestedQuantifier } from '@utils/safeRegExp';
 import type {
   CategoryKey,
   CategoryRule,
@@ -58,16 +59,18 @@ export const DEFAULT_RULES: readonly CategoryRule[] = Object.freeze([
 ]);
 
 /**
- * Heuristic patterns that flag catastrophic backtracking shapes
- * (e.g. `(a+)+`, `(a*)+b`, `(a|b)+c+`). Not exhaustive — pairs with the
- * runtime DART_REGEX_TIMEOUT_MS guard in StringsExtractor.
+ * Heuristic detector for catastrophic backtracking shapes
+ * (e.g. `(a+)+`, `(a*)+b`). Not exhaustive — pairs with the runtime
+ * DART_REGEX_TIMEOUT_MS guard in StringsExtractor.
+ *
+ * Shared `hasNestedQuantifier` from `@utils/safeRegExp` for nested quantifiers
+ * (the flat `[^()]*` heuristic it replaced could not see inside nested groups
+ * or character classes) plus the one local check it does not perform:
+ * ambiguous alternation followed by a quantifier, `(a|b)+c+`. The shared
+ * `compileSafeRegex` is not used here: this module keeps its own flag
+ * allow-list and ToolError classification.
  */
-const REDOS_HEURISTICS: readonly RegExp[] = Object.freeze([
-  // (...+)+ or (...*)+
-  /\([^()]*[+*][^()]*\)[+*]/,
-  // alternation followed by ambiguous quantifier: (a|b)+c+ / (a|b)+(c)+
-  /\([^()]*\|[^()]*\)[+*][^()]*[+*]/,
-]);
+const REDOS_ALTERNATION_HEURISTIC = /\([^()]*\|[^()]*\)[+*][^()]*[+*]/;
 
 /**
  * Category names that would collide with object prototype members or with the
@@ -174,13 +177,12 @@ export function compileRuleInput(input: CategoryRuleInput): CategoryRule {
 }
 
 function assertSafePattern(source: string, category: CategoryKey): void {
-  for (const heuristic of REDOS_HEURISTICS) {
-    if (heuristic.test(source)) {
-      throw ensureValidationError(
-        `customRule pattern rejected as potentially catastrophic (ReDoS heuristic match)`,
-        { category, pattern: source },
-      );
-    }
+  const rejected = hasNestedQuantifier(source) || REDOS_ALTERNATION_HEURISTIC.test(source);
+  if (rejected) {
+    throw ensureValidationError(
+      `customRule pattern rejected as potentially catastrophic (ReDoS heuristic match)`,
+      { category, pattern: source },
+    );
   }
 }
 
