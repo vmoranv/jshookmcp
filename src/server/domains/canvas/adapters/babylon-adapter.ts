@@ -174,10 +174,17 @@ export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
   }
 
   function traverseTransform(parent, parentPath, depthAcc) {
-    // Walk child transform nodes (Babylon's TransformNode hierarchy)
+    // Walk child transform nodes (Babylon's TransformNode hierarchy).
+    // Recursion is bounded by makeNode returning null past maxDepth, so a
+    // cyclic graph terminates without a visited set.
     var children = null;
     try {
-      var childTransforms = parent.getChildTransformNodes ? parent.getChildTransformNodes() : null;
+      // directDescendantsOnly = true: the default (false) returns the whole
+      // flattened subtree, and recursing into every element of that list walks
+      // each descendant once per ancestor — O(n²) on a chain of n nodes.
+      var childTransforms = parent.getChildTransformNodes
+        ? parent.getChildTransformNodes(true)
+        : null;
       if (childTransforms && childTransforms.length > 0) {
         children = [];
         for (var i = 0; i < childTransforms.length; i++) {
@@ -435,8 +442,15 @@ export function buildBabylonHitTestPayload(opts: PickOpts): string {
     return { x: pos.x, y: pos.y, width: Math.abs(scaling.x), height: Math.abs(scaling.y) };
   }
 
+  // Recursive DFS hit test.
+  // Bounded by a depth cap (aligned with the scene-dump maxDepth default) plus
+  // a visited set, so a malicious/cyclic scene graph (e.g. a node listing
+  // itself in its own children) can neither overflow the stack nor hang the pick.
+  var hitTestMaxDepth = 20;
+  var hitTestVisited = new Set();
   function hitTestDfs(node, depth, accPath) {
-    if (!node) return;
+    if (!node || depth > hitTestMaxDepth || hitTestVisited.has(node)) return;
+    hitTestVisited.add(node);
     var visible = safeProp(node, 'isVisible', true);
     var enabled = safeProp(node, 'isEnabled', true);
     if (visible === false || enabled === false) return;
@@ -467,7 +481,10 @@ export function buildBabylonHitTestPayload(opts: PickOpts): string {
 
     // Recurse into child meshes (Babylon meshes can have child meshes / transform nodes)
     try {
-      var kids = node.getChildMeshes ? node.getChildMeshes(false) : null;
+      // directDescendantsOnly = true: the default (false) returns the whole
+      // flattened subtree, and recursing into every element of that list walks
+      // each descendant once per ancestor — O(n²) on a chain of n nodes.
+      var kids = node.getChildMeshes ? node.getChildMeshes(true) : null;
       if (kids && Array.isArray(kids)) {
         for (var i = 0; i < kids.length; i++) {
           var cm = kids[i];

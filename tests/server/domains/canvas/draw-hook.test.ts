@@ -283,4 +283,32 @@ describe('handleDrawHook', () => {
     // WebGL branch must also compare wrapped references, keyed by "webgl.drawArrays" etc.
     expect(script).toContain('window.__jshookDrawWrapped&&window.__jshookDrawWrapped[key]');
   });
+
+  // A non-finite cap interpolates as `var MAX=NaN;`, which silently disables
+  // the ring-buffer / frame-timeline cap in the page.
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects a non-finite maxEntries (%s) before evaluating',
+    async (maxEntries) => {
+      const pc = makePageController();
+
+      await expect(handleDrawHook(pc, { action: 'install', maxEntries })).rejects.toMatchObject({
+        code: 'VALIDATION',
+      });
+      expect(pc.evaluate).not.toHaveBeenCalled();
+      expect(pc.evaluateOnNewDocument).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects a non-finite maxFrames (%s) before evaluating',
+    async (maxFrames) => {
+      const pc = makePageController();
+
+      await expect(
+        handleDrawHook(pc, { action: 'install', timing: true, maxFrames }),
+      ).rejects.toMatchObject({ code: 'VALIDATION' });
+      expect(pc.evaluate).not.toHaveBeenCalled();
+      expect(pc.evaluateOnNewDocument).not.toHaveBeenCalled();
+    },
+  );
 });

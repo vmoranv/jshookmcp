@@ -167,6 +167,20 @@ describe('handleDumpShaders', () => {
     // Only one evaluate call — fingerprint skipped because engine was explicit.
     expect(pc.evaluate).toHaveBeenCalledTimes(1);
   });
+
+  // A non-finite cap would interpolate as `var maxPrograms = NaN;` in the
+  // in-page enumerator, disabling the cap entirely.
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects a non-finite maxPrograms (%s) before evaluating',
+    async (maxPrograms) => {
+      const pc = makePageController();
+
+      await expect(handleDumpShaders(pc, { maxPrograms })).rejects.toMatchObject({
+        code: 'VALIDATION',
+      });
+      expect(pc.evaluate).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('canvas_dump_shaders in-page payload (executed, not mocked)', () => {

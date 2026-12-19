@@ -29,7 +29,7 @@
 import type { ToolResponse } from '@server/types';
 import type { PageController } from '@server/domains/canvas/dependencies';
 import { asJsonResponse } from '@server/domains/shared/response';
-import { argBool, argNumber } from '@server/domains/shared/parse-args';
+import { argBool, argFiniteNumber } from '@server/domains/shared/parse-args';
 
 interface CanvasShaderProgram {
   name?: string;
@@ -303,7 +303,7 @@ export async function handleDumpShaders(
 ): Promise<ToolResponse> {
   const canvasId = args['canvasId'] as string | undefined;
   const includeUniforms = argBool(args, 'includeUniforms', true);
-  const maxPrograms = argNumber(args, 'maxPrograms', 200);
+  const maxPrograms = argFiniteNumber(args, 'maxPrograms', 200);
   const engineHint = args['engine'] as string | undefined;
 
   const cap = Math.max(1, Math.floor(maxPrograms));

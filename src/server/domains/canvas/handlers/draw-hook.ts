@@ -33,7 +33,7 @@
  */
 import type { ToolResponse } from '@server/types';
 import { asJsonResponse } from '@server/domains/shared/response';
-import { argBool, argNumber, argEnum } from '@server/domains/shared/parse-args';
+import { argBool, argFiniteNumber, argEnum } from '@server/domains/shared/parse-args';
 import { computeFrameStats, type FrameTimingStats } from '@utils/FrameStats';
 import type { PageController } from '@server/domains/canvas/dependencies';
 
@@ -130,8 +130,8 @@ export async function handleDrawHook(
 ): Promise<ToolResponse> {
   const action = argEnum(args, 'action', ACTIONS, 'install');
   const persistent = argBool(args, 'persistent', false);
-  const maxEntries = argNumber(args, 'maxEntries', 1000);
-  const maxFrames = argNumber(args, 'maxFrames', DEFAULT_MAX_FRAMES);
+  const maxEntries = argFiniteNumber(args, 'maxEntries', 1000);
+  const maxFrames = argFiniteNumber(args, 'maxFrames', DEFAULT_MAX_FRAMES);
   const clear = argBool(args, 'clear', false);
   const timing = argBool(args, 'timing', false);
   const includeTiming = argBool(args, 'includeTiming', false);
