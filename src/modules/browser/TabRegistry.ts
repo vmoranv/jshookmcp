@@ -15,6 +15,12 @@ import { logger } from '@utils/logger';
 
 const TITLE_READ_TIMEOUT_MS = 500;
 
+interface PendingTitleConfirmation {
+  url: string;
+  previousTitle: string;
+  retried: boolean;
+}
+
 export interface TabDescriptor<PageLike = unknown> {
   pageId: string;
   index: number;
@@ -46,6 +52,8 @@ let globalIdCounter = 0;
 export class TabRegistry<PageLike = unknown> {
   private pageIdByHandle = new WeakMap<object, string>();
   private tabsById = new Map<string, { page: PageLike; meta: PageMeta; stale: boolean }>();
+  private pendingTitleReads = new WeakMap<object, Promise<string>>();
+  private pendingTitleConfirmations = new WeakMap<object, PendingTitleConfirmation>();
   private aliasToPageId = new Map<string, string>();
   private currentPageId: string | null = null;
   private sharedContext = new Map<string, unknown>();
@@ -260,27 +268,108 @@ export class TabRegistry<PageLike = unknown> {
     if (!entry || entry.stale) return;
     const page = entry.page as { url?: () => string; title?: () => Promise<string> };
     if (typeof page.url !== 'function') return;
+    const handle = entry.page as object;
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let url: string;
     try {
-      const url = page.url();
-      if (!url || (url === entry.meta.url && entry.meta.title)) return;
-
-      // 跳转中读取标题可能失败或挂起，先清除旧标题，避免和新地址混用。
-      const meta = { ...entry.meta, url, title: '' };
-      entry.meta = meta;
-      if (typeof page.title !== 'function') return;
-      const title = await Promise.race([
-        page.title(),
-        new Promise<string>((resolve) => {
-          timer = setTimeout(() => {
-            resolve('');
-          }, TITLE_READ_TIMEOUT_MS);
-        }),
-      ]);
-      if (page.url() === url) meta.title = title;
+      url = page.url();
     } catch (error) {
       logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
+      entry.meta = { ...entry.meta, url: '', title: '' };
+      return;
+    }
+    if (!url) {
+      if (entry.meta.url || entry.meta.title) {
+        entry.meta = { ...entry.meta, url: '', title: '' };
+      }
+      return;
+    }
+
+    const urlChanged = url !== entry.meta.url;
+    if (urlChanged) {
+      // 跳转中读取到的标题可能仍是上一路由的值，先清除并在读完后再确认。
+      this.pendingTitleConfirmations.set(handle, {
+        url,
+        previousTitle: entry.meta.title,
+        retried: false,
+      });
+      entry.meta = { ...entry.meta, url, title: '' };
+    }
+    if (typeof page.title !== 'function') {
+      this.pendingTitleConfirmations.delete(handle);
+      return;
+    }
+    // 同一页面已有未结束的标题读取（含已超时的读取）时不重复发起，避免请求累积。
+    if (this.pendingTitleReads.has(handle)) return;
+
+    const title = await this.readPageTitle(handle, page);
+    if (title === null || entry.stale || entry.meta.url !== url) return;
+
+    let currentUrl: string;
+    try {
+      currentUrl = page.url();
+    } catch (error) {
+      logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
+      entry.meta = { ...entry.meta, url: '', title: '' };
+      this.pendingTitleConfirmations.delete(handle);
+      return;
+    }
+    if (currentUrl !== url) {
+      // 读取标题期间再次跳转：更新地址并丢弃属于旧文档的标题。
+      entry.meta = { ...entry.meta, url: currentUrl, title: '' };
+      this.pendingTitleConfirmations.delete(handle);
+      return;
+    }
+
+    const confirmation = this.pendingTitleConfirmations.get(handle);
+    if (
+      confirmation &&
+      confirmation.url === url &&
+      confirmation.previousTitle &&
+      title === confirmation.previousTitle &&
+      !confirmation.retried
+    ) {
+      // 标题可能尚未异步更新，保留空标题待下次刷新确认。
+      confirmation.retried = true;
+      return;
+    }
+    entry.meta = { ...entry.meta, title };
+    this.pendingTitleConfirmations.delete(handle);
+  }
+
+  /**
+   * Read page.title() at most once per outstanding request. A timed-out read
+   * stays tracked until it settles so later refreshes never stack new reads.
+   */
+  private async readPageTitle(
+    handle: object,
+    page: { title?: () => Promise<string> },
+  ): Promise<string | null> {
+    if (typeof page.title !== 'function') return null;
+    let tracked: Promise<string>;
+    try {
+      tracked = Promise.resolve(page.title());
+    } catch (error) {
+      logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
+      return null;
+    }
+    this.pendingTitleReads.set(handle, tracked);
+    const clearPending = (): void => {
+      if (this.pendingTitleReads.get(handle) === tracked) {
+        this.pendingTitleReads.delete(handle);
+      }
+    };
+    void tracked.then(clearPending, clearPending);
+
+    const timeout = Promise.withResolvers<string | null>();
+    const timer = setTimeout(() => {
+      timeout.resolve(null);
+    }, TITLE_READ_TIMEOUT_MS);
+    try {
+      return await Promise.race([tracked, timeout.promise]);
+    } catch (error) {
+      logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
+      return null;
     } finally {
       clearTimeout(timer);
     }

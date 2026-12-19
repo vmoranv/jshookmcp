@@ -1235,18 +1235,24 @@ describe('MCPServer', () => {
     const args = { _meta: { sessionId } };
 
     await server.executeToolWithTracking('page_click', args);
-    expect(page.title).not.toHaveBeenCalled();
+    expect(page.title).toHaveBeenCalledTimes(1);
     // 模拟点击返回后才完成的同标签页跳转。
     page.url.mockReturnValue(TEST_URLS.b);
     const response = await server.executeToolWithTracking('page_wait_for_selector', args);
     expect(JSON.parse(response.content[0].text)._tabContext).toEqual({
       url: TEST_URLS.b,
+      title: '',
+      tabIndex: 2,
+      pageId,
+    });
+    const confirmResponse = await server.executeToolWithTracking('page_evaluate', args);
+    expect(JSON.parse(confirmResponse.content[0].text)._tabContext).toEqual({
+      url: TEST_URLS.b,
       title: 'B',
       tabIndex: 2,
       pageId,
     });
-    await server.executeToolWithTracking('page_evaluate', args);
-    expect(page.title).toHaveBeenCalledTimes(1);
+    expect(page.title).toHaveBeenCalledTimes(3);
   });
 
   it('registerCaches catches errors from createCacheAdapters and logs them', async () => {
