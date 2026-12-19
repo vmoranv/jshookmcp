@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 vi.mock('@utils/artifacts', () => ({
   getArtifactsRoot: () => '/mocked/artifacts',
@@ -344,6 +346,113 @@ describe('ArtifactRetention – additional coverage', () => {
 
       expect(result.removedSample.length).toBeLessThanOrEqual(20);
       expect(result.removedFiles).toBe(25);
+    });
+  });
+
+  describe('cleanupArtifacts – stat batching (STAT_BATCH_SIZE = 32)', () => {
+    it('scans and prunes a directory larger than one stat batch without losing entries', async () => {
+      const dir = join(root, 'batch');
+      await mkdir(dir, { recursive: true });
+      const { utimes } = await import('node:fs/promises');
+      const base = new Date('2024-06-01T00:00:00.000Z');
+
+      // 100 files in one directory spans four 32-entry batches.
+      for (let i = 0; i < 100; i++) {
+        const f = join(dir, `f${String(i).padStart(3, '0')}.bin`);
+        await writeFile(f, 'x'.repeat(10));
+        await utimes(f, new Date(base.getTime() + i), new Date(base.getTime() + i));
+      }
+
+      const result = await cleanupArtifacts({
+        retentionDays: 0,
+        maxTotalBytes: 400,
+        dryRun: false,
+        now: base.getTime() + DAY_MS,
+        directories: [dir],
+      });
+
+      expect(result.scannedFiles).toBe(100);
+      expect(result.removedFiles).toBe(60);
+      expect(result.failedRemovals).toBe(0);
+      expect(result.remainingFiles).toBe(40);
+      expect(result.remainingBytes).toBe(400);
+
+      const { readdir } = await import('node:fs/promises');
+      // Oldest-first: the 60 lowest indices go, the 40 highest survive.
+      expect((await readdir(dir)).toSorted()).toEqual(
+        Array.from({ length: 40 }, (_, i) => `f${String(i + 60).padStart(3, '0')}.bin`),
+      );
+    });
+
+    it('flushes the pending batch before recursing, so a subdirectory never jumps the queue', async () => {
+      const dir = join(root, 'flush-order');
+      const sub = join(dir, 'zz-sub');
+      await mkdir(sub, { recursive: true });
+      const { utimes } = await import('node:fs/promises');
+      const same = new Date('2024-06-01T00:00:00.000Z');
+
+      // 40 top-level files (two batches) then a subdirectory that readdir
+      // returns last. All identical mtimes, so only emission order can decide
+      // which files the size pass prunes.
+      for (let i = 0; i < 40; i++) {
+        const f = join(dir, `t${String(i).padStart(2, '0')}.bin`);
+        await writeFile(f, 'x'.repeat(10));
+        await utimes(f, same, same);
+      }
+      const deep = join(sub, 'deep.bin');
+      await writeFile(deep, 'x'.repeat(10));
+      await utimes(deep, same, same);
+
+      const result = await cleanupArtifacts({
+        retentionDays: 0,
+        maxTotalBytes: 200,
+        dryRun: true,
+        now: same.getTime() + DAY_MS,
+        directories: [dir],
+      });
+
+      expect(result.scannedFiles).toBe(41);
+      expect(result.removedFiles).toBe(21);
+      // Every sampled removal is a top-level file — deep.bin was emitted last
+      // and therefore survives.
+      expect(result.removedSample).toHaveLength(20);
+      for (const sample of result.removedSample) {
+        expect(sample).toMatch(/flush-order\/t\d\d\.bin$/);
+      }
+      expect(result.removedSample).not.toContain(expect.stringContaining('deep.bin'));
+    });
+
+    it('skips a file whose stat fails mid-batch and still processes the rest', async () => {
+      const dir = join(root, 'stat-fail');
+      await mkdir(dir, { recursive: true });
+      const { utimes } = await import('node:fs/promises');
+      const old = new Date('2024-01-01T00:00:00.000Z');
+      const fresh = new Date('2024-06-14T00:00:00.000Z');
+
+      await writeFile(join(dir, 'a-ok.bin'), 'x'.repeat(10));
+      await utimes(join(dir, 'a-ok.bin'), old, old);
+      // A dangling symlink is neither isFile() nor isDirectory(), so it never
+      // reaches the stat batch; the batch must still complete for a-ok.bin.
+      await symlink(join(dir, 'no-such-target'), join(dir, 'b-link.bin'));
+      await writeFile(join(dir, 'c-ok.bin'), 'y'.repeat(10));
+      await utimes(join(dir, 'c-ok.bin'), old, old);
+      await writeFile(join(dir, 'd-fresh.bin'), 'z'.repeat(10));
+      await utimes(join(dir, 'd-fresh.bin'), fresh, fresh);
+
+      const result = await cleanupArtifacts({
+        retentionDays: 30,
+        dryRun: false,
+        now: new Date('2024-06-15T00:00:00.000Z').getTime(),
+        directories: [dir],
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.scannedFiles).toBe(3);
+      expect(result.removedFiles).toBe(2);
+      expect(result.failedRemovals).toBe(0);
+
+      const { readdir } = await import('node:fs/promises');
+      expect((await readdir(dir)).toSorted()).toEqual(['b-link.bin', 'd-fresh.bin']);
     });
   });
 });

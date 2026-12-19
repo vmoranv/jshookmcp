@@ -38,6 +38,17 @@ export interface SpanLike {
  * try/catch, precisely because that guarantee lives here.
  */
 export interface InstrumentationContract {
+  /**
+   * Optional, additive: declare that this backend DISCARDS every span and
+   * metric it is handed.
+   *
+   * WHY: a call site that knows the backend throws everything away can skip
+   * building expensive attributes (hashing, redaction walks, stringifying)
+   * whose only consumer is that backend. Absent/`false` means "attributes may
+   * be observed" — every existing implementation stays valid and keeps its
+   * full attribute rendering, so no emitted byte changes for a real backend.
+   */
+  readonly isNoop?: boolean;
   startSpan(name: string, attrs?: Record<string, unknown>): SpanLike;
   emitMetric(name: string, value: number, type: MetricType, attrs?: Record<string, unknown>): void;
   /**
@@ -159,6 +170,10 @@ export const MetricNames = {
  * signature is a subset of the contract is a swap that silently stops compiling.
  */
 export class NoopInstrumentation implements InstrumentationContract {
+  /** Every attribute handed here is discarded — see the contract member. */
+  // fallow-ignore-next-line unused-class-member -- read via InstrumentationContract at call sites
+  readonly isNoop = true;
+
   startSpan(name: string, _attrs?: Record<string, unknown>): SpanLike {
     const startTime = Date.now();
     return {

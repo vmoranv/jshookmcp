@@ -216,4 +216,54 @@ describe('artifactRetention races', () => {
     // Deeply nested empty dirs are still pruned.
     await expect(stat(nested)).rejects.toThrow();
   });
+
+  it('emits files in readdir order across stat batches, so the size-pass tie-break is stable', async () => {
+    // walkAndProcess batches stat() calls in groups of 32 and flushes before
+    // each directory recursion. The flush-before-recursion rule is what keeps
+    // emission order identical to the old serial walk — if it regressed, the
+    // stable size-pass sort would prune a different file.
+    const wasmDir = join(root, 'artifacts', 'wasm');
+    // "zz-" so readdir returns it AFTER every t*.bin: the pending stat batch
+    // must be flushed before this recursion, otherwise deep.bin would be
+    // emitted ahead of the t32..t39 tail and shift the size-pass tie-break.
+    const nested = join(wasmDir, 'zz-nested');
+    await mkdir(nested, { recursive: true });
+    await setupSpies(root);
+
+    // 40 files in the top directory (spans two 32-entry batches) plus one in a
+    // subdirectory. The subdirectory entry is discovered by readdir order, and
+    // the batch must be flushed BEFORE recursing into it.
+    const same = new Date('2024-06-01T00:00:00.000Z');
+    const topNames = Array.from({ length: 40 }, (_, i) => `t${String(i).padStart(2, '0')}.bin`);
+    for (const name of topNames) {
+      const file = join(wasmDir, name);
+      await writeFile(file, 'x'.repeat(10));
+      await utimes(file, same, same);
+    }
+    const deep = join(nested, 'deep.bin');
+    await writeFile(deep, 'x'.repeat(10));
+    await utimes(deep, same, same);
+
+    const { cleanupArtifacts } = await import('@utils/artifactRetention');
+    const result = await cleanupArtifacts({
+      categories: ['wasm'],
+      retentionDays: 0,
+      maxTotalBytes: 200,
+      dryRun: true,
+      now: same.getTime() + DAY_MS,
+    });
+
+    expect(result.scannedFiles).toBe(41);
+    // 410 bytes under a 200-byte cap: 21 files go, all on an identical mtime,
+    // so the prune set is decided purely by emission order.
+    expect(result.removedFiles).toBe(21);
+    expect(result.remainingFiles).toBe(20);
+    // Emission order must be readdir order: t00..t39 first, deep.bin last.
+    // The prune therefore takes t00..t20 and leaves deep.bin plus t21..t39.
+    expect(result.removedSample).toHaveLength(20);
+    for (const sample of result.removedSample) {
+      expect(sample).toMatch(/artifacts\/wasm\/t\d\d\.bin$/);
+      expect(sample).not.toContain('deep.bin');
+    }
+  });
 });

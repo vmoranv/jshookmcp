@@ -78,6 +78,32 @@ export class RingBuffer<T> {
     return result;
   }
 
+  /**
+   * Walk the live buffer oldest→newest, calling `fn` for each element, without
+   * materializing a snapshot (O(n), no allocation). Unlike `[Symbol.iterator]`
+   * this does not copy, so callers must not push/shift during the walk.
+   */
+  forEach(fn: (item: T, index: number) => void): void {
+    for (let i = 0; i < this.count; i++) {
+      const item = this.buf[(this.head + i) % this.buf.length];
+      if (item !== undefined) fn(item, i);
+    }
+  }
+
+  /**
+   * Return the newest element matching `predicate` without materializing the
+   * buffer (O(k) in the number of elements scanned, no allocation). Walks
+   * newest→oldest and returns on the first match, so it is equivalent to
+   * scanning `toArray()` backwards.
+   */
+  findLast(predicate: (item: T) => boolean): T | undefined {
+    for (let i = this.count - 1; i >= 0; i--) {
+      const item = this.buf[(this.head + i) % this.buf.length];
+      if (item !== undefined && predicate(item)) return item;
+    }
+    return undefined;
+  }
+
   map<U>(fn: (item: T, index: number) => U): U[] {
     const result: U[] = Array.from<U>({ length: this.count });
     for (let i = 0; i < this.count; i++) {

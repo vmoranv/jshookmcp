@@ -139,6 +139,12 @@ export class TaskQueue<T, R> {
     resolve: (value: R) => void;
     reject: (error: Error) => void;
   }> = [];
+  /**
+   * Head cursor instead of Array.shift(): shift() is O(n), and add()/every
+   * `finally` re-entered process(), so N adds did O(N^2) shifting. The array is
+   * reset once the cursor catches up, preserving FIFO order exactly.
+   */
+  private head = 0;
   private running = 0;
   private maxConcurrency: number;
   private executor: (item: T) => Promise<R>;
@@ -158,20 +164,36 @@ export class TaskQueue<T, R> {
   async add(item: T): Promise<R> {
     return new Promise((resolve, reject) => {
       this.queue.push({ item, resolve, reject });
-      void this.process();
+      // Start as many tasks as the concurrency limit allows; previously each
+      // add() spawned a competing process() that could each shift a task.
+      this.pump();
     });
   }
 
-  private async process(): Promise<void> {
-    if (this.running >= this.maxConcurrency || this.queue.length === 0) {
-      return;
+  /**
+   * Single drain loop guarded by the `running` counter: it fills every free
+   * slot and stops, so re-entrancy from add()/finally cannot double-shift.
+   */
+  private pump(): void {
+    while (this.running < this.maxConcurrency && this.head < this.queue.length) {
+      const task = this.queue[this.head];
+      this.head++;
+      if (this.head === this.queue.length) {
+        this.queue = [];
+        this.head = 0;
+      }
+      if (!task) continue;
+
+      this.running++;
+      void this.execute(task);
     }
+  }
 
-    const task = this.queue.shift();
-    if (!task) return;
-
-    this.running++;
-
+  private async execute(task: {
+    item: T;
+    resolve: (value: R) => void;
+    reject: (error: Error) => void;
+  }): Promise<void> {
     try {
       const result = await this.executor(task.item);
       task.resolve(result);
@@ -179,23 +201,24 @@ export class TaskQueue<T, R> {
       task.reject(error instanceof Error ? error : new Error(String(error)));
     } finally {
       this.running--;
-      void this.process();
+      this.pump();
     }
   }
 
   getStatus() {
     return {
-      queueLength: this.queue.length,
+      queueLength: this.queue.length - this.head,
       running: this.running,
       maxConcurrency: this.maxConcurrency,
     };
   }
 
   clear(): void {
-    this.queue.forEach((task) => {
-      task.reject(new Error('Queue cleared'));
-    });
+    for (let i = this.head; i < this.queue.length; i++) {
+      this.queue[i]?.reject(new Error('Queue cleared'));
+    }
     this.queue = [];
+    this.head = 0;
   }
 }
 

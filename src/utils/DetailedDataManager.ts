@@ -443,9 +443,14 @@ export class DetailedDataManager {
       effectiveSize = reserialized.size;
     }
 
-    // CAS Deduplication: check if an identical non-expired payload is already cached
+    // CAS Deduplication: check if an identical non-expired payload is already cached.
+    // WHY the hash is lazy: sha256 over multi-MB JSON is the single most
+    // expensive step of a store, and `contentHash` is only ever READ when the
+    // caller asked to deduplicate. The offloader stores every response over the
+    // detail threshold without it, so an eager hash buys nothing there. Entries
+    // stored without dedup therefore carry no hash (and no index entry).
     const contentHash =
-      jsonForDisk !== undefined
+      deduplicate && jsonForDisk !== undefined
         ? createHash('sha256').update(jsonForDisk).digest('hex').slice(0, 16)
         : undefined;
 

@@ -381,25 +381,52 @@ async function walkAndProcess(
     return;
   }
 
+  // Stat consecutive files in bounded batches instead of one serial round trip
+  // each: startup cleanup awaits this walk, so a 20k-file artifacts root cost
+  // 20k sequential stats before the server could accept a request. 32 keeps the
+  // libuv threadpool saturated without flooding it (default pool size is 4, and
+  // an unbounded batch on a huge directory would queue thousands of requests).
+  // Entries are still emitted in readdir order — directory recursion stays
+  // sequential — so removedSample, the remaining order and the stable
+  // size-pass sort (which decides which files a tie prunes) are unchanged.
+  const STAT_BATCH_SIZE = 32;
+  const pendingPaths: string[] = [];
+
+  async function flushPendingFiles(): Promise<void> {
+    while (pendingPaths.length > 0) {
+      const paths = pendingPaths.splice(0, STAT_BATCH_SIZE);
+      const infos = await Promise.all(
+        paths.map((path) =>
+          stat(path).catch(() => {
+            // Unreadable file — skipped, exactly as the serial loop did.
+            return null;
+          }),
+        ),
+      );
+      for (let i = 0; i < paths.length; i++) {
+        const path = paths[i];
+        const info = infos[i];
+        if (path === undefined || info === undefined || info === null) continue;
+        onFile({
+          path,
+          relativePath: relativePathFromRoot(root, path),
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+        });
+      }
+    }
+  }
+
   for (const entry of entries) {
     const entryPath = join(directory, entry.name);
     if (entry.isDirectory()) {
+      await flushPendingFiles();
       await walkAndProcess(entryPath, root, cutoff, dryRun, onFile);
     } else if (entry.isFile()) {
-      let info;
-      try {
-        info = await stat(entryPath);
-      } catch {
-        continue;
-      }
-      onFile({
-        path: entryPath,
-        relativePath: relativePathFromRoot(root, entryPath),
-        size: info.size,
-        mtimeMs: info.mtimeMs,
-      });
+      pendingPaths.push(entryPath);
     }
   }
+  await flushPendingFiles();
 }
 
 async function removeFileIfUnchanged(
