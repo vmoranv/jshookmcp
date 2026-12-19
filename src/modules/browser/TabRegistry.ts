@@ -259,7 +259,7 @@ export class TabRegistry<PageLike = unknown> {
     const entry = this.currentPageId ? this.tabsById.get(this.currentPageId) : null;
     if (!entry || entry.stale) return;
     const page = entry.page as { url?: () => string; title?: () => Promise<string> };
-    if (typeof page?.url !== 'function') return;
+    if (typeof page.url !== 'function') return;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -273,7 +273,9 @@ export class TabRegistry<PageLike = unknown> {
       const title = await Promise.race([
         page.title(),
         new Promise<string>((resolve) => {
-          timer = setTimeout(() => resolve(''), TITLE_READ_TIMEOUT_MS);
+          timer = setTimeout(() => {
+            resolve('');
+          }, TITLE_READ_TIMEOUT_MS);
         }),
       ]);
       if (page.url() === url) meta.title = title;
