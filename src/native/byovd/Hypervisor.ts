@@ -46,6 +46,8 @@
  */
 
 import { cpus } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { logger } from '@utils/logger';
 import { HYPERVISOR_ENABLED, HYPERVISOR_MAX_INSTANCES } from '@src/constants/hypervisor';
 import {
@@ -140,6 +142,34 @@ import type {
   VmcsConfig,
   VmcsFieldManifestEntry,
 } from './Hypervisor.types';
+
+const execFileAsync = promisify(execFile);
+
+/** PowerShell / wsl probe output is small, but execFile defaults maxBuffer to 1 MB. */
+const PROBE_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Max age of the cross-call `conflicts` snapshot before the next
+ * `detectCapabilities()` re-probes it (async — never inside a sync path).
+ *
+ * Staleness window rationale, per probe (see detectConflicts / detectConflictsAsync):
+ *   - CPUID.1:ECX[31] and the Hyper-V leaf 0x40000000 signature read the *running*
+ *     hypervisor state — effectively boot-time, cannot change without a reboot.
+ *   - `Get-WindowsOptionalFeature Microsoft-Hyper-V-All` reads the *persistent boot
+ *     config* (DISM/registry feature state) — changes only take effect after a reboot.
+ *   - `wsl --status` reports the *installed* distro/default version — persistent
+ *     config, not whether a WSL2 VM is currently running.
+ *   - `HKLM\...\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity\Enabled` and
+ *     `HKLM\...\DeviceGuard\EnableVirtualizationBasedSecurity` are the *boot-time
+ *     persistent config* keys (Microsoft Learn), NOT the volatile runtime keys
+ *     (`Control\CI\State\HVCIEnabled`, `DeviceGuard\State\SecurityServicesRunning`).
+ *     So this snapshot cannot observe a runtime VBS/HVCI start/stop at all — those
+ *     live in keys this code does not read.
+ * All four probes are registry/feature state (kov.dev trust hierarchy: registry is
+ * tier 1, fully spoofable from kernel), so the value is advisory either way; the TTL
+ * bounds how long a spoofed or pre-change snapshot can be served.
+ */
+const CONFLICTS_TTL_MS = 60_000;
 
 // ═══════════════════════════════════════════════════════════════════════
 // SECTION 1: CPUID Detection
@@ -1378,17 +1408,124 @@ function detectConflicts(): HypervisorConflicts {
   return result;
 }
 
-function checkCr4Vmxe(): boolean {
+/**
+ * Async sibling of {@link detectConflicts}: identical probe sequence, but every
+ * child process runs through `execFile` (no shell) so the single MCP event loop
+ * is not stalled while PowerShell / wsl are running.
+ *
+ * The PowerShell commands are passed as a single `-Command` argument, which is
+ * exactly what the previous `execSync` shell string expanded to — no pipes,
+ * globs or redirections were involved, so dropping the shell is behaviour-preserving.
+ */
+async function detectConflictsAsync(): Promise<HypervisorConflicts> {
+  const result: HypervisorConflicts = {
+    hyperv: false,
+    wsl2: false,
+    vbs: false,
+    hvci: false,
+    virtualizationBasedSecurity: false,
+  };
+
+  if (process.platform !== 'win32') return result;
+
+  // Check CPUID.1:ECX[31] — hypervisor present bit
+  const cpuid1 = detectCpuid1();
+  if (cpuid1?.hypervisorPresent) {
+    result.hyperv = true;
+  }
+
+  // Check Hyper-V hypervisor leaf at CPUID.0x40000000
+  const hvLeaf = executeCpuid(0x40000000, 0);
+  if (hvLeaf) {
+    const sig = Buffer.alloc(12);
+    sig.writeUInt32LE(hvLeaf.ebx, 0);
+    sig.writeUInt32LE(hvLeaf.ecx, 4);
+    sig.writeUInt32LE(hvLeaf.edx, 8);
+    if (sig.toString('ascii').replaceAll('\x00', '').includes('Microsoft')) {
+      result.hyperv = true;
+    }
+  }
+
+  // Check Windows Hyper-V feature via PowerShell
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        '(Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All).State',
+      ],
+      { encoding: 'utf8', timeout: 10000, maxBuffer: PROBE_MAX_BUFFER_BYTES },
+    );
+    if (stdout.trim() === 'Enabled') {
+      result.hyperv = true;
+    }
+  } catch {
+    /* non-fatal */
+  }
+
+  // WSL2 detection
+  try {
+    const { stdout } = await execFileAsync('wsl', ['--status'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: PROBE_MAX_BUFFER_BYTES,
+    });
+    if (stdout.includes('WSL2') || stdout.includes('version: 2')) {
+      result.wsl2 = true;
+    }
+  } catch {
+    /* WSL not installed */
+  }
+
+  // VBS / HVCI detection via registry
+  try {
+    // Check HVCI (Memory Integrity)
+    const { stdout: hvciOut } = await execFileAsync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        '(Get-ItemProperty -Path HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity -Name Enabled -ErrorAction SilentlyContinue).Enabled',
+      ],
+      { encoding: 'utf8', timeout: 10000, maxBuffer: PROBE_MAX_BUFFER_BYTES },
+    );
+    if (hvciOut.trim() === '1') {
+      result.hvci = true;
+    }
+
+    // Check VBS
+    const { stdout: vbsOut } = await execFileAsync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        '(Get-ItemProperty -Path HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard -Name EnableVirtualizationBasedSecurity -ErrorAction SilentlyContinue).EnableVirtualizationBasedSecurity',
+      ],
+      { encoding: 'utf8', timeout: 10000, maxBuffer: PROBE_MAX_BUFFER_BYTES },
+    );
+    if (vbsOut.trim() === '1') {
+      result.vbs = true;
+    }
+  } catch {
+    /* non-fatal — registry keys may not exist */
+  }
+
+  result.virtualizationBasedSecurity = result.vbs || result.hvci;
+
+  return result;
+}
+
+function checkCr4Vmxe(conflicts: HypervisorConflicts): boolean {
   if (process.platform !== 'win32') return false;
-  const conflicts = detectConflicts();
   return !conflicts.hyperv && detectCpuid1()?.vmxSupported === true;
 }
 
-function isAdmin(): boolean {
+/** Admin probe — runs through `execFile` so the event loop is not stalled. */
+async function isAdminAsync(): Promise<boolean> {
   if (process.platform !== 'win32') return false;
   try {
-    const { execSync } = require('node:child_process');
-    execSync('net session', { timeout: 5000, stdio: 'ignore' });
+    await execFileAsync('net', ['session'], { timeout: 5000, maxBuffer: PROBE_MAX_BUFFER_BYTES });
     return true;
   } catch {
     return false;
@@ -1815,6 +1952,22 @@ export class Hypervisor {
   } | null = null;
   private vmcsFields: VmcsFieldConfig | null = null;
   private conflicts: HypervisorConflicts | null = null;
+  /**
+   * `Date.now()` at the moment `this.conflicts` was captured; 0 when uncaptured.
+   * Exposed through `getCapabilityReport().conflictsCapturedAt` /
+   * `conflictsAgeMs` so a consumer can see the staleness instead of trusting a
+   * silent cross-call cache.
+   */
+  private conflictsCapturedAt = 0;
+
+  /**
+   * True when the cached conflict snapshot is missing or older than
+   * {@link CONFLICTS_TTL_MS}. Never probes — a pure clock comparison, safe to
+   * call from synchronous code.
+   */
+  private conflictsStale(): boolean {
+    return this.conflicts === null || Date.now() - this.conflictsCapturedAt >= CONFLICTS_TTL_MS;
+  }
   private preparationsComplete = false;
   private featureControlResult: Awaited<ReturnType<typeof readFeatureControl>> | null = null;
 
@@ -1833,14 +1986,18 @@ export class Hypervisor {
 
   // ── Safety Gates ──
 
-  checkEnabled(): { enabled: boolean; reason?: string } {
+  /**
+   * Safety gates: env flag, platform, and the `net session` admin probe — the
+   * probe runs through `execFile` so the event loop is not stalled.
+   */
+  async checkEnabledAsync(): Promise<{ enabled: boolean; reason?: string }> {
     if (!HYPERVISOR_ENABLED) {
       return { enabled: false, reason: 'JSHOOK_HYPERVISOR_ENABLE is not set to 1' };
     }
     if (process.platform !== 'win32') {
       return { enabled: false, reason: 'Hypervisor only supported on Windows (Intel VT-x)' };
     }
-    if (!isAdmin()) {
+    if (!(await isAdminAsync())) {
       return { enabled: false, reason: 'Administrator privileges required' };
     }
     return { enabled: true };
@@ -1848,83 +2005,111 @@ export class Hypervisor {
 
   // ── Capability Detection ──
 
+  private async resolveConflictsSnapshot(): Promise<HypervisorConflicts> {
+    // Probe live system state once per detectCapabilities() call; checkCr4Vmxe()
+    // below reuses this snapshot so the four blocking probes are not run a second
+    // time. Cross-call: a snapshot left by a previous call is reused only while it
+    // is inside CONFLICTS_TTL_MS; past that the async probe runs again. Still one
+    // probe set per call. capturedAt is refreshed ONLY on a real probe — reusing
+    // the cache must not reset its age.
+    const cached = this.conflicts;
+    if (cached !== null && !this.conflictsStale()) {
+      return cached;
+    }
+    const conflicts = await detectConflictsAsync();
+    this.conflicts = conflicts;
+    this.conflictsCapturedAt = Date.now();
+    return conflicts;
+  }
+
+  private async probeByovdActive(): Promise<boolean> {
+    try {
+      const { byovdManager } = await import('./ByovdManager');
+      return byovdManager.isActive();
+    } catch {
+      return false; // BYOVD unavailable
+    }
+  }
+
+  private async probeVmxHardware(
+    byovdActive: boolean,
+    vtxSupported: boolean,
+  ): Promise<{
+    vmxBasic: VmxBasicInfo | null;
+    eptVpid: EptVpidCapabilities | null;
+    eptSupported: boolean;
+    vpidSupported: boolean;
+    unrestrictedGuest: boolean;
+  }> {
+    if (!(byovdActive && vtxSupported)) {
+      return {
+        vmxBasic: null,
+        eptVpid: null,
+        eptSupported: false,
+        vpidSupported: false,
+        unrestrictedGuest: false,
+      };
+    }
+
+    const basicMsr = await readMsr(IA32_VMX_BASIC);
+    const vmxBasic = basicMsr === null ? null : parseVmxBasic(basicMsr);
+
+    const eptMsr = await readMsr(IA32_VMX_EPT_VPID_CAP);
+    const eptVpid = eptMsr === null ? null : parseEptVpidCap(eptMsr);
+    const eptSupported = eptVpid !== null;
+    const vpidSupported =
+      eptVpid !== null &&
+      (eptVpid.invvpidIndividualAddress ||
+        eptVpid.invvpidSingleContext ||
+        eptVpid.invvpidAllContexts);
+
+    const ctls2Msr = await readMsr(IA32_VMX_PROCBASED_CTLS2);
+    const unrestrictedGuest =
+      ctls2Msr !== null && (ctls2Msr & BigInt(CPU_BASED_CTL2_UNRESTRICTED_GUEST)) !== 0n;
+
+    // Check IA32_FEATURE_CONTROL — VMXON gatekeeper
+    try {
+      this.featureControlResult = await readFeatureControl();
+    } catch {
+      this.featureControlResult = null;
+    }
+
+    // Read ALL capability MSRs
+    if (vmxBasic) {
+      this.capabilityMsrs = await readAllVmxMsrs(vmxBasic.trueControls);
+      if (this.capabilityMsrs) {
+        this.adjustedControls = computeAdjustedControls(this.capabilityMsrs);
+      }
+    }
+
+    return { vmxBasic, eptVpid, eptSupported, vpidSupported, unrestrictedGuest };
+  }
+
+  private async resolveCompatibility(
+    cpuid1: Cpuid1Features | null,
+    conflicts: HypervisorConflicts,
+    byovdActive: boolean,
+  ): Promise<VmxCapabilities['compatibility']> {
+    if (process.platform !== 'win32') return 'not_windows';
+    if (!cpuid1?.vmxSupported) return 'no_vtx';
+    if (conflicts.hyperv) return 'hyperv_conflict';
+    if (!byovdActive) return 'no_byovd';
+    return (await isAdminAsync()) ? 'ready' : 'no_admin';
+  }
+
   async detectCapabilities(): Promise<VmxCapabilities> {
-    if (this.capabilities) return this.capabilities;
+    if (this.capabilities && !this.conflictsStale()) return this.capabilities;
 
     const vendor = detectVendor();
     const maxExtLeaf = detectMaxExtendedLeaf();
     const brand = maxExtLeaf >= 0x80000004 ? detectBrand() : 'unknown';
     const cpuid1 = detectCpuid1();
-    const conflicts = detectConflicts();
-    this.conflicts = conflicts;
-    const cr4VmxeSet = checkCr4Vmxe();
-
-    let byovdActive = false;
-    try {
-      const { byovdManager } = await import('./ByovdManager');
-      byovdActive = byovdManager.isActive();
-    } catch {
-      /* BYOVD unavailable */
-    }
-
-    let vmxBasic: VmxBasicInfo | null = null;
-    let eptVpid: EptVpidCapabilities | null = null;
+    const conflicts = await this.resolveConflictsSnapshot();
+    const cr4VmxeSet = checkCr4Vmxe(conflicts);
+    const byovdActive = await this.probeByovdActive();
     const vtxSupported = cpuid1?.vmxSupported === true;
-    let eptSupported = false;
-    let vpidSupported = false;
-    let unrestrictedGuest = false;
-
-    if (byovdActive && vtxSupported) {
-      const basicMsr = await readMsr(IA32_VMX_BASIC);
-      if (basicMsr !== null) {
-        vmxBasic = parseVmxBasic(basicMsr);
-      }
-
-      const eptMsr = await readMsr(IA32_VMX_EPT_VPID_CAP);
-      if (eptMsr !== null) {
-        eptVpid = parseEptVpidCap(eptMsr);
-        eptSupported = true;
-        vpidSupported =
-          eptVpid.invvpidIndividualAddress ||
-          eptVpid.invvpidSingleContext ||
-          eptVpid.invvpidAllContexts;
-      }
-
-      const ctls2Msr = await readMsr(IA32_VMX_PROCBASED_CTLS2);
-      if (ctls2Msr !== null) {
-        unrestrictedGuest = (ctls2Msr & BigInt(CPU_BASED_CTL2_UNRESTRICTED_GUEST)) !== 0n;
-      }
-
-      // Check IA32_FEATURE_CONTROL — VMXON gatekeeper
-      try {
-        this.featureControlResult = await readFeatureControl();
-      } catch {
-        this.featureControlResult = null;
-      }
-
-      // Read ALL capability MSRs
-      if (vmxBasic) {
-        this.capabilityMsrs = await readAllVmxMsrs(vmxBasic.trueControls);
-        if (this.capabilityMsrs) {
-          this.adjustedControls = computeAdjustedControls(this.capabilityMsrs);
-        }
-      }
-    }
-
-    let compatibility: VmxCapabilities['compatibility'] = 'not_windows';
-    if (process.platform === 'win32') {
-      if (!cpuid1?.vmxSupported) {
-        compatibility = 'no_vtx';
-      } else if (conflicts.hyperv) {
-        compatibility = 'hyperv_conflict';
-      } else if (!byovdActive) {
-        compatibility = 'no_byovd';
-      } else if (!isAdmin()) {
-        compatibility = 'no_admin';
-      } else {
-        compatibility = 'ready';
-      }
-    }
+    const hardware = await this.probeVmxHardware(byovdActive, vtxSupported);
+    const compatibility = await this.resolveCompatibility(cpuid1, conflicts, byovdActive);
 
     this.capabilities = {
       cpuid1: cpuid1 ?? {
@@ -1940,11 +2125,11 @@ export class Hypervisor {
       vendor,
       brand,
       vtxSupported,
-      eptSupported,
-      vpidSupported,
-      unrestrictedGuest,
-      vmxBasic,
-      eptVpid,
+      eptSupported: hardware.eptSupported,
+      vpidSupported: hardware.vpidSupported,
+      unrestrictedGuest: hardware.unrestrictedGuest,
+      vmxBasic: hardware.vmxBasic,
+      eptVpid: hardware.eptVpid,
       hypervActive: conflicts.hyperv,
       wsl2Active: conflicts.wsl2,
       cr4VmxeSet,
@@ -2146,6 +2331,19 @@ export class Hypervisor {
       kernelChecklist.unshift('0. Call detectCapabilities() + prepareForKernel() first');
     }
 
+    // Freshness signal: getCapabilityReport() stays synchronous, so it can never
+    // re-probe — it reports the cached snapshot plus how old it is. A consumer
+    // must re-run detectCapabilities() (async, TTL-bounded) before trusting these
+    // values if conflictsStale is true.
+    const conflictsCached = this.conflicts;
+    const conflictsProbedInline = conflictsCached === null;
+    if (!conflictsProbedInline && this.conflictsStale()) {
+      kernelChecklist.unshift(
+        `0. conflicts snapshot is older than ${CONFLICTS_TTL_MS}ms — re-run detectCapabilities()`,
+      );
+    }
+    const conflictsValue = conflictsCached ?? detectConflicts();
+
     // Build VMCS field manifest — maps encodings to pre-computed values
     const vmcsFieldManifest: VmcsFieldManifestEntry[] = [];
     const vmcsFieldsData = this.vmcsFields;
@@ -2226,7 +2424,11 @@ export class Hypervisor {
           invvpidAllContexts: false,
         },
       },
-      conflicts: this.conflicts ?? detectConflicts(),
+      conflicts: conflictsValue,
+      // Carried with the data: an inline probe is age 0 / not stale; a cached snapshot
+      // reports the clock of its real capture. Never re-probes (getCapabilityReport stays sync).
+      conflictsCapturedAt: conflictsProbedInline ? Date.now() : this.conflictsCapturedAt,
+      conflictsStale: conflictsProbedInline ? false : this.conflictsStale(),
       allocations: {
         vmxonRegions: this.allocations?.vmxonRegions ?? [],
         eptTables: this.allocations?.eptTables ?? null,
@@ -2354,6 +2556,15 @@ export class Hypervisor {
     return this.conflicts;
   }
 
+  /**
+   * Age in ms of the cached conflict snapshot (0 when it was captured just now,
+   * `null` when nothing has been captured yet). Read-only freshness signal for
+   * callers of {@link Hypervisor.getConflicts}.
+   */
+  getConflictsAgeMs(): number | null {
+    return this.conflicts === null ? null : Date.now() - this.conflictsCapturedAt;
+  }
+
   isPrepared(): boolean {
     return this.preparationsComplete;
   }
@@ -2379,7 +2590,7 @@ export class Hypervisor {
       return { success: false, error: 'Hypervisor has been shut down — create a new instance' };
     }
 
-    const enabled = this.checkEnabled();
+    const enabled = await this.checkEnabledAsync();
     if (!enabled.enabled) {
       return { success: false, error: enabled.reason };
     }
@@ -2436,6 +2647,10 @@ export class Hypervisor {
     this.allocations = null;
     this.vmcsFields = null;
     this.preparationsComplete = false;
+    // Conflicts are live system state (Hyper-V / WSL / VBS / HVCI registry + feature
+    // probes), so they are dropped with capabilities instead of outliving an unload.
+    this.conflicts = null;
+    this.conflictsCapturedAt = 0;
     // Note: virtual memory is NOT freed here — the OS reclaims on process exit.
     // Explicit VirtualFree would require tracking all handles across allocations.
 

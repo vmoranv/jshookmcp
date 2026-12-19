@@ -509,6 +509,18 @@ describe('capability report', () => {
     expect(typeof report.conflicts.virtualizationBasedSecurity).toBe('boolean');
   });
 
+  it('carries the conflicts staleness signal inside the report', async () => {
+    await instance!.detectCapabilities();
+    const report = instance!.getCapabilityReport();
+
+    expect(typeof report.conflictsStale).toBe('boolean');
+    expect(typeof report.conflictsCapturedAt).toBe('number');
+    // Just probed by detectCapabilities() above, so it must be inside the 60s TTL window.
+    expect(report.conflictsStale).toBe(false);
+    expect(report.conflictsCapturedAt).toBeGreaterThan(0);
+    expect(Date.now() - report.conflictsCapturedAt!).toBeLessThan(60_000);
+  });
+
   it('kernel checklist is non-empty', async () => {
     await instance!.detectCapabilities();
     const report = instance!.getCapabilityReport();
@@ -550,8 +562,8 @@ describe('capability report', () => {
 // ═══════════════════════════════════════════════════════════════════════
 
 describe('safety gates', () => {
-  it('reports disabled when JSHOOK_HYPERVISOR_ENABLE is not set', () => {
-    const result = instance!.checkEnabled();
+  it('reports disabled when JSHOOK_HYPERVISOR_ENABLE is not set', async () => {
+    const result = await instance!.checkEnabledAsync();
     if (HYPERVISOR_ENABLED) {
       expect(result.enabled).toBe(true);
     } else {

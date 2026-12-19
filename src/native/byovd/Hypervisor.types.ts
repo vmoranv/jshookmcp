@@ -425,6 +425,30 @@ export interface HypervisorCapabilityReport {
   /** Conflict scan results. */
   conflicts: HypervisorConflicts;
 
+  /**
+   * `Date.now()` at the moment the `conflicts` snapshot above was captured.
+   *
+   * The snapshot is cached across `detectCapabilities()` calls for a 60 s window
+   * (`CONFLICTS_TTL_MS`), so `conflicts` may be up to 60 s old — read this (or
+   * {@link HypervisorCapabilityReport.conflictsStale}) before acting on it.
+   * Optional: this is a public shape other code may construct.
+   *
+   * Caveat that no age can express: the probes read *persistent boot-config* keys
+   * (DISM feature state, `DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity\Enabled`,
+   * `DeviceGuard\EnableVirtualizationBasedSecurity`), NOT the volatile runtime keys
+   * (`Control\CI\State\HVCIEnabled`, `DeviceGuard\State\SecurityServicesRunning`).
+   * A runtime VBS/HVCI start or stop is therefore invisible at any age, including 0.
+   */
+  conflictsCapturedAt?: number;
+
+  /**
+   * True when the `conflicts` snapshot is older than the 60 s TTL window and must
+   * be re-probed via `detectCapabilities()` (async) before it can be trusted.
+   * Always false when the snapshot was probed inline by this call. Optional: see
+   * {@link HypervisorCapabilityReport.conflictsCapturedAt}.
+   */
+  conflictsStale?: boolean;
+
   /** Physical memory allocations (VMXON regions per CPU, EPT, MSR bitmap). */
   allocations: {
     vmxonRegions: PerProcessorSetup[];
