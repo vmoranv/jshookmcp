@@ -474,14 +474,23 @@ describe('PageEvaluationHandlers – handlePageWaitForSelector', () => {
       success: true,
       message: 'found #btn',
     });
-    const body = parseJson<PageWaitForSelectorResponse>(
-      await handlers.handlePageWaitForSelector({
-        selector: '#btn',
-        timeout: 5000,
-      }),
-    );
+    const response = await handlers.handlePageWaitForSelector({ selector: '#btn', timeout: 5000 });
     expect(pageController.waitForSelector).toHaveBeenCalledWith('#btn', 5000);
-    expect(body.success).toBe(true);
+    expect(response.isError).not.toBe(true);
+    expect(parseJson<PageWaitForSelectorResponse>(response).success).toBe(true);
+  });
+
+  it('marks a Chrome selector timeout as an MCP error and preserves its message', async () => {
+    const message = 'Timeout waiting for selector: #missing';
+    pageController.waitForSelector.mockResolvedValueOnce({ success: false, message });
+
+    const response = await handlers.handlePageWaitForSelector({ selector: '#missing' });
+
+    expect(response.isError).toBe(true);
+    expect(parseJson<PageWaitForSelectorResponse>(response)).toMatchObject({
+      success: false,
+      message,
+    });
   });
 
   it('waits for selector on camoufox and returns element info', async () => {
