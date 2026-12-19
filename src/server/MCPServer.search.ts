@@ -279,7 +279,8 @@ const META_TOOL_DEFINITIONS: MetaToolDef[] = [
       properties: {
         domain: {
           type: 'string',
-          description: 'Domain name to activate (e.g. "debugger", "network")',
+          description:
+            'In the form, enter a domain name without quotes (e.g. browser, debugger, network).',
         },
         ttlMinutes: {
           type: 'number',
