@@ -26,7 +26,7 @@ pre-commit:
       # (`@jshookmcp/jshook`, which provides no `oxfmt` binary) and looks for
       # the tool relative to D:/coding/reverse, failing every commit. Same
       # resolution rule as `fallow` below.
-      run: pnpm exec oxfmt {staged_files} --write
+      run: pnpm exec oxfmt {staged_files} --write --no-error-on-unmatched-pattern
       stage_fixed: true
     oxlint:
       glob: "*.{ts,tsx,js,mjs}"
