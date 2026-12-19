@@ -253,6 +253,24 @@ function matchByGeometry(
 }
 
 /**
+ * Match strategies, tried in this order with the first hit winning — the order
+ * is the confidence contract, so a text hit always beats a dimension hit for
+ * the same pair. Reordering this list changes which matchType callers see.
+ *
+ * Hoisted to module scope because `tryMatch` runs once per (skia, js) pair
+ * inside the O(n·m) correlation loop; building it per call allocated one
+ * 6-element array per pair (10M pairs → 10M arrays). Never mutated.
+ */
+const MATCH_STRATEGIES = [
+  matchByText,
+  matchByDimension,
+  matchByColor,
+  matchByUrl,
+  matchByName,
+  matchByGeometry,
+] as const;
+
+/**
  * Try to match a single Skia object with a JS object.
  *
  * Strategies are tried in this order and the first hit wins — the order is the
@@ -260,15 +278,7 @@ function matchByGeometry(
  * pair. Reordering this list changes which matchType callers see.
  */
 function tryMatch(skiaObj: SkiaMatchCandidate, jsObj: JSObjectInfo): SkiaJSCorrelation | null {
-  const strategies = [
-    matchByText,
-    matchByDimension,
-    matchByColor,
-    matchByUrl,
-    matchByName,
-    matchByGeometry,
-  ];
-  for (const strategy of strategies) {
+  for (const strategy of MATCH_STRATEGIES) {
     const hit = strategy(skiaObj, jsObj);
     if (hit) return hit;
   }
@@ -339,17 +349,25 @@ function extractColorFromPaint(paintInfo: Record<string, unknown>): string | und
 }
 
 /**
+ * Numeric property names inspected for dimension matching.
+ *
+ * Hoisted to module scope because `matchDimensions` runs inside the O(n·m)
+ * correlation loop; building it per call allocated one 8-element array per
+ * (skia, js) pair. Never mutated.
+ */
+const DIMENSION_KEYS = ['width', 'height', 'w', 'h', 'sizeX', 'sizeY', 'sw', 'sh'] as const;
+
+/**
  * Match dimensions between Skia bounds and JS numeric properties.
  */
 function matchDimensions(
   bounds: { width: number; height: number },
   props: Record<string, number>,
 ): { confidence: number; explanation: string } | null {
-  const dimKeys = ['width', 'height', 'w', 'h', 'sizeX', 'sizeY', 'sw', 'sh'];
   let matchedWidth = false;
   let matchedHeight = false;
 
-  for (const key of dimKeys) {
+  for (const key of DIMENSION_KEYS) {
     const val = props[key];
     if (val === undefined) continue;
     if (key === 'width' || key === 'w' || key === 'sizeX' || key === 'sw') {
@@ -386,7 +404,14 @@ function matchGeometry(
   let matchedX = false;
   let matchedY = false;
 
-  for (const [key, val] of Object.entries(props)) {
+  // `for…in` + Object.hasOwn instead of Object.entries: this runs once per
+  // (skia, js) pair in the O(n·m) correlation loop, and Object.entries allocated
+  // a fresh array of [key, value] tuples per call. Same own-enumerable-string
+  // key set and order as Object.entries.
+  for (const key in props) {
+    if (!Object.hasOwn(props, key)) continue;
+    const val = props[key];
+    if (val === undefined) continue;
     if (key === 'x' || key === 'posX' || key === 'left') {
       if (Math.abs(val - bounds.x) <= GEOMETRY_TOLERANCE_PX) matchedX = true;
     }

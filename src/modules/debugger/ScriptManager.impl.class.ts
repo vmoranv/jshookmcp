@@ -83,11 +83,62 @@ export class ScriptManager {
   private initPromise?: Promise<void>;
 
   private keywordIndex: Map<string, KeywordIndexEntry[]> = new Map();
-  private indexedScripts = new Map<ScriptInfo, Promise<void>>();
+  /**
+   * Dedupes keyword indexing per script. A `WeakMap` instead of a `Map`: the keys
+   * are `ScriptInfo` objects already held by `this.scripts`, so a strong-ref map
+   * only ever duplicated that retention and kept scripts alive after eviction.
+   */
+  private indexedScripts = new WeakMap<ScriptInfo, Promise<void>>();
   private indexGeneration = 0;
+  /**
+   * Byte budget for `scriptChunks`. Every entry is a second full copy of a source
+   * that `script.source` already holds, so this store is pure overhead: it exists
+   * only for callers that chunk a script with no `scripts` entry. Capping by total
+   * bytes (not entry count) is what actually bounds RSS — one minified bundle can
+   * be a single multi-megabyte chunk.
+   */
+  private readonly MAX_SCRIPT_CHUNK_BYTES = 32 * 1024 * 1024;
   private scriptChunks: Map<string, ScriptChunk[]> = new Map();
+  private scriptChunkBytes = 0;
   private readonly CHUNK_SIZE = 100 * 1024;
+  /**
+   * Cap on TOTAL keyword-index entries, summed across every key. The previous
+   * check compared this against `keywordIndex.size` (distinct keys), so a common
+   * identifier under ONE key grew without limit and the cap never fired.
+   */
   private readonly MAX_KEYWORD_INDEX_ENTRIES = 50000;
+  private keywordIndexEntryCount = 0;
+  private keywordIndexCapped = false;
+  /**
+   * Passed as the (Experimental) `Debugger.enable` `maxScriptsCacheSize`
+   * parameter. Omitting it is documented as "puts no limit".
+   *
+   * MEASURED, NOT ASSUMED: Chrome 159.0.8154.110 (headless) ACCEPTS this
+   * parameter and then IGNORES it. A 64 KiB script was served in full by
+   * `Debugger.getScriptSource` in ~2 ms under an omitted budget, a 64 MiB
+   * budget, AND a 1 KiB budget — identical behaviour in all three. So on this
+   * Chrome the browser-side cache stays unbounded and {@link
+   * MAX_SCRIPT_SOURCE_BYTES} is the ONLY bound that actually applies. The
+   * parameter is still sent because it is harmless and a future Chrome may
+   * honour it; do not read this constant as a guarantee.
+   */
+  private readonly MAX_CDP_SCRIPT_CACHE_BYTES = 64 * 1024 * 1024;
+  /**
+   * Byte budget for the JS-side `script.source` strings. This is the ONLY bound
+   * that actually applies on Chrome 159, which accepts and then ignores
+   * `maxScriptsCacheSize` (see {@link MAX_CDP_SCRIPT_CACHE_BYTES}). Only the
+   * cached SOURCE TEXT is released — the `ScriptInfo` metadata entry (and
+   * therefore every `scriptId` / url lookup) stays, so `getScriptSource`
+   * transparently re-fetches via `Debugger.getScriptSource` instead of returning
+   * `null` for a script a caller still legitimately holds. Evicting metadata is
+   * NOT done here: that is the correctness bug the previous pass refused to
+   * introduce.
+   */
+  private readonly MAX_SCRIPT_SOURCE_BYTES = 64 * 1024 * 1024;
+  /** scriptId -> cached source byte length, in load order (oldest first). */
+  private loadedSourceBytes: Map<string, number> = new Map();
+  private scriptSourceBytes = 0;
+  private scriptSourceCapped = false;
   /** Throttle zombie-CDP probes — re-probe at most once per this interval. */
   private readonly CDP_HEALTH_PROBE_INTERVAL_MS = 30_000;
   private lastHealthProbeAt = 0;
@@ -142,12 +193,73 @@ export class ScriptManager {
       logger.debug(`Script parsed: ${params.url || 'inline'} (${params.scriptId})`);
     });
 
-    await this.cdpSession.send('Debugger.enable');
+    // `Debugger.enable` accepts an Experimental `maxScriptsCacheSize`. MEASURED on
+    // Chrome 159.0.8154.110: the parameter is accepted and then IGNORED — a 64 KiB
+    // script came back in full under an omitted budget, a 64 MiB budget, AND a
+    // 1 KiB budget alike. So this does NOT bound Chromium's cache on that build,
+    // and the JS-side source-text cap below is the only bound that applies. It is
+    // still sent because it is harmless and a future Chrome may honour it.
+    //
+    // The JS-side cap stays safe regardless: a released source is re-fetched with
+    // `Debugger.getScriptSource` rather than returning `null` for a script a
+    // caller still holds. A browser that REJECTS the parameter must not break
+    // init — fall back to today's behaviour.
+    try {
+      await this.cdpSession.send('Debugger.enable', {
+        maxScriptsCacheSize: this.MAX_CDP_SCRIPT_CACHE_BYTES,
+      });
+    } catch (error) {
+      logger.warn(
+        `Debugger.enable rejected maxScriptsCacheSize; retrying without it. ` +
+          `The browser script cache stays unbounded either way on current Chrome ` +
+          `(it ignores the parameter), so the JS-side source cap is what bounds memory:`,
+        error,
+      );
+      await this.cdpSession.send('Debugger.enable');
+    }
 
     this.initialized = true;
     // Fresh init implies a working session; skip the next throttled probe.
     this.lastHealthProbeAt = Date.now();
     logger.info('ScriptManager initialized');
+  }
+
+  /**
+   * Backstop byte cap on the cached source TEXT only. `ScriptInfo` metadata is
+   * never evicted, so every `scriptId`/url lookup still resolves; a dropped
+   * `source` is transparently re-fetched by `loadScriptSourceInternal` on the
+   * next read. That is why this cannot produce the `getScriptSource() === null`
+   * correctness bug that blocked metadata eviction.
+   */
+  private enforceScriptSourceBudget(justLoaded: ScriptInfo): void {
+    // Only sources reachable from `this.scripts` are accounted; a detached
+    // `ScriptInfo` a caller holds is the caller's own memory, not ours.
+    if (this.scripts.get(justLoaded.scriptId) !== justLoaded) return;
+    const justLoadedId = justLoaded.scriptId;
+    const previous = this.loadedSourceBytes.get(justLoadedId) ?? 0;
+    this.scriptSourceBytes -= previous;
+    this.loadedSourceBytes.delete(justLoadedId);
+    const length = justLoaded.source?.length ?? 0;
+    this.loadedSourceBytes.set(justLoadedId, length);
+    this.scriptSourceBytes += length;
+
+    for (const [scriptId, bytes] of this.loadedSourceBytes) {
+      if (this.scriptSourceBytes <= this.MAX_SCRIPT_SOURCE_BYTES) break;
+      if (scriptId === justLoadedId) continue;
+      const entry = this.scripts.get(scriptId);
+      if (entry && entry.source !== undefined) {
+        entry.source = undefined;
+      }
+      this.loadedSourceBytes.delete(scriptId);
+      this.scriptSourceBytes -= bytes;
+      if (!this.scriptSourceCapped) {
+        this.scriptSourceCapped = true;
+        logger.warn(
+          ` Cached script sources exceeded ${this.MAX_SCRIPT_SOURCE_BYTES} bytes; ` +
+            `oldest source text released (metadata kept, sources are re-fetched on demand).`,
+        );
+      }
+    }
   }
 
   private async loadScriptSourceInternal(script: ScriptInfo): Promise<boolean> {
@@ -163,6 +275,7 @@ export class ScriptManager {
       script.sourceLength = scriptSource.length;
 
       this.chunkScript(script.scriptId, scriptSource);
+      this.enforceScriptSourceBudget(script);
       return true;
     } catch (error) {
       logger.warn(`Failed to get source for script ${script.scriptId}:`, error);
@@ -229,10 +342,15 @@ export class ScriptManager {
         this.lastHealthProbeAt = 0;
         this.scripts.clear();
         this.scriptsByUrl.clear();
+        this.loadedSourceBytes.clear();
+        this.scriptSourceBytes = 0;
+        this.scriptSourceCapped = false;
         this.keywordIndex.clear();
-        this.indexedScripts.clear();
+        this.keywordIndexEntryCount = 0;
+        this.keywordIndexCapped = false;
         this.indexGeneration++;
         this.scriptChunks.clear();
+        this.scriptChunkBytes = 0;
         await this.init();
       }
     })();
@@ -452,10 +570,15 @@ export class ScriptManager {
   clear(): void {
     this.scripts.clear();
     this.scriptsByUrl.clear();
+    this.loadedSourceBytes.clear();
+    this.scriptSourceBytes = 0;
+    this.scriptSourceCapped = false;
     this.keywordIndex.clear();
-    this.indexedScripts.clear();
+    this.keywordIndexEntryCount = 0;
+    this.keywordIndexCapped = false;
     this.indexGeneration++;
     this.scriptChunks.clear();
+    this.scriptChunkBytes = 0;
     logger.info(' ScriptManager cleared - ready for new website');
   }
 
@@ -508,6 +631,22 @@ export class ScriptManager {
       if (!line) continue;
 
       for (const match of line.matchAll(keywordRegex)) {
+        // Total-entry cap. Skipping (rather than evicting) keeps the index
+        // prefix-stable and cheap, but it DOES mean `searchInScriptsEnhanced`
+        // can miss a match it would previously have found once this fires —
+        // see `keywordIndexCapped`. `searchInScripts` (the full-scan path) is
+        // unaffected and remains authoritative.
+        if (this.keywordIndexEntryCount >= this.MAX_KEYWORD_INDEX_ENTRIES) {
+          if (!this.keywordIndexCapped) {
+            this.keywordIndexCapped = true;
+            logger.warn(
+              ` Keyword index reached ${this.MAX_KEYWORD_INDEX_ENTRIES} total entries; ` +
+                `further hits are not indexed (enhanced search results are now partial).`,
+            );
+          }
+          return;
+        }
+
         const keyword = match[0].toLowerCase();
 
         const context = getContextWindow(
@@ -528,10 +667,13 @@ export class ScriptManager {
           context,
         };
 
-        if (!this.keywordIndex.has(keyword)) {
-          this.keywordIndex.set(keyword, []);
+        let entries = this.keywordIndex.get(keyword);
+        if (!entries) {
+          entries = [];
+          this.keywordIndex.set(keyword, entries);
         }
-        this.keywordIndex.get(keyword)!.push(entry);
+        entries.push(entry);
+        this.keywordIndexEntryCount++;
         if (++indexedCount % 256 === 0) {
           await waitForImmediate();
           if (generation !== this.indexGeneration) return;
@@ -540,20 +682,6 @@ export class ScriptManager {
     }
 
     logger.debug(` Indexed ${this.keywordIndex.size} keywords for ${url}`);
-
-    // Evict oldest entries when keyword index exceeds capacity
-    if (this.keywordIndex.size > this.MAX_KEYWORD_INDEX_ENTRIES) {
-      const excess = this.keywordIndex.size - this.MAX_KEYWORD_INDEX_ENTRIES;
-      let evicted = 0;
-      for (const [key] of this.keywordIndex) {
-        if (evicted >= excess) break;
-        this.keywordIndex.delete(key);
-        evicted++;
-      }
-      logger.debug(
-        ` Keyword index pruned ${evicted} entries (cap: ${this.MAX_KEYWORD_INDEX_ENTRIES})`,
-      );
-    }
   }
 
   private chunkScript(scriptId: string, content: string): void {
@@ -573,17 +701,65 @@ export class ScriptManager {
       chunkIndex++;
     }
 
+    // Drop any previous chunks for this script first, so re-chunking the same
+    // scriptId cannot leak the old copy past the byte budget.
+    const previous = this.scriptChunks.get(scriptId);
+    if (previous) {
+      this.scriptChunkBytes -= previous.reduce((total, chunk) => total + chunk.size, 0);
+      this.scriptChunks.delete(scriptId);
+    }
+
+    // `script.source` already holds this content; chunks are a duplicate kept only
+    // for `getScriptChunk`. Past the budget, evict the oldest script's chunks
+    // (FIFO) rather than refusing the new one, so a live caller chunking the
+    // script it just loaded still gets its slice.
+    const chunkBytes = chunks.reduce((total, chunk) => total + chunk.size, 0);
+    for (const [existingId, existing] of this.scriptChunks) {
+      if (this.scriptChunkBytes + chunkBytes <= this.MAX_SCRIPT_CHUNK_BYTES) break;
+      if (existingId === scriptId) continue;
+      this.scriptChunkBytes -= existing.reduce((total, chunk) => total + chunk.size, 0);
+      this.scriptChunks.delete(existingId);
+    }
+
+    // A single script larger than the whole budget is not stored at all:
+    // `getScriptChunk` falls back to slicing `script.source`.
+    if (chunkBytes > this.MAX_SCRIPT_CHUNK_BYTES) {
+      logger.warn(
+        ` Script ${scriptId} chunks (${chunkBytes} bytes) exceed the chunk budget ` +
+          `(${this.MAX_SCRIPT_CHUNK_BYTES} bytes); not cached.`,
+      );
+      return;
+    }
+
     this.scriptChunks.set(scriptId, chunks);
+    this.scriptChunkBytes += chunkBytes;
     logger.debug(` Chunked script ${scriptId} into ${chunks.length} chunks`);
   }
 
   getScriptChunk(scriptId: string, chunkIndex: number): string | null {
-    const chunks = this.scriptChunks.get(scriptId);
-    if (!chunks || chunkIndex >= chunks.length) {
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
       return null;
     }
-    const chunk = chunks[chunkIndex];
-    return chunk ? chunk.content : null;
+
+    const chunks = this.scriptChunks.get(scriptId);
+    if (chunks) {
+      const chunk = chunks[chunkIndex];
+      return chunk ? chunk.content : null;
+    }
+
+    // Chunks were evicted by the byte budget (or never stored). `script.source`
+    // still holds the full text, so slice the same window lazily — eviction of
+    // the duplicate store must never make a chunk unreadable.
+    const script = this.scripts.get(scriptId);
+    const source = script?.source;
+    if (source === undefined) {
+      return null;
+    }
+    const start = chunkIndex * this.CHUNK_SIZE;
+    if (start >= source.length) {
+      return null;
+    }
+    return source.substring(start, start + this.CHUNK_SIZE);
   }
 
   async searchInScriptsEnhanced(

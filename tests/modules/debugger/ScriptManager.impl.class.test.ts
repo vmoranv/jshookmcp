@@ -14,8 +14,42 @@ vi.mock('@utils/logger', () => ({
   logger: scriptClassMocks.logger,
 }));
 
-import { ScriptManager } from '@modules/debugger/ScriptManager.impl.class';
+import { ScriptManager, type ScriptInfo } from '@modules/debugger/ScriptManager.impl.class';
 import { buildTestUrl } from '@tests/shared/test-urls';
+
+/**
+ * Typed view over the private fields the memory-cap tests must observe.
+ *
+ * A cast (not `any`) keeps the assertions honest about what is read. The caps
+ * are `readonly` only at compile time, so shrinking them here is the cheapest
+ * deterministic way to reach the eviction paths without allocating the real
+ * 32 MiB chunk budget.
+ */
+interface ScriptManagerInternals {
+  CHUNK_SIZE: number;
+  MAX_SCRIPT_CHUNK_BYTES: number;
+  MAX_KEYWORD_INDEX_ENTRIES: number;
+  MAX_CDP_SCRIPT_CACHE_BYTES: number;
+  MAX_SCRIPT_SOURCE_BYTES: number;
+  scriptChunks: Map<string, unknown[]>;
+  scriptChunkBytes: number;
+  keywordIndex: Map<string, unknown[]>;
+  keywordIndexEntryCount: number;
+  keywordIndexCapped: boolean;
+  indexedScripts: WeakMap<object, Promise<void>>;
+  scripts: Map<string, ScriptInfo>;
+  loadedSourceBytes: Map<string, number>;
+  scriptSourceBytes: number;
+  scriptSourceCapped: boolean;
+  initialized: boolean;
+  chunkScript(scriptId: string, content: string): void;
+  buildKeywordIndex(scriptId: string, url: string, content: string): Promise<void>;
+  enforceScriptSourceBudget(script: ScriptInfo): void;
+  loadScriptSourceInternal(script: ScriptInfo): Promise<boolean>;
+}
+
+const internals = (manager: ScriptManager): ScriptManagerInternals =>
+  manager as unknown as ScriptManagerInternals;
 
 function createSession() {
   const listeners = new Map<string, Set<(payload: any) => void>>();
@@ -345,5 +379,423 @@ describe('ScriptManager core class internals', () => {
     expect(searchSpy).toHaveBeenCalledWith('tok.*', { isRegex: true });
     expect(result.searchMethod).toBe('regex');
     expect(result.totalMatches).toBe(1);
+  });
+});
+
+describe('ScriptManager scriptChunks byte cap', () => {
+  const createManager = (budgetBytes: number) => {
+    const manager = new ScriptManager({ getActivePage: vi.fn() } as never);
+    const state = internals(manager);
+    // Shrink the budget instead of allocating the real 32 MiB: the eviction
+    // arithmetic under test is identical, the allocation is not.
+    state.MAX_SCRIPT_CHUNK_BYTES = budgetBytes;
+    state.CHUNK_SIZE = 4;
+    return { manager, state };
+  };
+
+  it('subtracts the previous copy when re-chunking the same scriptId', () => {
+    const { manager, state } = createManager(8);
+
+    state.chunkScript('script-1', 'abcdefgh');
+    expect(state.scriptChunkBytes).toBe(8);
+
+    // Same id, same size: without subtracting the old copy first this would
+    // report 16 and blow the budget on a no-op re-chunk.
+    state.chunkScript('script-1', 'abcdefgh');
+    expect(state.scriptChunkBytes).toBe(8);
+    expect(manager.getScriptChunk('script-1', 0)).toBe('abcd');
+    expect(manager.getScriptChunk('script-1', 1)).toBe('efgh');
+  });
+
+  it('evicts the oldest script FIFO past the budget and keeps the new one', () => {
+    const { manager, state } = createManager(8);
+
+    state.chunkScript('old', 'aaaa');
+    state.chunkScript('new', 'bbbb');
+
+    // 4 + 4 fits exactly; nothing evicted yet.
+    expect([...state.scriptChunks.keys()]).toEqual(['old', 'new']);
+
+    state.chunkScript('newer', 'cccc');
+
+    // 'old' (the oldest) is gone; the script just chunked keeps its slice.
+    expect([...state.scriptChunks.keys()]).toEqual(['new', 'newer']);
+    expect(state.scriptChunkBytes).toBe(8);
+    expect(manager.getScriptChunk('newer', 0)).toBe('cccc');
+  });
+
+  it('does not store a script larger than the whole budget and falls back to source slicing', () => {
+    const { manager, state } = createManager(8);
+    const source = 'abcdefghijklmnop';
+    state.scripts.set('huge', {
+      scriptId: 'huge',
+      url: buildTestUrl('site', { suffix: 'bare', path: 'huge.js' }),
+      startLine: 0,
+      startColumn: 0,
+      endLine: 0,
+      endColumn: source.length,
+      source,
+      sourceLength: source.length,
+    });
+
+    state.chunkScript('huge', source);
+
+    expect(state.scriptChunks.has('huge')).toBe(false);
+    expect(state.scriptChunkBytes).toBe(0);
+    // Lazy fallback slices script.source at chunkIndex * CHUNK_SIZE.
+    expect(manager.getScriptChunk('huge', 0)).toBe('abcd');
+    expect(manager.getScriptChunk('huge', 2)).toBe('ijkl');
+    expect(manager.getScriptChunk('huge', 4)).toBeNull();
+  });
+
+  it('rejects negative and non-integer chunk indices', () => {
+    const { manager, state } = createManager(64);
+    state.chunkScript('script-1', 'abcdefgh');
+
+    expect(manager.getScriptChunk('script-1', -1)).toBeNull();
+    expect(manager.getScriptChunk('script-1', 1.5)).toBeNull();
+    expect(manager.getScriptChunk('script-1', Number.NaN)).toBeNull();
+  });
+
+  it('resets the chunk byte counter on clear()', () => {
+    const { manager, state } = createManager(64);
+    state.chunkScript('script-1', 'abcdefgh');
+    expect(state.scriptChunkBytes).toBe(8);
+
+    manager.clear();
+
+    expect(state.scriptChunkBytes).toBe(0);
+    expect(manager.getStats().totalChunks).toBe(0);
+  });
+});
+
+describe('ScriptManager keywordIndex total-entry cap', () => {
+  it('stops indexing at the total-entry cap and flags the degradation', async () => {
+    const manager = new ScriptManager({ getActivePage: vi.fn() } as never);
+    const state = internals(manager);
+    state.MAX_KEYWORD_INDEX_ENTRIES = 10;
+
+    // One common identifier repeated under ONE key: the old distinct-key cap
+    // (map.size) could never fire on this shape.
+    await state.buildKeywordIndex('script-1', 'https://example.com/app.js', 'needle '.repeat(50));
+
+    expect(state.keywordIndexEntryCount).toBe(10);
+    expect(state.keywordIndexCapped).toBe(true);
+    expect(state.keywordIndex.get('needle')).toHaveLength(10);
+    // Distinct keys stayed at 1 the whole time — proof the cap is entry-based.
+    expect(manager.getStats().indexedKeywords).toBe(1);
+  });
+
+  it('enhanced search can miss past the cap while the full scan still finds it', async () => {
+    const cdp = createSession();
+    const manager = new ScriptManager({
+      getActivePage: vi.fn().mockResolvedValue({
+        createCDPSession: vi.fn().mockResolvedValue(cdp.session),
+      }),
+    } as never);
+    await manager.init();
+
+    // Filler identifiers push the index past the cap before `needle` is reached.
+    const source = `${'filler '.repeat(5000)}\nconst needle = 1;\n`;
+    cdp.session.send.mockImplementation(async (method: string) => {
+      if (method === 'Debugger.getScriptSource') {
+        return { scriptSource: source };
+      }
+      return {};
+    });
+    emitScriptParsed(
+      cdp.session,
+      'script-1',
+      buildTestUrl('site', { suffix: 'bare', path: 'app.js' }),
+    );
+    await manager.getScriptSource('script-1');
+
+    const state = internals(manager);
+    state.MAX_KEYWORD_INDEX_ENTRIES = 100;
+
+    const enhanced = await manager.searchInScriptsEnhanced('needle');
+    expect(enhanced.searchMethod).toBe('indexed');
+    expect(state.keywordIndexCapped).toBe(true);
+    // Documented trade-off: the indexed path is now partial.
+    expect(enhanced.totalMatches).toBe(0);
+
+    const full = await manager.searchInScripts('needle', { maxMatches: 10 });
+    expect(full.totalMatches).toBe(1);
+    expect(full.matches[0]?.matchText).toBe('needle');
+  });
+
+  it('resets the entry counter and capped flag on clear()', async () => {
+    const manager = new ScriptManager({ getActivePage: vi.fn() } as never);
+    const state = internals(manager);
+    state.MAX_KEYWORD_INDEX_ENTRIES = 5;
+
+    await state.buildKeywordIndex('script-1', 'https://example.com/app.js', 'needle '.repeat(20));
+    expect(state.keywordIndexEntryCount).toBe(5);
+
+    manager.clear();
+
+    expect(state.keywordIndexEntryCount).toBe(0);
+    expect(state.keywordIndexCapped).toBe(false);
+    expect(manager.getStats().indexedKeywords).toBe(0);
+  });
+});
+
+describe('ScriptManager indexedScripts retention', () => {
+  it('keeps the per-script dedupe map weak so indexed scripts are not retained', () => {
+    const manager = new ScriptManager({ getActivePage: vi.fn() } as never);
+    const state = internals(manager);
+
+    // Structural assertion, not a GC one: real WeakMap collection is not
+    // observable deterministically under Vitest.
+    expect(state.indexedScripts).toBeInstanceOf(WeakMap);
+    // A Map would be enumerable; a WeakMap exposes no key list at all, so a
+    // ScriptInfo dropped from `scripts` has no strong holder left here.
+    expect((state.indexedScripts as unknown as { keys?: unknown }).keys).toBeUndefined();
+
+    const script: ScriptInfo = {
+      scriptId: 'script-1',
+      url: buildTestUrl('site', { suffix: 'bare', path: 'app.js' }),
+      startLine: 0,
+      startColumn: 0,
+      endLine: 0,
+      endColumn: 0,
+    };
+    state.scripts.set('script-1', script);
+    state.indexedScripts.set(script, Promise.resolve());
+    state.scripts.delete('script-1');
+
+    // The only remaining reference is the test's own local — nothing in the
+    // manager can enumerate or re-attach it.
+    expect(state.indexedScripts.has(script)).toBe(true);
+  });
+});
+
+describe('ScriptManager Debugger.enable maxScriptsCacheSize fallback', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const createManager = (session: ReturnType<typeof createSession>['session']) =>
+    new ScriptManager({
+      getActivePage: vi.fn().mockResolvedValue({
+        createCDPSession: vi.fn().mockResolvedValue(session),
+      }),
+    } as never);
+
+  const enableCalls = (session: ReturnType<typeof createSession>['session']) =>
+    session.send.mock.calls.filter(([method]) => method === 'Debugger.enable');
+
+  it('retries Debugger.enable without params when maxScriptsCacheSize is rejected', async () => {
+    const cdp = createSession();
+    cdp.session.send.mockImplementation(async (method: string, params?: any) => {
+      if (method === 'Debugger.enable' && params?.maxScriptsCacheSize !== undefined) {
+        throw new Error('Protocol error: Invalid parameters');
+      }
+      return {};
+    });
+
+    const manager = createManager(cdp.session);
+    await expect(manager.init()).resolves.toBeUndefined();
+
+    const calls = enableCalls(cdp.session);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.[1]).toEqual({ maxScriptsCacheSize: expect.any(Number) });
+    // Bare fallback: today's exact unbounded behaviour.
+    expect(calls[1]?.[1]).toBeUndefined();
+    expect(internals(manager).initialized).toBe(true);
+    expect(scriptClassMocks.logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends exactly one parameterized Debugger.enable when the browser accepts it', async () => {
+    const cdp = createSession();
+    const manager = createManager(cdp.session);
+
+    await manager.init();
+
+    const calls = enableCalls(cdp.session);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[1]).toEqual({ maxScriptsCacheSize: expect.any(Number) });
+    expect(scriptClassMocks.logger.warn).not.toHaveBeenCalled();
+    expect(internals(manager).initialized).toBe(true);
+  });
+
+  it('does not retry more than once when the bare fallback also rejects', async () => {
+    const cdp = createSession();
+    cdp.session.send.mockImplementation(async (method: string) => {
+      if (method === 'Debugger.enable') {
+        throw new Error('Debugger.enable failed');
+      }
+      return {};
+    });
+
+    const manager = createManager(cdp.session);
+
+    // Pre-change behaviour: init surfaces the failure instead of looping.
+    await expect(manager.init()).rejects.toThrow('Debugger.enable failed');
+    expect(enableCalls(cdp.session)).toHaveLength(2);
+    expect(internals(manager).initialized).toBe(false);
+  });
+});
+
+describe('ScriptManager cached script-source byte budget', () => {
+  const url = buildTestUrl('site', { suffix: 'bare', path: 'app.js' });
+
+  const makeScript = (scriptId: string, source: string): ScriptInfo => ({
+    scriptId,
+    url,
+    startLine: 0,
+    startColumn: 0,
+    endLine: 0,
+    endColumn: source.length,
+    source,
+    sourceLength: source.length,
+  });
+
+  /**
+   * `MAX_SCRIPT_SOURCE_BYTES` is a `readonly` instance field only at compile
+   * time. The real 64 MiB budget is unreachable in a unit test, so the typed
+   * cast shrinks it: the eviction arithmetic under test is identical, the
+   * allocation is not.
+   */
+  const createManager = (budgetBytes: number) => {
+    const manager = new ScriptManager({ getActivePage: vi.fn() } as never);
+    const state = internals(manager);
+    state.MAX_SCRIPT_SOURCE_BYTES = budgetBytes;
+    return { manager, state };
+  };
+
+  it('releases the oldest source FIFO past the budget but keeps its ScriptInfo', async () => {
+    const cdp = createSession();
+    const { manager, state } = createManager(8);
+    // Re-point the manager at the mock session: no real page exists here.
+    (manager as unknown as { cdpSession: unknown }).cdpSession = cdp.session;
+    state.initialized = true;
+
+    const old = makeScript('old', 'aaaa');
+    const mid = makeScript('mid', 'bbbb');
+    state.scripts.set('old', old);
+    state.scripts.set('mid', mid);
+    state.enforceScriptSourceBudget(old);
+    state.enforceScriptSourceBudget(mid);
+
+    expect(state.scriptSourceBytes).toBe(8);
+    expect(old.source).toBe('aaaa');
+
+    const newer = makeScript('newer', 'cccc');
+    state.scripts.set('newer', newer);
+    state.enforceScriptSourceBudget(newer);
+
+    // Oldest source text released; metadata kept so scriptId lookups resolve.
+    expect(old.source).toBeUndefined();
+    expect(state.scripts.get('old')).toBe(old);
+    expect(state.scriptSourceBytes).toBe(8);
+    expect(mid.source).toBe('bbbb');
+    expect(newer.source).toBe('cccc');
+
+    // And the dropped source is transparently re-fetched on the next read.
+    const refetched = await manager.getScriptSource('old');
+    expect(refetched?.source).toContain('function hello');
+  });
+
+  it('never evicts the script that was just loaded', () => {
+    const { state } = createManager(4);
+    const other = makeScript('other', 'bbbb');
+    const justLoaded = makeScript('just', 'aaaaaaaa');
+    state.scripts.set('other', other);
+    state.scripts.set('just', justLoaded);
+
+    state.enforceScriptSourceBudget(other);
+    state.enforceScriptSourceBudget(justLoaded);
+
+    // `just` is skipped by `scriptId === justLoadedId`, so the budget is
+    // knowingly exceeded rather than the fresh read dropped.
+    expect(justLoaded.source).toBe('aaaaaaaa');
+    expect(other.source).toBeUndefined();
+    expect(state.loadedSourceBytes.has('just')).toBe(true);
+    expect(state.scriptSourceBytes).toBe(8);
+  });
+
+  it('subtracts the previous byte count when the same scriptId is re-loaded', () => {
+    const { state } = createManager(64);
+    const script = makeScript('script-1', 'abcd');
+    state.scripts.set('script-1', script);
+
+    state.enforceScriptSourceBudget(script);
+    expect(state.scriptSourceBytes).toBe(4);
+
+    script.source = 'abcdefgh';
+    state.enforceScriptSourceBudget(script);
+
+    // Without subtracting the previous copy first this would report 12.
+    expect(state.scriptSourceBytes).toBe(8);
+    expect(state.loadedSourceBytes.get('script-1')).toBe(8);
+    expect(state.loadedSourceBytes.size).toBe(1);
+  });
+
+  it('warns once for the cap, not once per eviction', () => {
+    vi.clearAllMocks();
+    const { state } = createManager(4);
+    const ids = ['a', 'b', 'c', 'd'];
+    const scripts = ids.map((id) => makeScript(id, 'aaaa'));
+    for (const script of scripts) state.scripts.set(script.scriptId, script);
+
+    state.enforceScriptSourceBudget(scripts[0]!);
+    state.enforceScriptSourceBudget(scripts[1]!);
+    state.enforceScriptSourceBudget(scripts[2]!);
+    state.enforceScriptSourceBudget(scripts[3]!);
+
+    expect(state.scriptSourceCapped).toBe(true);
+    const capWarnings = scriptClassMocks.logger.warn.mock.calls.filter(([message]) =>
+      String(message).includes('Cached script sources exceeded'),
+    );
+    expect(capWarnings).toHaveLength(1);
+  });
+
+  it('does not account a ScriptInfo detached from this.scripts', () => {
+    const { state } = createManager(64);
+    const detached = makeScript('detached', 'abcd');
+
+    state.enforceScriptSourceBudget(detached);
+
+    expect(state.scriptSourceBytes).toBe(0);
+    expect(state.loadedSourceBytes.size).toBe(0);
+  });
+
+  it('resets the byte counter and capped flag on clear()', () => {
+    const { manager, state } = createManager(4);
+    const first = makeScript('a', 'aaaa');
+    const second = makeScript('b', 'bbbb');
+    state.scripts.set('a', first);
+    state.scripts.set('b', second);
+    state.enforceScriptSourceBudget(first);
+    state.enforceScriptSourceBudget(second);
+
+    expect(state.scriptSourceBytes).toBe(4);
+    expect(state.scriptSourceCapped).toBe(true);
+
+    manager.clear();
+
+    expect(state.loadedSourceBytes.size).toBe(0);
+    expect(state.scriptSourceBytes).toBe(0);
+    expect(state.scriptSourceCapped).toBe(false);
+  });
+
+  it('runs the budget check after a successful CDP fetch', async () => {
+    const cdp = createSession();
+    const { manager, state } = createManager(4);
+    (manager as unknown as { cdpSession: unknown }).cdpSession = cdp.session;
+    state.initialized = true;
+
+    const first = makeScript('first', '');
+    const second = makeScript('second', '');
+    state.scripts.set('first', first);
+    state.scripts.set('second', second);
+
+    await state.loadScriptSourceInternal(first);
+    await state.loadScriptSourceInternal(second);
+
+    expect(first.source).toBeUndefined();
+    expect(second.source).toContain('function hello');
+    expect(state.scriptSourceBytes).toBe(second.source?.length);
   });
 });

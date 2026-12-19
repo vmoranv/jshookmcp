@@ -61,6 +61,12 @@ export interface CryptoStrength {
 
 export class CryptoDetector {
   private rulesManager: CryptoRulesManager;
+  /** Offsets of each line start, built once per detect() and reused by every
+   *  keyword rule instead of re-splitting the source per keyword. */
+  private lineStarts: number[] | undefined;
+  /** Source the cached `lineStarts` belongs to, so a direct findLineNumber call
+   *  with a different string rebuilds instead of using stale offsets. */
+  private lineStartsCode: string | undefined;
 
   constructor(_llm?: any, customRules?: CryptoRulesManager) {
     this.rulesManager = customRules || new CryptoRulesManager();
@@ -68,6 +74,8 @@ export class CryptoDetector {
 
   loadCustomRules(json: string): void {
     this.rulesManager.loadFromJSON(json);
+    // Custom rules can replace keyword sets; drop the compiled-regex cache.
+    this.keywordRegexCache.clear();
   }
 
   exportRules(): string {
@@ -122,16 +130,47 @@ export class CryptoDetector {
     }
   }
 
+  /** Compiled keyword regexes, cached per detector instance. `loadCustomRules`
+   *  clears the cache because it can replace the keyword set. */
+  private keywordRegexCache = new Map<string, RegExp>();
+
+  private keywordRegex(keyword: string): RegExp {
+    let regex = this.keywordRegexCache.get(keyword);
+    if (!regex) {
+      regex = new RegExp(`\\b${this.escapeRegex(keyword)}\\b`, 'gi');
+      this.keywordRegexCache.set(keyword, regex);
+    }
+    // Shared cached instances are stateful (lastIndex); reset before each scan.
+    regex.lastIndex = 0;
+    return regex;
+  }
+
   private detectByKeywords(code: string): CryptoAlgorithm[] {
     const algorithms: CryptoAlgorithm[] = [];
     const keywordRules = this.rulesManager.getKeywordRules();
+    // Single scan producing line-start offsets, reused by every keyword lookup
+    // below instead of splitting the whole source per keyword.
+    const starts = [0];
+    for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) {
+      starts.push(i + 1);
+    }
+    this.lineStarts = starts;
+    this.lineStartsCode = code;
 
     keywordRules.forEach((rule) => {
       rule.keywords.forEach((keyword) => {
-        const regex = new RegExp(`\\b${this.escapeRegex(keyword)}\\b`, 'gi');
-        const matches = code.match(regex);
+        const regex = this.keywordRegex(keyword);
+        // Counting via exec avoids materialising every match string just to read
+        // `.length`; `match` would allocate an array of all occurrences.
+        let matchCount = 0;
+        let previousLastIndex = -1;
+        while (regex.exec(code) !== null) {
+          matchCount++;
+          if (regex.lastIndex === previousLastIndex) regex.lastIndex++;
+          previousLastIndex = regex.lastIndex;
+        }
 
-        if (matches) {
+        if (matchCount > 0) {
           if (rule.category === 'mode' || rule.category === 'padding') return;
 
           algorithms.push({
@@ -140,7 +179,7 @@ export class CryptoDetector {
             confidence: rule.confidence,
             location: { file: 'current', line: this.findLineNumber(code, keyword) },
             usage:
-              `Found ${matches.length} occurrence(s) of ${keyword}` +
+              `Found ${matchCount} occurrence(s) of ${keyword}` +
               `${rule.description ? ` (${rule.description})` : ''}`,
           });
         }
@@ -422,11 +461,37 @@ export class CryptoDetector {
   }
 
   private findLineNumber(code: string, keyword: string): number {
-    const lines = code.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i]?.includes(keyword)) return i + 1;
+    // The original implementation split the whole source into lines on EVERY
+    // keyword lookup (≈100 x 40k-line array allocations per detect() call).
+    // The first line containing the keyword is the line of the first plain
+    // substring hit, so one indexOf plus a binary search over a line-offset
+    // index built once per detect() gives the identical answer.
+    if (keyword.includes('\n')) return 0;
+    const index = code.indexOf(keyword);
+    if (index < 0) return 0;
+    if (this.lineStartsCode !== code || !this.lineStarts) {
+      // findLineNumber is also reachable directly (tests) without detectByKeywords.
+      const starts = [0];
+      for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) {
+        starts.push(i + 1);
+      }
+      this.lineStarts = starts;
+      this.lineStartsCode = code;
     }
-    return 0;
+    const starts = this.lineStarts;
+    let lo = 0;
+    let hi = starts.length - 1;
+    let line = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if ((starts[mid] ?? 0) <= index) {
+        line = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return line + 1;
   }
 }
 

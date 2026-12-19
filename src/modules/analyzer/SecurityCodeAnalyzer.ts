@@ -286,6 +286,7 @@ function analyzeCallExpression(node: t.CallExpression, line: number): SecurityRi
 export function identifySecurityRisks(
   code: string,
   aiAnalysis: Record<string, unknown>,
+  sharedAst?: t.File,
 ): SecurityRisk[] {
   const risks: SecurityRisk[] = [];
 
@@ -305,10 +306,14 @@ export function identifySecurityRisks(
   }
 
   try {
-    const ast = parser.parse(code, {
-      sourceType: 'module',
-      plugins: BABEL_PARSE_PLUGINS,
-    });
+    // Reuse the caller's AST when present: identical parser options, so the
+    // traversal sees the same tree a local parse would have produced.
+    const ast =
+      sharedAst ??
+      parser.parse(code, {
+        sourceType: 'module',
+        plugins: BABEL_PARSE_PLUGINS,
+      });
 
     traverse(ast, {
       AssignmentExpression(path) {

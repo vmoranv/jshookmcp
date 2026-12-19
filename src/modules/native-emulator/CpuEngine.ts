@@ -190,6 +190,18 @@ export type InstructionHook = (event: TraceEvent) => void;
 export class CpuEngine implements ExecutionContext {
   private readonly registerFile = new RegisterFile();
   private readonly memory = new MemoryManager();
+  /**
+   * SIMD capability window built once. Every closure in it captures only
+   * `this`, so rebuilding it per load/store or per SIMD instruction would
+   * allocate one object plus twelve closures inside the run loop for nothing.
+   */
+  private readonly simdCtx: SimdContext = this.simdContext();
+  /**
+   * Bound once: `execBranchSystem` receives these on every branch/system
+   * instruction (~25-30% of a typical trace) and both capture only `this`.
+   */
+  private readonly ensureTlsFn = (): number => this.ensureTls();
+  private readonly hostContextFn = (): HostContext => this.hostContext();
   /** FP exception context (FPCR/FPSR) for IEEE754 compliance. */
   private readonly fpContext = new FpContext();
   /** Set by branch instructions so the run loop skips its default PC increment. */
@@ -1218,7 +1230,7 @@ export class CpuEngine implements ExecutionContext {
 
       if (this.tryHostStub()) continue;
 
-      const region = this.memory.findRegion(this.registerFile.pc, 4);
+      const region = this.memory.findRegionForFetch(this.registerFile.pc, 4);
       const offset = this.registerFile.pc - region.base;
       const code = region.data;
       const insn =
@@ -1274,6 +1286,9 @@ export class CpuEngine implements ExecutionContext {
   }
 
   private applyPersistedRegisters(): void {
+    // Per-instruction guard: the empty case is the norm, and the Map iterator
+    // plus destructured pair below would be allocated on every instruction.
+    if (this.persistRegs.size === 0) return;
     for (const [idx, val] of this.persistRegs) {
       this.registerFile.writeGpr(idx, val);
     }
@@ -1380,8 +1395,8 @@ export class CpuEngine implements ExecutionContext {
         execBranchSystem(
           this,
           insn,
-          () => this.ensureTls(),
-          () => this.hostContext(),
+          this.ensureTlsFn,
+          this.hostContextFn,
           this.getNormalizedSyscalls(),
         )
       )
@@ -1391,11 +1406,11 @@ export class CpuEngine implements ExecutionContext {
       // because the load/store mask (x1x0) would otherwise be reached first.
       if (execDataProcessingRegister(this, insn)) return;
     } else if ((op0 & 0b0101) === 0b0100) {
-      if (execLoadStore(this, insn, this.simdContext())) return;
+      if (execLoadStore(this, insn, this.simdCtx)) return;
     } else if ((op0 & 0b0111) === 0b0111) {
       // x111 (7, 15) → Data Processing -- Scalar FP & Advanced SIMD. Disjoint
       // from the masks above, so order among these branches is irrelevant.
-      if (executeSimdFp(this.simdContext(), insn)) return;
+      if (executeSimdFp(this.simdCtx, insn)) return;
     }
 
     // Catch-all for obfuscated ARM64: unrecognised opcodes in mapped regions

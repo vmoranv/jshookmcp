@@ -1,6 +1,7 @@
 import * as parser from '@babel/parser';
 import { BABEL_PARSE_PLUGINS } from '@utils/babel-plugins';
 import traverse from '@babel/traverse';
+import type { File } from '@babel/types';
 import type {
   UnderstandCodeOptions,
   UnderstandCodeResult,
@@ -54,7 +55,21 @@ export class CodeAnalyzer {
     try {
       const { code, context, focus = 'all' } = options;
 
-      const structure = await this.analyzeStructure(code);
+      // Parse once and share the AST with every sub-analyzer: each of the seven
+      // previously re-parsed the identical source (Babel parse is O(n) with a
+      // large constant). On parse failure `sharedAst` stays undefined so every
+      // sub-analyzer re-parses and reports its own warning, exactly as before.
+      let sharedAst: File | undefined;
+      try {
+        sharedAst = parser.parse(code, {
+          sourceType: 'module',
+          plugins: BABEL_PARSE_PLUGINS,
+        });
+      } catch (error) {
+        logger.debug('Shared parse failed; sub-analyzers will parse individually', error);
+      }
+
+      const structure = await this.analyzeStructure(code, sharedAst);
       logger.debug('Code structure analyzed');
 
       const aiAnalysis = await this.aiAnalyze(code, focus);
@@ -66,16 +81,16 @@ export class CodeAnalyzer {
       const businessLogic = this.extractBusinessLogic(aiAnalysis, context);
       logger.debug('Business logic extracted');
 
-      const dataFlow = await this.analyzeDataFlow(code);
+      const dataFlow = await this.analyzeDataFlow(code, sharedAst);
       logger.debug('Data flow analyzed');
 
-      const securityRisks = identifySecurityRisks(code, aiAnalysis);
+      const securityRisks = identifySecurityRisks(code, aiAnalysis, sharedAst);
       logger.debug('Security risks identified');
 
-      const { patterns, antiPatterns } = detectCodePatterns(code);
+      const { patterns, antiPatterns } = detectCodePatterns(code, sharedAst);
       logger.debug(`Detected ${patterns.length} patterns and ${antiPatterns.length} anti-patterns`);
 
-      const complexityMetrics = analyzeComplexityMetrics(code);
+      const complexityMetrics = analyzeComplexityMetrics(code, sharedAst);
       logger.debug('Complexity metrics calculated');
 
       const qualityScore = calculateQualityScore(
@@ -106,15 +121,19 @@ export class CodeAnalyzer {
     }
   }
 
-  private async analyzeStructure(code: string): Promise<CodeStructure> {
+  private async analyzeStructure(code: string, sharedAst?: File): Promise<CodeStructure> {
     const functions: FunctionInfo[] = [];
     const classes: ClassInfo[] = [];
 
     try {
-      const ast = parser.parse(code, {
-        sourceType: 'module',
-        plugins: BABEL_PARSE_PLUGINS,
-      });
+      // Reuse the caller's AST when available — identical parser options, so the
+      // traversal sees exactly the tree it parsed itself.
+      const ast =
+        sharedAst ??
+        parser.parse(code, {
+          sourceType: 'module',
+          plugins: BABEL_PARSE_PLUGINS,
+        });
 
       traverse(ast, {
         FunctionDeclaration: (path) => {
@@ -231,9 +250,9 @@ export class CodeAnalyzer {
       logger.warn('Failed to parse code structure', error);
     }
 
-    const modules = this.analyzeModules(code);
+    const modules = this.analyzeModules(code, sharedAst);
 
-    const callGraph = this.buildCallGraph(functions, code);
+    const callGraph = this.buildCallGraph(functions, code, sharedAst);
 
     return {
       functions,
@@ -316,14 +335,17 @@ export class CodeAnalyzer {
     return businessLogic;
   }
 
-  private analyzeModules(code: string): CodeStructure['modules'] {
+  private analyzeModules(code: string, sharedAst?: File): CodeStructure['modules'] {
     const modules: CodeStructure['modules'] = [];
 
     try {
-      const ast = parser.parse(code, {
-        sourceType: 'module',
-        plugins: BABEL_PARSE_PLUGINS,
-      });
+      // Same options as the shared parse, so reuse is output-identical.
+      const ast =
+        sharedAst ??
+        parser.parse(code, {
+          sourceType: 'module',
+          plugins: BABEL_PARSE_PLUGINS,
+        });
 
       const imports: string[] = [];
       const exports: string[] = [];
@@ -356,7 +378,7 @@ export class CodeAnalyzer {
     return modules;
   }
 
-  private buildCallGraph(functions: FunctionInfo[], code: string): CallGraph {
+  private buildCallGraph(functions: FunctionInfo[], code: string, sharedAst?: File): CallGraph {
     const nodes: CallGraph['nodes'] = functions.map((fn) => ({
       id: fn.name,
       name: fn.name,
@@ -366,10 +388,13 @@ export class CodeAnalyzer {
     const edges: CallGraph['edges'] = [];
 
     try {
-      const ast = parser.parse(code, {
-        sourceType: 'module',
-        plugins: BABEL_PARSE_PLUGINS,
-      });
+      // Same options as the shared parse, so reuse is output-identical.
+      const ast =
+        sharedAst ??
+        parser.parse(code, {
+          sourceType: 'module',
+          plugins: BABEL_PARSE_PLUGINS,
+        });
 
       let currentFunction = '';
 
@@ -450,7 +475,7 @@ export class CodeAnalyzer {
     return complexity;
   }
 
-  private async analyzeDataFlow(code: string): Promise<DataFlow> {
-    return analyzeDataFlowWithTaint(code);
+  private async analyzeDataFlow(code: string, sharedAst?: File): Promise<DataFlow> {
+    return analyzeDataFlowWithTaint(code, sharedAst);
   }
 }

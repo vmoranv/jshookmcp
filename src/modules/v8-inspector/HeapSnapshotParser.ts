@@ -128,21 +128,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *
  * Best-effort: a JSON parse failure means "not standard"; the caller falls
  * back to parseLineSnapshot, which tolerates per-line JSON.
+ *
+ * Returns the already-parsed document so the caller can hand it straight to
+ * parseStandardSnapshot — heap snapshots are hundreds of MB, and parsing the
+ * document twice (once to detect, once to read) doubled both CPU and peak heap.
  */
-function looksLikeStandardSnapshot(data: string): boolean {
+function parseStandardSnapshotDocument(
+  data: string,
+  startIndex: number,
+): Record<string, unknown> | null {
   // Quick reject: standard snapshots always start with '{' after trim.
-  if (data.charCodeAt(0) !== 0x7b /* '{' */) return false;
+  if (data.charCodeAt(startIndex) !== 0x7b /* '{' */) return null;
   let value: unknown;
   try {
     value = JSON.parse(data);
   } catch {
-    return false;
+    return null;
   }
-  if (!isRecord(value)) return false;
+  if (!isRecord(value)) return null;
   const snapshot = value['snapshot'];
-  if (!isRecord(snapshot)) return false;
-  return isRecord(snapshot['meta']);
+  if (!isRecord(snapshot)) return null;
+  return isRecord(snapshot['meta']) ? value : null;
 }
+
+/** Leading run matching `String.prototype.trim`, found without copying the string. */
+const LEADING_WHITESPACE =
+  /^[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/;
+
 function isNumberArray(value: unknown): value is number[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'number');
 }
@@ -162,7 +174,15 @@ function toNumberArray(value: unknown): number[] {
   if (!Array.isArray(value)) {
     return [];
   }
-  return value.filter((item): item is number => typeof item === 'number');
+  // One validating pass; the all-numeric case (the only one V8 ever emits)
+  // hands back the original array instead of copying millions of elements.
+  // A mixed array falls back to the filtered copy.
+  for (let index = 0; index < value.length; index += 1) {
+    if (typeof value[index] !== 'number') {
+      return value.filter((item): item is number => typeof item === 'number');
+    }
+  }
+  return value as number[];
 }
 
 function firstNestedStringArray(value: unknown): string[] {
@@ -705,8 +725,13 @@ export class HeapSnapshotParser {
       return;
     }
 
-    const trimmed = this.snapshotData.trim();
-    if (trimmed.length === 0) {
+    // Skip a leading-whitespace offset instead of trimming: a snapshot is
+    // hundreds of MB and `.trim()` copied the whole document just to strip a
+    // newline. Behaviour is identical — everything below reads from the
+    // whitespace-free region only.
+    const leading = LEADING_WHITESPACE.exec(this.snapshotData);
+    const start = leading ? leading[0].length : 0;
+    if (this.snapshotData.length === start) {
       this.parsed = true;
       return;
     }
@@ -725,10 +750,11 @@ export class HeapSnapshotParser {
     // returns without writing anything if absent — so the fallback below
     // re-runs it as line format. To make that fallback safe, only treat data
     // as standard when it really looks like a v8 heap snapshot object.
-    if (looksLikeStandardSnapshot(trimmed)) {
-      this.parseStandardSnapshot(trimmed);
+    const standard = parseStandardSnapshotDocument(this.snapshotData, start);
+    if (standard) {
+      this.parseStandardSnapshot(standard);
     } else {
-      this.parseLineSnapshot(trimmed);
+      this.parseLineSnapshot(this.snapshotData.slice(start));
     }
 
     this.parsed = true;
@@ -852,12 +878,7 @@ export class HeapSnapshotParser {
     }
   }
 
-  private parseStandardSnapshot(snapshotText: string): void {
-    const parsed = parseJsonLine(snapshotText);
-    if (!isRecord(parsed)) {
-      return;
-    }
-
+  private parseStandardSnapshot(parsed: Record<string, unknown>): void {
     const strings = toStringArray(parsed['strings']);
     const nodes = toNumberArray(parsed['nodes']);
     const edges = toNumberArray(parsed['edges']);

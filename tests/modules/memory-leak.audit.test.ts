@@ -226,7 +226,7 @@ describe('Memory leak audit: HookManager', () => {
 import { ScriptManager } from '@modules/debugger/ScriptManager.impl.class';
 
 describe('Memory leak audit: ScriptManager keywordIndex', () => {
-  it('keywordIndex grows unbounded with each parsed script', () => {
+  it('keywordIndex is bounded by total entries, not by distinct keys', async () => {
     const manager = new ScriptManager({} as any);
 
     // Simulate parsing many scripts by directly calling internal methods
@@ -236,11 +236,28 @@ describe('Memory leak audit: ScriptManager keywordIndex', () => {
     expect(stats1.totalScripts).toBe(0);
     expect(stats1.indexedKeywords).toBe(0);
 
+    // A single common identifier under ONE key: the old cap compared against
+    // `keywordIndex.size` (distinct keys, always 1 here) and never fired.
+    await (manager as any).buildKeywordIndex(
+      'script-1',
+      'https://example.com/app.js',
+      'needle '.repeat(60_000),
+    );
+
+    // Indexing actually populated the map this time.
+    expect(manager.getStats().indexedKeywords).toBe(1);
+    expect((manager as any).keywordIndex.get('needle')).toHaveLength(50_000);
+    expect((manager as any).keywordIndexEntryCount).toBe(50_000);
+    expect((manager as any).keywordIndexCapped).toBe(true);
+
     // After clear, everything should be reset
     manager.clear();
     const stats2 = manager.getStats();
     expect(stats2.totalScripts).toBe(0);
     expect(stats2.totalChunks).toBe(0);
+    expect(stats2.indexedKeywords).toBe(0);
+    expect((manager as any).keywordIndexEntryCount).toBe(0);
+    expect((manager as any).keywordIndexCapped).toBe(false);
   });
 });
 

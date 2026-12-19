@@ -37,27 +37,59 @@ export interface SimdContext {
 /** Number of bytes per lane for an element-size field (0=1,1=2,2=4,3=8). */
 export const laneBytes = (size: number): number => 1 << size;
 
+/**
+ * Scratch 16-byte buffer + DataView used only for the 64-bit lane path, which
+ * genuinely needs `getBigUint64`/`setBigUint64`. Narrow lanes (8/16/32-bit) read
+ * and write the operand bytes directly, so no DataView is allocated per call.
+ * The scratch is copied into before every read and out of after every write, so
+ * it never aliases a caller's buffer.
+ */
+const scratchBytes = new Uint8Array(16);
+const scratchView = new DataView(scratchBytes.buffer);
+
+/** Read the unsigned little-endian 64-bit lane at `off` via the scratch view. */
+function readU64(v: Uint8Array, off: number): bigint {
+  for (let b = 0; b < 8; b++) scratchBytes[b] = v[off + b] ?? 0;
+  return scratchView.getBigUint64(0, true);
+}
+
+/** Write the unsigned little-endian 64-bit lane at `off` via the scratch view. */
+function writeU64(v: Uint8Array, off: number, value: bigint): void {
+  scratchView.setBigUint64(0, value & 0xffff_ffff_ffff_ffffn, true);
+  for (let b = 0; b < 8; b++) v[off + b] = scratchBytes[b] ?? 0;
+}
+
 /** Read a V register as an array of unsigned BigInt lanes at the given size/width. */
 export function readLanes(v: Uint8Array, size: number, q: number): bigint[] {
   const bytes = laneBytes(size);
   const active = q === 1 ? 16 : 8;
   const count = active / bytes;
-  const dv = new DataView(v.buffer, v.byteOffset, 16);
+  // Fresh array per call: callers legitimately hold two readLanes results at
+  // once (e.g. simd-neon-widening neonAddhn reads Vn and Vm before combining).
   const out: bigint[] = [];
   for (let i = 0; i < count; i++) {
     const off = i * bytes;
     switch (bytes) {
       case 1:
-        out.push(BigInt(dv.getUint8(off)));
+        out.push(BigInt(v[off] ?? 0));
         break;
       case 2:
-        out.push(BigInt(dv.getUint16(off, true)));
+        out.push(BigInt((v[off] ?? 0) | ((v[off + 1] ?? 0) << 8)));
         break;
       case 4:
-        out.push(BigInt(dv.getUint32(off, true)));
+        // `>>> 0` keeps the OR-ed int32 unsigned, matching DataView.getUint32.
+        out.push(
+          BigInt(
+            ((v[off] ?? 0) |
+              ((v[off + 1] ?? 0) << 8) |
+              ((v[off + 2] ?? 0) << 16) |
+              ((v[off + 3] ?? 0) << 24)) >>>
+              0,
+          ),
+        );
         break;
       default:
-        out.push(dv.getBigUint64(off, true));
+        out.push(readU64(v, off));
         break;
     }
   }
@@ -67,24 +99,33 @@ export function readLanes(v: Uint8Array, size: number, q: number): bigint[] {
 /** Pack unsigned BigInt lanes back into a fresh 16-byte V register. */
 export function packLanes(lanes: bigint[], size: number): Uint8Array<ArrayBuffer> {
   const bytes = laneBytes(size);
+  // Fresh array per call: results are returned to callers and retained (tests
+  // hold several packed registers side by side), so this cannot be a scratch.
   const out = new Uint8Array(16);
-  const dv = new DataView(out.buffer);
   for (let i = 0; i < lanes.length; i++) {
     const off = i * bytes;
     if (off + bytes > 16) break;
     const v = lanes[i] ?? 0n;
     switch (bytes) {
       case 1:
-        dv.setUint8(off, Number(v & 0xffn));
+        out[off] = Number(v & 0xffn);
         break;
-      case 2:
-        dv.setUint16(off, Number(v & 0xffffn), true);
+      case 2: {
+        const x = Number(v & 0xffffn);
+        out[off] = x & 0xff;
+        out[off + 1] = (x >>> 8) & 0xff;
         break;
-      case 4:
-        dv.setUint32(off, Number(v & 0xffff_ffffn), true);
+      }
+      case 4: {
+        const x = Number(v & 0xffff_ffffn);
+        out[off] = x & 0xff;
+        out[off + 1] = (x >>> 8) & 0xff;
+        out[off + 2] = (x >>> 16) & 0xff;
+        out[off + 3] = (x >>> 24) & 0xff;
         break;
+      }
       default:
-        dv.setBigUint64(off, v & 0xffff_ffff_ffff_ffffn, true);
+        writeU64(out, off, v);
         break;
     }
   }
@@ -97,17 +138,26 @@ export function packLanes(lanes: bigint[], size: number): Uint8Array<ArrayBuffer
 export function readLaneSigned(v: Uint8Array, index: number, size: number): bigint {
   const bytes = laneBytes(size);
   const offset = index * bytes;
-  const dv = new DataView(v.buffer, v.byteOffset, 16);
 
   switch (bytes) {
-    case 1:
-      return BigInt(dv.getInt8(offset));
-    case 2:
-      return BigInt(dv.getInt16(offset, true));
-    case 4:
-      return BigInt(dv.getInt32(offset, true));
+    case 1: {
+      const x = v[offset] ?? 0;
+      return BigInt(x & 0x80 ? x - 0x100 : x);
+    }
+    case 2: {
+      const x = (v[offset] ?? 0) | ((v[offset + 1] ?? 0) << 8);
+      return BigInt(x & 0x8000 ? x - 0x10000 : x);
+    }
+    case 4: {
+      const x =
+        (v[offset] ?? 0) |
+        ((v[offset + 1] ?? 0) << 8) |
+        ((v[offset + 2] ?? 0) << 16) |
+        ((v[offset + 3] ?? 0) << 24);
+      return BigInt(x | 0);
+    }
     default:
-      return dv.getBigInt64(offset, true);
+      return BigInt.asIntN(64, readU64(v, offset));
   }
 }
 

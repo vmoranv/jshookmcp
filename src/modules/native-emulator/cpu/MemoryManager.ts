@@ -85,6 +85,19 @@ export class MemoryManager {
       const shadow = this.readHook(address, length);
       if (shadow) return { base: address, size: shadow.length, data: shadow };
     }
+    return this.findMappedRegion(address, length);
+  }
+
+  /**
+   * Region lookup for the instruction fetch in the run loop. Shadows are a
+   * data-read overlay, so fetching through them would cost a full shadow-map
+   * scan per emulated instruction; this skips the read hook entirely.
+   */
+  findRegionForFetch(address: number, length: number): MappedRegion {
+    return this.findMappedRegion(address, length);
+  }
+
+  private findMappedRegion(address: number, length: number): MappedRegion {
     const cached = this.lastRegion;
     if (
       this.regionFastPathSafe &&
@@ -121,10 +134,15 @@ export class MemoryManager {
   loadValue(address: number, bytes: number): bigint {
     const region = this.findRegion(address, bytes);
     const data = region.data;
-    let offset = address - region.base;
+    const offset = address - region.base;
+    // Wide reads go through a cached DataView: one getBigUint64/getUint32
+    // instead of `bytes` BigInt shifts and heap BigInts on every LDR/LDP.
+    if (bytes === 8) return viewOf(data).getBigUint64(offset, true);
+    if (bytes === 4) return BigInt(viewOf(data).getUint32(offset, true));
     let value = 0n;
+    let cursor = offset;
     for (let i = 0; i < bytes; i++) {
-      value |= BigInt(data[offset++]!) << BigInt(i * 8);
+      value |= BigInt(data[cursor++]!) << BigInt(i * 8);
     }
     return value;
   }
@@ -139,10 +157,21 @@ export class MemoryManager {
     if (this.isWriteProtected(address, bytes)) return;
     const region = this.findRegion(address, bytes, true);
     const data = region.data;
-    let offset = address - region.base;
+    const offset = address - region.base;
+    // Same single-op write as loadValue; asUintN reproduces the old loop's
+    // truncation of over-wide and negative values byte-for-byte.
+    if (bytes === 8) {
+      viewOf(data).setBigUint64(offset, BigInt.asUintN(64, value), true);
+      return;
+    }
+    if (bytes === 4) {
+      viewOf(data).setUint32(offset, Number(BigInt.asUintN(32, value)), true);
+      return;
+    }
     let v = value;
+    let cursor = offset;
     for (let i = 0; i < bytes; i++) {
-      data[offset++] = Number(v & 0xffn);
+      data[cursor++] = Number(v & 0xffn);
       v >>= 8n;
     }
   }
@@ -261,6 +290,22 @@ export class MemoryManager {
 }
 
 // ── Helper functions ──
+
+/**
+ * DataView cache keyed by the backing Uint8Array. Region data is stable, so a
+ * view is created once and reused by every wide load/store; a WeakMap keeps
+ * shadow-overlay and short-lived buffers collectable.
+ */
+const dataViews = new WeakMap<Uint8Array, DataView>();
+
+function viewOf(data: Uint8Array): DataView {
+  let view = dataViews.get(data);
+  if (view === undefined) {
+    view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    dataViews.set(data, view);
+  }
+  return view;
+}
 
 function regionsOverlap(region: MappedRegion, base: number, size: number): boolean {
   return base < region.base + region.size && region.base < base + size;

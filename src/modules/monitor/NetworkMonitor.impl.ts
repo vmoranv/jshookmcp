@@ -875,12 +875,17 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
   /** Keep the combined live + preserved request count under the hard cap. */
   private trimRequestRecords(): void {
-    while (
-      this.requests.size +
-        this.preservedNavigations.reduce((sum, snapshot) => sum + snapshot.requests.size, 0) >
-      this.MAX_NETWORK_RECORDS
-    ) {
+    // Summed once before the loop: re-reducing every snapshot in the loop
+    // condition made a trim after a navigation burst O(n²).
+    let preservedRequests = 0;
+    for (const snapshot of this.preservedNavigations) {
+      preservedRequests += snapshot.requests.size;
+    }
+
+    while (this.requests.size + preservedRequests > this.MAX_NETWORK_RECORDS) {
       if (this.dropOldestPreservedRequest()) {
+        // Drops exactly one request key (shifting an empty snapshot removes none).
+        preservedRequests -= 1;
         continue;
       }
       const firstKey = this.requests.keys().next().value;
@@ -895,12 +900,16 @@ export class NetworkMonitor implements NetworkMonitorLike {
 
   /** Keep the combined live + preserved response count under the hard cap. */
   private trimResponseRecords(): void {
-    while (
-      this.responses.size +
-        this.preservedNavigations.reduce((sum, snapshot) => sum + snapshot.responses.size, 0) >
-      this.MAX_NETWORK_RECORDS
-    ) {
+    // Summed once before the loop: re-reducing every snapshot in the loop
+    // condition made a trim after a navigation burst O(n²).
+    let preservedResponses = 0;
+    for (const snapshot of this.preservedNavigations) {
+      preservedResponses += snapshot.responses.size;
+    }
+
+    while (this.responses.size + preservedResponses > this.MAX_NETWORK_RECORDS) {
       if (this.dropOldestPreservedResponse()) {
+        preservedResponses -= 1;
         continue;
       }
       const firstKey = this.responses.keys().next().value;
@@ -932,6 +941,27 @@ export class NetworkMonitor implements NetworkMonitorLike {
     return undefined;
   }
 
+  /**
+   * Last `limit` values of maps given in chronological (oldest-first) order.
+   * Buffers at most `limit` records instead of materializing every source, so
+   * the result matches `slice(-limit)` without the full-collection copy.
+   */
+  private takeLast<T>(sources: Array<Map<string, T>>, limit: number): T[] {
+    const ring: T[] = [];
+    let start = 0;
+    for (const source of sources) {
+      for (const value of source.values()) {
+        if (ring.length < limit) {
+          ring.push(value);
+        } else {
+          ring[start] = value;
+          start = (start + 1) % limit;
+        }
+      }
+    }
+    return ring.length < limit ? ring : [...ring.slice(start), ...ring.slice(0, start)];
+  }
+
   getRequests(filter?: {
     url?: string;
     method?: string;
@@ -940,6 +970,20 @@ export class NetworkMonitor implements NetworkMonitorLike {
   }): NetworkRequest[] {
     // Snapshots are stored oldest-first, so flattening them before the live map
     // yields a chronological merged list.
+    const limit = filter?.limit;
+    if (
+      limit !== undefined &&
+      limit > 0 &&
+      Number.isInteger(limit) &&
+      !filter?.url &&
+      !filter?.method
+    ) {
+      const sources = filter?.includePreservedRequests
+        ? [...this.preservedNavigations.map((snapshot) => snapshot.requests), this.requests]
+        : [this.requests];
+      return this.takeLast(sources, limit);
+    }
+
     let requests = filter?.includePreservedRequests
       ? [
           ...this.preservedNavigations.flatMap((snapshot) =>
@@ -986,6 +1030,17 @@ export class NetworkMonitor implements NetworkMonitorLike {
   }
 
   getResponses(filter?: { url?: string; status?: number; limit?: number }): NetworkResponse[] {
+    const limit = filter?.limit;
+    if (
+      limit !== undefined &&
+      limit > 0 &&
+      Number.isInteger(limit) &&
+      !filter?.url &&
+      !filter?.status
+    ) {
+      return this.takeLast([this.responses], limit);
+    }
+
     let responses = Array.from(this.responses.values());
 
     if (filter?.url) {
@@ -1567,15 +1622,26 @@ export class NetworkMonitor implements NetworkMonitorLike {
     params?: Record<string, unknown>,
     timeoutMs = 15_000,
   ): Promise<T> {
-    return Promise.race([
-      this.cdpSession!.send(method, params) as Promise<T>,
-      new Promise<T>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`)),
-          timeoutMs,
-        ),
-      ),
-    ]);
+    // Clear the timer on every outcome (resolve / timeout / reject): under
+    // auto-capture plus explicit reads this used to leave hundreds of pending
+    // 15 s timers, each holding a closure with the method name. The abandoned
+    // loser keeps a handler so its rejection is not unhandled.
+    const operation = this.cdpSession!.send(method, params) as Promise<T>;
+    void operation.catch(() => undefined);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<T>((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`)),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    }
   }
 
   private toScopedRequestId(rawRequestId: string): string {

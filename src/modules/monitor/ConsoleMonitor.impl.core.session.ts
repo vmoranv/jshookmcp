@@ -475,13 +475,23 @@ export async function cdpSendWithTimeout<T>(
   params?: Record<string, unknown>,
   timeoutMs = 30000,
 ): Promise<T> {
-  return Promise.race([
-    params === undefined ? session.send(method) : session.send(method, params),
-    new Promise<T>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`)),
-        timeoutMs,
-      ),
-    ),
-  ]);
+  // Clear the timer on every outcome (resolve / timeout / reject) so a session
+  // that is enabled/disabled repeatedly does not leak a 30 s timer per command.
+  // The abandoned loser keeps a handler so its rejection is not unhandled.
+  const operation = params === undefined ? session.send(method) : session.send(method, params);
+  void operation.catch(() => undefined);
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<T>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
 }

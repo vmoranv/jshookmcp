@@ -117,7 +117,16 @@ export interface RawHeapSnapshot {
 }
 
 function isNumberArray(value: unknown): value is number[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'number');
+  // One validating pass instead of `every` + a later re-check on the same array.
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    if (typeof value[index] !== 'number') {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isStringArray(value: unknown): value is string[] {

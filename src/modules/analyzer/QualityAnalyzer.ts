@@ -114,7 +114,10 @@ export function calculateQualityScore(
   return Math.round(Math.max(0, Math.min(100, score)));
 }
 
-export function detectCodePatterns(code: string): {
+export function detectCodePatterns(
+  code: string,
+  sharedAst?: t.File,
+): {
   patterns: Array<{ name: string; location: number; description: string }>;
   antiPatterns: Array<{ name: string; location: number; severity: string; recommendation: string }>;
 } {
@@ -127,10 +130,14 @@ export function detectCodePatterns(code: string): {
   }> = [];
 
   try {
-    const ast = parser.parse(code, {
-      sourceType: 'module',
-      plugins: BABEL_PARSE_PLUGINS,
-    });
+    // Reuse the caller's AST when present: identical parser options, so the
+    // traversal sees the same tree a local parse would have produced.
+    const ast =
+      sharedAst ??
+      parser.parse(code, {
+        sourceType: 'module',
+        plugins: BABEL_PARSE_PLUGINS,
+      });
 
     traverse(ast, {
       VariableDeclarator(path) {
@@ -272,7 +279,10 @@ export function detectCodePatterns(code: string): {
   return { patterns, antiPatterns };
 }
 
-export function analyzeComplexityMetrics(code: string): {
+export function analyzeComplexityMetrics(
+  code: string,
+  sharedAst?: t.File,
+): {
   cyclomaticComplexity: number;
   cognitiveComplexity: number;
   maintainabilityIndex: number;
@@ -291,10 +301,14 @@ export function analyzeComplexityMetrics(code: string): {
   const uniqueOperands = new Set<string>();
 
   try {
-    const ast = parser.parse(code, {
-      sourceType: 'module',
-      plugins: BABEL_PARSE_PLUGINS,
-    });
+    // Reuse the caller's AST when present: identical parser options, so the
+    // traversal sees the same tree a local parse would have produced.
+    const ast =
+      sharedAst ??
+      parser.parse(code, {
+        sourceType: 'module',
+        plugins: BABEL_PARSE_PLUGINS,
+      });
 
     let nestingLevel = 0;
 
@@ -465,9 +479,17 @@ export function detectDuplicateCode(ast: t.File): Array<{
           continue;
         }
 
-        const similarity = calculateCodeSimilarity(block1.normalizedCode, block2.normalizedCode);
+        // Only scores at or above DUPLICATE_SIMILARITY_THRESHOLD are reported, and a pair can only
+        // reach it when its edit distance is <= (1 - threshold) of the longer string — so the DP is
+        // given that budget and may abort as soon as it provably exceeds it.
+        const maxLen = Math.max(block1.normalizedCode.length, block2.normalizedCode.length);
+        const similarity = calculateCodeSimilarity(
+          block1.normalizedCode,
+          block2.normalizedCode,
+          Math.floor(maxLen * (1 - DUPLICATE_SIMILARITY_THRESHOLD)),
+        );
 
-        if (similarity >= 0.85) {
+        if (similarity >= DUPLICATE_SIMILARITY_THRESHOLD) {
           duplicates.push({
             location: block1.location,
             duplicateLocation: block2.location,
@@ -544,7 +566,19 @@ function normalizeCode(node: t.Node): string {
   return JSON.stringify(clonedNode);
 }
 
-export function calculateCodeSimilarity(code1: string, code2: string): number {
+/** A pair can only be reported when its edit distance is at most (1 - threshold) of the longer string. */
+const DUPLICATE_SIMILARITY_THRESHOLD = 0.85;
+
+/**
+ * Levenshtein similarity in [0, 1]. Pass `maxDistance` when only scores at or above a threshold
+ * matter: the DP is then banded to that budget, which is exact for every pair within budget and
+ * returns 0 for pairs that provably exceed it.
+ */
+export function calculateCodeSimilarity(
+  code1: string,
+  code2: string,
+  maxDistance?: number,
+): number {
   const len1 = code1.length;
   const len2 = code2.length;
 
@@ -552,29 +586,48 @@ export function calculateCodeSimilarity(code1: string, code2: string): number {
     return 0;
   }
 
-  const matrix: number[][] = Array.from({ length: len1 + 1 }, () =>
-    Array.from({ length: len2 + 1 }, () => 0),
-  );
-
-  for (let i = 0; i <= len1; i++) {
-    matrix[i]![0] = i;
+  // Any edit path costs at least |i - j| at cell (i, j), so cells outside the band can only be
+  // reached by paths that already exceed the budget. Without a budget every cell is in the band.
+  const band = maxDistance === undefined ? len1 + len2 : maxDistance;
+  if (Math.abs(len1 - len2) > band) {
+    return 0;
   }
-  for (let j = 0; j <= len2; j++) {
-    matrix[0]![j] = j;
+  const INF = Number.POSITIVE_INFINITY;
+
+  // `prev` holds row i-1 and `curr` row i; Levenshtein never needs more than two rows.
+  let prev = Array.from<number>({ length: len2 + 1 }).fill(INF);
+  let curr = Array.from<number>({ length: len2 + 1 }).fill(INF);
+  for (let j = 0; j <= Math.min(len2, band); j++) {
+    prev[j] = j;
   }
 
   for (let i = 1; i <= len1; i++) {
-    for (let j = 1; j <= len2; j++) {
-      const cost = code1[i - 1] === code2[j - 1] ? 0 : 1;
-      matrix[i]![j] = Math.min(
-        matrix[i - 1]![j]! + 1,
-        matrix[i]![j - 1]! + 1,
-        matrix[i - 1]![j - 1]! + cost,
-      );
+    const lo = Math.max(1, i - band);
+    const hi = Math.min(len2, i + band);
+    for (let j = Math.max(0, lo - 1); j <= Math.min(len2, hi + 1); j++) {
+      curr[j] = INF;
     }
+    curr[0] = lo === 1 ? i : INF;
+    let rowMin = INF;
+    for (let j = lo; j <= hi; j++) {
+      const cost = code1[i - 1] === code2[j - 1] ? 0 : 1;
+      const value = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+      curr[j] = value;
+      if (value < rowMin) rowMin = value;
+    }
+    // Row minima never decrease, so once a row exceeds the budget the final distance does too.
+    if (maxDistance !== undefined && rowMin > maxDistance) {
+      return 0;
+    }
+    const swap = prev;
+    prev = curr;
+    curr = swap;
   }
 
-  const distance = matrix[len1]![len2]!;
+  const distance = prev[len2]!;
+  if (!Number.isFinite(distance)) {
+    return 0;
+  }
   const maxLen = Math.max(len1, len2);
 
   return 1 - distance / maxLen;

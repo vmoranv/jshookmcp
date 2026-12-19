@@ -19,8 +19,88 @@ export interface JscramblerPasses {
   simplifyExpressions(ast: t.File): number;
 }
 
+/**
+ * True when the text this node contributes to generated code can contain
+ * `needle`: identifier-like names, string/template/directive/regex literals
+ * and attached comments. Mirrors what `generate(node).code` would print, so
+ * an AST walk using it stays at least as inclusive as a substring test over
+ * generated code — without paying for codegen.
+ */
+export function astNodeTextIncludes(
+  types: JscramblerCoreBabel['types'],
+  node: t.Node,
+  needle: string,
+): boolean {
+  if (types.isPrivateName(node)) {
+    return node.id.name.includes(needle);
+  }
+  if ((types.isIdentifier(node) || types.isJSXIdentifier(node)) && node.name.includes(needle)) {
+    return true;
+  }
+  if (
+    (types.isStringLiteral(node) || types.isDirectiveLiteral(node)) &&
+    node.value.includes(needle)
+  ) {
+    return true;
+  }
+  if (types.isTemplateElement(node) && node.value.raw.includes(needle)) {
+    return true;
+  }
+  if (types.isRegExpLiteral(node) && node.pattern.includes(needle)) {
+    return true;
+  }
+  const withComments = node as {
+    leadingComments?: { value: string }[] | null;
+    trailingComments?: { value: string }[] | null;
+    innerComments?: { value: string }[] | null;
+  };
+  for (const comments of [
+    withComments.leadingComments,
+    withComments.trailingComments,
+    withComments.innerComments,
+  ]) {
+    if (comments?.some((comment) => comment.value.includes(needle))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Depth-first walk over every descendant node of `root`, no allocation. */
+export function walkAstNodes(
+  types: JscramblerCoreBabel['types'],
+  root: t.Node,
+  visit: (node: t.Node) => boolean,
+): boolean {
+  if (visit(root)) {
+    return true;
+  }
+  const keys = types.VISITOR_KEYS[root.type] ?? [];
+  const record = root as unknown as Record<string, unknown>;
+  for (const key of keys) {
+    const child = record[key];
+    if (Array.isArray(child)) {
+      for (const entry of child as unknown[]) {
+        if (
+          entry &&
+          typeof (entry as t.Node).type === 'string' &&
+          walkAstNodes(types, entry as t.Node, visit)
+        ) {
+          return true;
+        }
+      }
+    } else if (child && typeof (child as t.Node).type === 'string') {
+      if (walkAstNodes(types, child as t.Node, visit)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function createJscramblerPasses(babel: JscramblerCoreBabel): JscramblerPasses {
-  const { traverse, generate, types } = babel;
+  // `generate` is no longer needed here: every pass inspects the AST directly.
+  const { traverse, types } = babel;
 
   function detectSelfDefending(ast: t.File): boolean {
     let hasSelfDefending = false;
@@ -31,8 +111,22 @@ export function createJscramblerPasses(babel: JscramblerCoreBabel): JscramblerPa
           hasSelfDefending = true;
         }
 
-        const code = generate(path.node).code;
-        if (code.includes('toString') && code.includes('constructor')) {
+        // Single AST walk instead of `generate(path.node).code` per function
+        // declaration. The two needles are tracked independently because the
+        // old `code.includes(a) && code.includes(b)` only required them both
+        // somewhere in the function, not on the same node.
+        let hasToString = false;
+        let hasConstructor = false;
+        walkAstNodes(types, path.node, (node) => {
+          if (!hasToString && astNodeTextIncludes(types, node, 'toString')) {
+            hasToString = true;
+          }
+          if (!hasConstructor && astNodeTextIncludes(types, node, 'constructor')) {
+            hasConstructor = true;
+          }
+          return hasToString && hasConstructor;
+        });
+        if (hasToString && hasConstructor) {
           hasSelfDefending = true;
         }
       },

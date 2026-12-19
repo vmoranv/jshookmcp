@@ -329,11 +329,9 @@ export function decodeSpirvInput(input: string | Uint8Array): SpirvDecodedInput 
 
   // Try hex: only hex digits, even count.
   if (compactHex.length > 0 && /^[0-9a-fA-F]+$/.test(compactHex) && compactHex.length % 2 === 0) {
-    const bytes = new Uint8Array(compactHex.length / 2);
-    for (let i = 0; i < bytes.length; i++) {
-      const byte = Number.parseInt(compactHex.slice(i * 2, i * 2 + 2), 16);
-      bytes[i] = byte;
-    }
+    // The digit/even-length validation above guarantees Buffer.from cannot
+    // silently truncate, so one native pass replaces the per-byte slice/parseInt.
+    const bytes = new Uint8Array(Buffer.from(compactHex, 'hex'));
     return { bytes, format: 'hex' };
   }
 
@@ -355,18 +353,29 @@ export function decodeSpirvInput(input: string | Uint8Array): SpirvDecodedInput 
 }
 
 /**
+ * Standard base64 alphabet → 6-bit value, built once at module scope.
+ * -1 marks every code point that is not a valid base64 digit.
+ */
+const BASE64_LOOKUP = /* @__PURE__ */ (() => {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const table = new Int8Array(128).fill(-1);
+  for (let i = 0; i < alphabet.length; i++) {
+    table[alphabet.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+/**
  * Minimal standard base64 decoder (no Node Buffer dependency, keeps the module
  * zero-dependency). Returns null on malformed input.
  */
 function tryBase64Decode(input: string): Uint8Array | null {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const lookup = new Int8Array(128).fill(-1);
-  for (let i = 0; i < alphabet.length; i++) {
-    lookup[alphabet.charCodeAt(i)] = i;
-  }
-
   const clean = input.replace(/=+$/g, '');
-  const out: number[] = [];
+  // Preallocate: 6 bits per input char, rounded down to whole bytes. Hoisting the
+  // table and writing in place avoids the per-call table build, the growing
+  // number[] and the second O(n) Uint8Array.from copy.
+  const out = new Uint8Array(Math.floor((clean.length * 6) / 8));
+  let written = 0;
   let buffer = 0;
   let bits = 0;
 
@@ -375,7 +384,7 @@ function tryBase64Decode(input: string): Uint8Array | null {
     if (code >= 128) {
       return null;
     }
-    const value = lookup[code] ?? -1;
+    const value = BASE64_LOOKUP[code] ?? -1;
     if (value < 0) {
       return null;
     }
@@ -383,11 +392,11 @@ function tryBase64Decode(input: string): Uint8Array | null {
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
-      out.push((buffer >> bits) & 0xff);
+      out[written++] = (buffer >> bits) & 0xff;
     }
   }
 
-  return Uint8Array.from(out);
+  return out;
 }
 
 /**

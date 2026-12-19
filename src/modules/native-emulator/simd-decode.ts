@@ -52,49 +52,99 @@ export interface SimdFields {
 }
 
 /**
+ * Scratch struct reused by `decodeSimdFields`. Every production call site
+ * (`executeSimdFp`) decodes once per instruction and consumes all fields before
+ * the next instruction is decoded, and no handler re-enters the decoder, so a
+ * single reused object removes the per-instruction allocation. Callers MUST NOT
+ * retain the returned object across another `decodeSimdFields` call.
+ */
+const scratch: SimdFields = {
+  insn: 0,
+  high8: 0,
+  q: 0,
+  u: 0,
+  base28_24: 0,
+  size: 0,
+  bit21: 0,
+  field21_17: 0,
+  bit15: 0,
+  op16_12: 0,
+  op15_12: 0,
+  op14_12: 0,
+  ra: 0,
+  low11_10: 0,
+  rm: 0,
+  rn: 0,
+  rd: 0,
+  ftype: 0,
+  fpOp1Src: 0,
+  fpOp2Src: 0,
+  fpCond: 0,
+  fpRmode: 0,
+  fpConvOp: 0,
+  sf: 0,
+  neonOpcode: 0,
+  base29_24: 0,
+  base28_19: 0,
+  op29: 0,
+  neonOp16_12: 0,
+  neonOp14_12: 0,
+  imm5: 0,
+  imm4: 0,
+  cmode: 0,
+  immh: 0,
+  immb: 0,
+  len: 0,
+  tbx: 0,
+};
+
+/**
  * Decode all SIMD/FP bitfields from a 32-bit instruction word. This is a pure
  * function — it just extracts bit slices, no side effects.
+ *
+ * The returned object is a shared scratch (see `scratch` above): read what you
+ * need immediately, do not keep the reference past the next decode.
  */
 export function decodeSimdFields(insn: number): SimdFields {
-  return {
-    insn,
-    high8: (insn >>> 24) & 0xff,
-    q: (insn >>> 30) & 1,
-    u: (insn >>> 29) & 1,
-    base28_24: (insn >>> 24) & 0b11111,
-    size: (insn >>> 22) & 0b11,
-    bit21: (insn >>> 21) & 1,
-    field21_17: (insn >>> 17) & 0b11111,
-    bit15: (insn >>> 15) & 1,
-    op16_12: (insn >>> 12) & 0b11111,
-    op15_12: (insn >>> 12) & 0b1111,
-    op14_12: (insn >>> 12) & 0b111,
-    ra: (insn >>> 10) & 0b11111,
-    low11_10: (insn >>> 10) & 0b11,
-    rm: (insn >>> 16) & 0b11111,
-    rn: (insn >>> 5) & 0b11111,
-    rd: insn & 0b11111,
-    ftype: (insn >>> 22) & 0b11,
-    fpOp1Src: (insn >>> 15) & 0b111111,
-    fpOp2Src: (insn >>> 12) & 0b1111,
-    fpCond: (insn >>> 12) & 0b1111,
-    fpRmode: (insn >>> 19) & 0b11,
-    fpConvOp: (insn >>> 16) & 0b111,
-    sf: (insn >>> 31) & 1,
-    neonOpcode: (insn >>> 11) & 0b11111,
-    base29_24: (insn >>> 24) & 0b111111,
-    base28_19: (insn >>> 19) & 0b1111111111,
-    op29: (insn >>> 29) & 1,
-    neonOp16_12: (insn >>> 12) & 0b11111,
-    neonOp14_12: (insn >>> 12) & 0b111,
-    imm5: (insn >>> 16) & 0b11111,
-    imm4: (insn >>> 11) & 0b1111,
-    cmode: (insn >>> 12) & 0b1111,
-    immh: (insn >>> 19) & 0b1111,
-    immb: (insn >>> 16) & 0b111,
-    len: (insn >>> 13) & 0b11,
-    tbx: (insn >>> 12) & 1,
-  };
+  const f = scratch;
+  f.insn = insn;
+  f.high8 = (insn >>> 24) & 0xff;
+  f.q = (insn >>> 30) & 1;
+  f.u = (insn >>> 29) & 1;
+  f.base28_24 = (insn >>> 24) & 0b11111;
+  f.size = (insn >>> 22) & 0b11;
+  f.bit21 = (insn >>> 21) & 1;
+  f.field21_17 = (insn >>> 17) & 0b11111;
+  f.bit15 = (insn >>> 15) & 1;
+  f.op16_12 = (insn >>> 12) & 0b11111;
+  f.op15_12 = (insn >>> 12) & 0b1111;
+  f.op14_12 = (insn >>> 12) & 0b111;
+  f.ra = (insn >>> 10) & 0b11111;
+  f.low11_10 = (insn >>> 10) & 0b11;
+  f.rm = (insn >>> 16) & 0b11111;
+  f.rn = (insn >>> 5) & 0b11111;
+  f.rd = insn & 0b11111;
+  f.ftype = (insn >>> 22) & 0b11;
+  f.fpOp1Src = (insn >>> 15) & 0b111111;
+  f.fpOp2Src = (insn >>> 12) & 0b1111;
+  f.fpCond = (insn >>> 12) & 0b1111;
+  f.fpRmode = (insn >>> 19) & 0b11;
+  f.fpConvOp = (insn >>> 16) & 0b111;
+  f.sf = (insn >>> 31) & 1;
+  f.neonOpcode = (insn >>> 11) & 0b11111;
+  f.base29_24 = (insn >>> 24) & 0b111111;
+  f.base28_19 = (insn >>> 19) & 0b1111111111;
+  f.op29 = (insn >>> 29) & 1;
+  f.neonOp16_12 = (insn >>> 12) & 0b11111;
+  f.neonOp14_12 = (insn >>> 12) & 0b111;
+  f.imm5 = (insn >>> 16) & 0b11111;
+  f.imm4 = (insn >>> 11) & 0b1111;
+  f.cmode = (insn >>> 12) & 0b1111;
+  f.immh = (insn >>> 19) & 0b1111;
+  f.immb = (insn >>> 16) & 0b111;
+  f.len = (insn >>> 13) & 0b11;
+  f.tbx = (insn >>> 12) & 1;
+  return f;
 }
 
 // ────────────────────────────────────────────────────────────────────────────

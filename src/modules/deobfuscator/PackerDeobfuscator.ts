@@ -151,6 +151,54 @@ export class PackerDeobfuscator {
 
     let result = p;
 
+    // Fast path: one O(n) tokenising pass over the payload instead of `c`
+    // full-string regex scans (each over a payload that grows as tokens are
+    // substituted). `\b<token>\b` is ASCII-word based, so a maximal
+    // [0-9a-zA-Z_] run that equals the token is exactly an occurrence.
+    //
+    // The sequential `while (c--)` loop is only equivalent to a single pass
+    // when no replacement re-introduces a token that a LOWER-index pass would
+    // still rewrite (inserted text is always delimited by non-word characters,
+    // so any new whole-word token lies entirely inside a replacement), and
+    // when no replacement contains `$`, which `String#replace` would treat as
+    // a substitution pattern. Both are checked below; otherwise we fall back
+    // to the original loop so the output stays byte-for-byte identical.
+    const tokens: string[] = [];
+    for (let i = 0; i < c; i++) {
+      tokens.push(this.base(i, a));
+    }
+    const indexByToken = new Map<string, number>();
+    for (let i = 0; i < c; i++) {
+      indexByToken.set(tokens[i]!, i);
+    }
+    const replacements = new Map<string, string>();
+    let singlePassSafe = true;
+    for (let i = c - 1; i >= 0; i--) {
+      const replacement = k[i];
+      if (!replacement) {
+        continue;
+      }
+      replacements.set(tokens[i]!, replacement);
+      if (replacement.includes('$')) {
+        singlePassSafe = false;
+        break;
+      }
+      for (const word of replacement.match(/[0-9a-zA-Z_]+/gu) ?? []) {
+        const j = indexByToken.get(word);
+        if (j !== undefined && j < i) {
+          singlePassSafe = false;
+          break;
+        }
+      }
+      if (!singlePassSafe) {
+        break;
+      }
+    }
+
+    if (singlePassSafe) {
+      return p.replace(/[0-9a-zA-Z_]+/gu, (word) => replacements.get(word) ?? word);
+    }
+
     while (c--) {
       const replacement = k[c];
       if (replacement) {

@@ -2,6 +2,18 @@ import type { ObfuscationClassifier, ObfuscationType, VMFeatures } from '@intern
 import { logger } from '@utils/logger';
 import { JSVMPDeobfuscator } from '@modules/deobfuscator/JSVMPDeobfuscator';
 
+/**
+ * Count regex hits, bailing out as soon as `threshold` is exceeded. `match`
+ * with a /g regex materialises every hit just to answer a boolean.
+ */
+function exceedsMatchThreshold(code: string, regex: RegExp, threshold: number): boolean {
+  let count = 0;
+  for (let m = regex.exec(code); m !== null; m = regex.exec(code)) {
+    if (++count > threshold) return true;
+  }
+  return false;
+}
+
 export interface DetectionResult {
   types: ObfuscationType[];
   confidence: Record<ObfuscationType, number>;
@@ -500,8 +512,7 @@ export class ObfuscationDetector {
   }
 
   private detectUglify(code: string): boolean {
-    const singleLetterVars = code.match(/\b[a-z]\b/g);
-    return (singleLetterVars?.length || 0) > 50;
+    return exceedsMatchThreshold(code, /\b[a-z]\b/g, 50);
   }
 
   private detectVMProtection(code: string): boolean {
@@ -529,9 +540,19 @@ export class ObfuscationDetector {
       /\[\s*0\s*,\s*97\s*,\s*115\s*,\s*109\b/.test(code) || // new Uint8Array([0,97,115,109,...])
       /\\x00\\x61\\x73\\x6d/.test(code) || // "\x00\x61\x73\x6d"
       /0x6d736100|0x0061736d/i.test(code); // magic as a 32-bit word (LE/BE)
-    const hasLargeBytecode =
-      /new\s+Uint8Array\s*\(\s*\[[\s\S]{8000,}\]/.test(code) ||
-      (/\[\s*(?:0x[0-9a-fA-F]+|\d+)\s*,/.test(code) && code.length > 12000);
+    // The {8000,} quantifier over [\s\S] backtracks across the whole file when a
+    // `new Uint8Array([` has no closing bracket nearby. Locate the cheap prefix
+    // first, then bound the work to one indexOf for a closing bracket.
+    let hasLargeBytecode = false;
+    const arrayStart = /new\s+Uint8Array\s*\(\s*\[/g;
+    for (let m = arrayStart.exec(code); m !== null; m = arrayStart.exec(code)) {
+      if (code.indexOf(']', m.index + m[0].length + 8000) !== -1) {
+        hasLargeBytecode = true;
+        break;
+      }
+    }
+    hasLargeBytecode =
+      hasLargeBytecode || (/\[\s*(?:0x[0-9a-fA-F]+|\d+)\s*,/.test(code) && code.length > 12000);
     return hasWasmMagic || hasLargeBytecode;
   }
 
@@ -579,8 +600,7 @@ export class ObfuscationDetector {
   }
 
   private detectEvalObfuscation(code: string): boolean {
-    const evalCount = (code.match(/\beval\s*\(/g) || []).length;
-    return evalCount >= 3;
+    return exceedsMatchThreshold(code, /\beval\s*\(/g, 2);
   }
 
   private detectBase64Encoding(code: string): boolean {
@@ -588,8 +608,7 @@ export class ObfuscationDetector {
   }
 
   private detectHexEncoding(code: string): boolean {
-    const hexCount = (code.match(/\\x[0-9a-f]{2}/gi) || []).length;
-    return hexCount > 20;
+    return exceedsMatchThreshold(code, /\\x[0-9a-f]{2}/gi, 20);
   }
 
   private detectSelfModifying(code: string): boolean {
@@ -626,8 +645,7 @@ export class ObfuscationDetector {
   }
 
   private detectURLEncode(code: string): boolean {
-    const percentMatches = code.match(/%[0-9A-Fa-f]{2}/g);
-    return (percentMatches?.length || 0) > 10;
+    return exceedsMatchThreshold(code, /%[0-9A-Fa-f]{2}/g, 10);
   }
 
   generateReport(result: DetectionResult): string {

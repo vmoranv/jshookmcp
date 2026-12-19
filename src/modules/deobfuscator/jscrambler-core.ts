@@ -24,7 +24,7 @@
  */
 
 import type * as t from '@babel/types';
-import { createJscramblerPasses } from './jscrambler-passes.ts';
+import { astNodeTextIncludes, createJscramblerPasses, walkAstNodes } from './jscrambler-passes.ts';
 
 /** Injected Babel runtime surface (matches `babel-urls.ts` + main-thread imports). */
 export interface JscramblerCoreBabel {
@@ -325,20 +325,46 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
     fn: t.Function,
     arrays: Map<string, t.ArrayExpression>,
   ): boolean {
-    const code = generate(fn).code;
-    if (code.includes('fromCharCode') || code.includes('charCodeAt')) {
-      return true;
-    }
-
-    // Array-index decryption: the body reads from a module-level string array
-    // via computed access (`_str[i]`). Array names are source identifiers, so
-    // escaping is unnecessary.
-    for (const name of arrays.keys()) {
-      if (new RegExp(`\\b${name}\\s*\\[`).test(code)) {
+    // Replaces `generate(fn).code` + one regex per array name (a full codegen
+    // per function plus |arrays| regex compilations each) with a single AST
+    // walk that allocates nothing.
+    return walkAstNodes(types, fn, (node) => {
+      if (
+        astNodeTextIncludes(types, node, 'fromCharCode') ||
+        astNodeTextIncludes(types, node, 'charCodeAt')
+      ) {
         return true;
       }
-    }
-    return false;
+
+      // Array-index decryption: the body reads from a module-level string array
+      // via computed access (`_str[i]`). Array names are source identifiers, so
+      // escaping is unnecessary.
+      if (
+        types.isMemberExpression(node) &&
+        node.computed &&
+        types.isIdentifier(node.object) &&
+        arrays.has(node.object.name)
+      ) {
+        return true;
+      }
+
+      // Literal/comment text can also spell out `<arrayName>[` verbatim; the
+      // string test would have matched it, so keep that (rare) path.
+      if (
+        (types.isStringLiteral(node) ||
+          types.isDirectiveLiteral(node) ||
+          types.isTemplateElement(node)) &&
+        astNodeTextIncludes(types, node, '[')
+      ) {
+        const text = types.isTemplateElement(node) ? node.value.raw : node.value;
+        for (const name of arrays.keys()) {
+          if (text.includes(name) && new RegExp(`\\b${name}\\s*\\[`).test(text)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
   }
 
   function findDecryptFunctions(ast: t.File, arrays: Map<string, t.ArrayExpression>): Set<string> {

@@ -153,7 +153,10 @@ function normalizeSourceType(sourceType: string): DataFlow['sources'][number]['t
   return sourceType === 'url' ? 'user_input' : 'other';
 }
 
-export async function analyzeDataFlowWithTaint(code: string): Promise<DataFlow> {
+export async function analyzeDataFlowWithTaint(
+  code: string,
+  sharedAst?: t.File,
+): Promise<DataFlow> {
   const graph: DataFlow['graph'] = { nodes: [], edges: [] };
   const sources: DataFlow['sources'] = [];
   const sinks: DataFlow['sinks'] = [];
@@ -164,10 +167,17 @@ export async function analyzeDataFlowWithTaint(code: string): Promise<DataFlow> 
   const sinkSites: SinkSite[] = [];
 
   try {
-    const ast = parser.parse(code, {
-      sourceType: 'module',
-      plugins: BABEL_PARSE_PLUGINS,
-    });
+    // Reuse the caller's AST when present: identical parser options, so the
+    // passes below see the same tree a local parse would have produced.
+    // `t.isFile` also keeps legacy callers that pass a second, non-AST argument
+    // (an LLM client) working — they still get their own parse.
+    const ast =
+      sharedAst && t.isFile(sharedAst)
+        ? sharedAst
+        : parser.parse(code, {
+            sourceType: 'module',
+            plugins: BABEL_PARSE_PLUGINS,
+          });
 
     traverse(ast, {
       CallExpression(path) {

@@ -95,7 +95,12 @@ describe('ScriptManager.impl.class comprehensive tests', () => {
     it('only initializes once even when called multiple times', async () => {
       await Promise.all([manager.init(), manager.init(), manager.init()]);
 
-      expect(cdp.send).toHaveBeenCalledWith('Debugger.enable');
+      // `Debugger.enable` now carries `maxScriptsCacheSize` so Chromium bounds
+      // its own script cache; the session falls back to a bare call only when a
+      // browser rejects the parameter.
+      expect(cdp.send).toHaveBeenCalledWith('Debugger.enable', {
+        maxScriptsCacheSize: expect.any(Number),
+      });
       expect(cdp.send).toHaveBeenCalledTimes(1);
     });
   });
@@ -104,7 +109,9 @@ describe('ScriptManager.impl.class comprehensive tests', () => {
     it('calls init()', async () => {
       await manager.enable();
 
-      expect(cdp.send).toHaveBeenCalledWith('Debugger.enable');
+      expect(cdp.send).toHaveBeenCalledWith('Debugger.enable', {
+        maxScriptsCacheSize: expect.any(Number),
+      });
     });
   });
 

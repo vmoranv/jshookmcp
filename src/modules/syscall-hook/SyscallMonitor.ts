@@ -353,6 +353,11 @@ function matchesFilter(event: SyscallEvent, filter?: CaptureFilter): boolean {
  * `onLine`, the unterminated tail is returned as the new buffer.
  */
 function consumeLines(current: string, chunk: string, onLine: (line: string) => void): string {
+  // Fast path: a chunk with no newline cannot complete a line, so skip the
+  // split allocation entirely and just extend the pending tail.
+  if (chunk.indexOf('\n') === -1) {
+    return current + chunk;
+  }
   const lines = (current + chunk).split(/\r?\n/u);
   const remainder = lines.pop() ?? '';
   for (const line of lines) {
@@ -642,10 +647,16 @@ export class SyscallMonitor {
       this.generateSyntheticEvents();
     }
 
-    return this.capturedEvents
-      .toArray()
-      .filter((event) => matchesFilter(event, filter))
-      .map(cloneEvent);
+    // Single pass over the ring: filter + clone only the survivors, avoiding
+    // the toArray() snapshot plus the intermediate filter()/map() arrays that
+    // previously cost three full allocations per call (up to 100k events).
+    const events: SyscallEvent[] = [];
+    this.capturedEvents.forEach((event) => {
+      if (matchesFilter(event, filter)) {
+        events.push(cloneEvent(event));
+      }
+    });
+    return events;
   }
 
   getStats(): {
@@ -778,17 +789,17 @@ export class SyscallMonitor {
       );
 
       let outputBuffer = '';
-
-      logman.stdout?.on('data', (chunk: Buffer) => {
-        outputBuffer += chunk.toString();
-        const lines = outputBuffer.split(/\r?\n/u);
-        outputBuffer = lines.pop() ?? '';
-        for (const line of lines) {
-          const event = parseETWLine(line, pid, startedAt);
-          if (event) {
-            this.pushCapturedEvent(event);
-          }
+      const handleLine = (line: string) => {
+        const event = parseETWLine(line, pid, startedAt);
+        if (event) {
+          this.pushCapturedEvent(event);
         }
+      };
+
+      // Incremental fold (same helper the strace path uses): re-splitting the
+      // whole accumulated buffer per chunk is quadratic in output volume.
+      logman.stdout?.on('data', (chunk: Buffer) => {
+        outputBuffer = consumeLines(outputBuffer, chunk.toString(), handleLine);
       });
 
       logman.stderr?.on('data', (chunk: Buffer) => {
@@ -857,17 +868,17 @@ export class SyscallMonitor {
       );
 
       let outputBuffer = '';
-
-      dtrace.stdout?.on('data', (chunk: Buffer) => {
-        outputBuffer += chunk.toString();
-        const lines = outputBuffer.split(/\r?\n/u);
-        outputBuffer = lines.pop() ?? '';
-        for (const line of lines) {
-          const event = parseDTraceLine(line, pid, startedAt, this.dtracePendingEntries);
-          if (event) {
-            this.pushCapturedEvent(event);
-          }
+      const handleLine = (line: string) => {
+        const event = parseDTraceLine(line, pid, startedAt, this.dtracePendingEntries);
+        if (event) {
+          this.pushCapturedEvent(event);
         }
+      };
+
+      // Incremental fold (same helper the strace path uses): re-splitting the
+      // whole accumulated buffer per chunk is quadratic in output volume.
+      dtrace.stdout?.on('data', (chunk: Buffer) => {
+        outputBuffer = consumeLines(outputBuffer, chunk.toString(), handleLine);
       });
 
       dtrace.stderr?.on('data', () => {
