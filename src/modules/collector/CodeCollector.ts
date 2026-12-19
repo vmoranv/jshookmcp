@@ -81,10 +81,9 @@ async function readTabTitles<T>(read: () => Promise<T>, fallback: T): Promise<T>
     return await Promise.race([
       read(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Tab title lookup timed out')),
-          TAB_TITLE_TIMEOUT_MS,
-        );
+        timer = setTimeout(() => {
+          reject(new Error('Tab title lookup timed out'));
+        }, TAB_TITLE_TIMEOUT_MS);
       }),
     ]);
   } catch (error) {
@@ -423,12 +422,12 @@ export class CodeCollector {
     const targets = this.getPageTargets();
     // Puppeteer 的 CDP 目标带有内部 ID，相同网址的标签也可据此区分。
     // 在浏览器端批量读取标题，避免逐个唤醒可能卡住的 WebGL 页面。
-    const ids = targets.map((target) => {
+    const entries = targets.map((target) => {
       const id: unknown = Reflect.get(target, '_targetId');
-      return typeof id === 'string' ? id : null;
+      return { target, id: typeof id === 'string' ? id : null };
     });
     const titles = new Map<string, string>();
-    if (ids.some(Boolean)) {
+    if (entries.some(({ id }) => id)) {
       const tabs = await readTabTitles(
         () => this.listCdpTargets({ type: 'page', discoverOOPIF: false }),
         [],
@@ -437,8 +436,7 @@ export class CodeCollector {
     }
 
     return Promise.all(
-      targets.map(async (target, index) => {
-        const id = ids[index];
+      entries.map(async ({ target, id }, index) => {
         // Playwright 适配器不暴露 CDP 目标 ID，其页面句柄可以直接读取标题。
         const title = id
           ? (titles.get(id) ?? '')
