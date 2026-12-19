@@ -53,10 +53,7 @@
       "server.json",
       "tsconfig*.json",
       "tsdown.config.ts",
-      "vitest*.config.*",
-      "action.yml",
-      "action.mjs",
-      ".dependency-cruiser.cjs"
+      "vitest*.config.*"
     ],
     "deny": [],
     "ignore": [
@@ -115,8 +112,7 @@
       ".treewarden/**",
       ".claude/hooks/treewarden-guard.mjs",
       ".claude/settings.json",
-      ".github/workflows/treewarden.yml",
-      ".dependency-cruiser.cjs"
+      ".github/workflows/treewarden.yml"
     ]
   },
   "exceptions": [],
