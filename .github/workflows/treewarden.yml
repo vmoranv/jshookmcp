@@ -16,6 +16,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
-      - uses: vmoranv/treewarden@v1
+      - uses: vmoranv/treewarden@158eab88ce1c473e0cb256de976bcbd5b71c33d2
         with:
           args: check

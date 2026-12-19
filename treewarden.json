@@ -130,7 +130,8 @@
       "enabled": true,
       "actionPins": {
         "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "actions/setup-node": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"
+        "actions/setup-node": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+        "vmoranv/treewarden": "158eab88ce1c473e0cb256de976bcbd5b71c33d2"
       }
     },
     "dependencyCruiser": false
