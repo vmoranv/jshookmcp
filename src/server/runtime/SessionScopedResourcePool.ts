@@ -126,17 +126,28 @@ export class SessionScopedResourcePool<T extends object> {
     const target = this.getForSession(DEFAULT_SESSION_ID);
     this.proxy = new Proxy(target, {
       get: (_target, property) => {
-        const entry = this.getCurrentEntry();
+        // Resolve the entry once per property read: the previous code repeated
+        // the whole session lookup (normalize + Map get + now()) on every
+        // invocation of the returned wrapper.
+        const sessionId = this.getCurrentSessionId();
+        const entry = this.getCurrentEntry(sessionId);
         const value = Reflect.get(entry.resource, property, entry.resource) as unknown;
         if (typeof value !== 'function') return value;
-        // Resolve the entry and method at CALL time, not property-read time:
-        // dropSession()/evictExpired() may dispose this entry in between, and a
-        // captured reference would use-after-dispose and double-dispose it.
         return (...args: unknown[]) => {
-          const current = this.getCurrentEntry();
-          const currentValue = Reflect.get(current.resource, property, current.resource) as unknown;
-          if (typeof currentValue !== 'function') return currentValue;
-          return this.invoke(current, currentValue, args);
+          // Cheap validity check instead of a full re-resolve: dropSession()/
+          // evictExpired()/close() remove the entry from the map (or switch the
+          // request's session), and only those cases need the expensive path —
+          // a captured reference would otherwise use-after-dispose.
+          const current =
+            this.getCurrentSessionId() === sessionId && this.resources.get(sessionId) === entry
+              ? entry
+              : this.getCurrentEntry();
+          const method =
+            current === entry
+              ? value
+              : (Reflect.get(current.resource, property, current.resource) as unknown);
+          if (typeof method !== 'function') return method;
+          return this.invoke(current, method, args);
         };
       },
       set: (_target, property, value) => {
@@ -201,8 +212,7 @@ export class SessionScopedResourcePool<T extends object> {
     };
   }
 
-  private getCurrentEntry(): ResourceEntry<T> {
-    const sessionId = this.getCurrentSessionId();
+  private getCurrentEntry(sessionId = this.getCurrentSessionId()): ResourceEntry<T> {
     this.getForSession(sessionId);
     return this.resources.get(sessionId)!;
   }

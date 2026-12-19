@@ -83,57 +83,68 @@ export async function discoverDomainManifests(
     requested: domainsToLoad?.size ?? null,
   });
 
-  for (const { domain: domainName, load } of generatedManifestLoaders) {
-    if (domainsToLoad && !domainsToLoad.has(domainName)) continue;
-
-    try {
-      const mod = await load();
-      const manifest = extractManifest(mod);
-      if (!manifest) {
-        logger.warn(`[discovery] Skipping domain "${domainName}": no valid DomainManifest export`);
-        continue;
+  // Load the modules concurrently: the manifests are independent dynamic
+  // imports, and serialising 36+ of them dominated `full`-profile startup.
+  // Order is preserved by mapping over `generatedManifestLoaders`, so the
+  // duplicate-domain/depKey "keep first" rule below still sees the same winner
+  // as the serial version.
+  const targets = generatedManifestLoaders.filter(
+    ({ domain }) => !domainsToLoad || domainsToLoad.has(domain),
+  );
+  const loaded = await Promise.all(
+    targets.map(async ({ domain: domainName, load }) => {
+      try {
+        return { domainName, manifest: extractManifest(await load()), err: null };
+      } catch (err) {
+        return { domainName, manifest: null, err };
       }
+    }),
+  );
 
-      if (seenDomains.has(manifest.domain)) {
-        logger.warn(
-          '[discovery] Duplicate domain "' +
-            manifest.domain +
-            '" in generated manifests - skipping',
-        );
-        continue;
-      }
-      if (seenDepKeys.has(manifest.depKey)) {
-        logger.warn(
-          '[discovery] Duplicate depKey "' +
-            manifest.depKey +
-            '" in generated manifests - skipping',
-        );
-        continue;
-      }
-
-      seenDomains.add(manifest.domain);
-      seenDepKeys.add(manifest.depKey);
-      manifests.push(manifest);
-      logger.info(
-        '[discovery] Loaded domain "' +
-          manifest.domain +
-          '" (' +
-          String(manifest.registrations.length) +
-          ' tools)',
-      );
-      emitBusEvent(eventBus, 'domain:loaded', {
-        domain: manifest.domain,
-        toolCount: manifest.registrations.length,
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err) {
+  for (const { domainName, manifest, err } of loaded) {
+    if (err) {
       logger.error(`[discovery] Failed to load domain "${domainName}"`, err);
       if (readEnvBoolean('DISCOVERY_STRICT', false)) {
         // End the span before propagating, or strict mode leaks a dangling span.
         span.end({ manifests: manifests.length, failedDomain: domainName });
         throw err;
       }
+      continue;
     }
+
+    if (!manifest) {
+      logger.warn(`[discovery] Skipping domain "${domainName}": no valid DomainManifest export`);
+      continue;
+    }
+
+    if (seenDomains.has(manifest.domain)) {
+      logger.warn(
+        '[discovery] Duplicate domain "' + manifest.domain + '" in generated manifests - skipping',
+      );
+      continue;
+    }
+    if (seenDepKeys.has(manifest.depKey)) {
+      logger.warn(
+        '[discovery] Duplicate depKey "' + manifest.depKey + '" in generated manifests - skipping',
+      );
+      continue;
+    }
+
+    seenDomains.add(manifest.domain);
+    seenDepKeys.add(manifest.depKey);
+    manifests.push(manifest);
+    logger.info(
+      '[discovery] Loaded domain "' +
+        manifest.domain +
+        '" (' +
+        String(manifest.registrations.length) +
+        ' tools)',
+    );
+    emitBusEvent(eventBus, 'domain:loaded', {
+      domain: manifest.domain,
+      toolCount: manifest.registrations.length,
+      timestamp: new Date().toISOString(),
+    });
   }
 
   const totalTools = manifests.reduce((n, m) => n + m.registrations.length, 0);

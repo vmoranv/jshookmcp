@@ -30,6 +30,32 @@ export class MCPBridge {
   private allowlist: Set<string> | null = null;
   private readonly pendingCalls: BridgeCallRequest[] = [];
 
+  /**
+   * Cached `Set` of registered tool names, plus the `selectedTools` array
+   * identity and length it was built from.
+   *
+   * `assertCallable` runs on every guest `mcp.call` AND on every host-side
+   * `bridge.call()`, and previously allocated a ~736-element name array plus a
+   * linear `.includes()` scan each time. The Set makes both O(1) with no
+   * allocation.
+   *
+   * SECURITY: the cache must never go stale, or a tool that should be denied
+   * becomes callable (or vice versa). `onRegistryInvalidate` is deliberately
+   * NOT used here: it fires only on *registry* mutations (`ensureDomainLoaded`),
+   * never when `ctx.selectedTools` — the array this bridge actually reads — is
+   * reassigned or mutated in place, and it has no unsubscribe, so a bridge per
+   * sandbox execution would leak a listener per run. Instead the array identity
+   * + length are re-checked on every call. In `src/`, `selectedTools` is
+   * assigned exactly once (MCPServer constructor) and never pushed/spliced, so
+   * both checks are stable; if a future mutation path mutates it in place at
+   * constant length, this cache must gain an explicit invalidation call there.
+   */
+  private registeredNames: Set<string> | null = null;
+  private registeredNamesSource: readonly { name: string }[] | null = null;
+  private registeredNamesLength = -1;
+  /** Same generation as `registeredNames`, in `selectedTools` order. */
+  private registeredNameList: string[] = [];
+
   constructor(ctx: SandboxDomainPort, options: MCPBridgeOptions = {}) {
     this.ctx = ctx;
     if (options.allowedTools !== undefined) {
@@ -54,11 +80,30 @@ export class MCPBridge {
   }
 
   /**
+   * Rebuild the name caches when `ctx.selectedTools` is replaced or its length
+   * changes; otherwise reuse the previous generation.
+   */
+  private refreshRegisteredNames(): void {
+    const tools = this.ctx.selectedTools ?? [];
+    if (
+      this.registeredNames === null ||
+      this.registeredNamesSource !== tools ||
+      this.registeredNamesLength !== tools.length
+    ) {
+      const names = tools.map((t) => t.name);
+      this.registeredNameList = names;
+      this.registeredNames = new Set(names);
+      this.registeredNamesSource = tools;
+      this.registeredNamesLength = tools.length;
+    }
+  }
+
+  /**
    * Validate that a tool exists and is callable under the current allowlist.
    */
   assertCallable(toolName: string): void {
-    const registeredNames = this.ctx.selectedTools?.map((t) => t.name) ?? [];
-    if (!registeredNames.includes(toolName)) {
+    this.refreshRegisteredNames();
+    if (!this.registeredNames!.has(toolName)) {
       throw new Error(`Tool "${toolName}" is not a registered MCP tool`);
     }
 
@@ -134,9 +179,12 @@ export class MCPBridge {
    * Return the names of all tools callable from the sandbox.
    */
   listAvailableTools(): string[] {
-    const allTools = this.ctx.selectedTools.map((t) => t.name);
-    if (this.allowlist) {
-      return allTools.filter((n) => this.allowlist!.has(n));
+    this.refreshRegisteredNames();
+    // Copy: callers must not be able to mutate the cached name list.
+    const allTools = [...this.registeredNameList];
+    const allowlist = this.allowlist;
+    if (allowlist) {
+      return allTools.filter((n) => allowlist.has(n));
     }
     return allTools;
   }

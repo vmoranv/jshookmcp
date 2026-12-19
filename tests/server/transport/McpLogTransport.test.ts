@@ -1,8 +1,27 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { McpLogTransport } from '@server/transport/McpLogTransport';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+/** Absolute file URL of the transport source, for the child-process exit test. */
+function resolveTransportModule(): string {
+  const here = fileURLToPath(import.meta.url);
+  const src = join(
+    here,
+    '..',
+    '..',
+    '..',
+    '..',
+    'src',
+    'server',
+    'transport',
+    'McpLogTransport.ts',
+  );
+  return pathToFileURL(src).href;
+}
 
 function createMockMcpServer() {
   const sendLoggingMessage = vi.fn().mockResolvedValue(undefined);
@@ -170,12 +189,15 @@ describe('McpLogTransport', () => {
       expect(transport.getFilePath()).toBeUndefined();
     });
 
-    it('log() writes to file when file logging is enabled', () => {
+    it('log() writes to file when file logging is enabled', async () => {
       const mock = createMockMcpServer();
       transport.attach(mock as never, true);
       transport.enableFileLogging(tempDir);
 
       transport.info('test', { event: 'file_write_test' });
+      // Writes are buffered and appended asynchronously; await the drain rather
+      // than sleeping on the debounce timer.
+      await transport.flushPending();
 
       const filePath = transport.getFilePath();
       expect(filePath).toBeTruthy();
@@ -185,12 +207,13 @@ describe('McpLogTransport', () => {
       expect(contents).toContain('"event":"file_write_test"');
     });
 
-    it('file log entries contain timestamp', () => {
+    it('file log entries contain timestamp', async () => {
       const mock = createMockMcpServer();
       transport.attach(mock as never, true);
       transport.enableFileLogging(tempDir);
 
       transport.info('test', { event: 'ts' });
+      await transport.flushPending();
 
       const contents = readFileSync(transport.getFilePath()!, 'utf8');
       const parsed = JSON.parse(contents.trim());
@@ -218,6 +241,120 @@ describe('McpLogTransport', () => {
         const contents = readFileSync(filePath!, 'utf8');
         expect(contents).toBe('');
       }
+    });
+  });
+
+  describe('async buffering', () => {
+    let tempDir: string;
+
+    beforeEach(() => {
+      tempDir = join(tmpdir(), `jshookmcp-buffer-${Date.now()}-${Math.random().toString(36)}`);
+    });
+
+    afterEach(() => {
+      if (existsSync(tempDir)) {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    function readLines(): string[] {
+      const contents = readFileSync(transport.getFilePath()!, 'utf8');
+      return contents.split('\n').filter((line) => line.length > 0);
+    }
+
+    it('preserves log order for a burst crossing the 512-line cap several times', async () => {
+      transport.enableFileLogging(tempDir);
+      const total = 1600; // 3 full 512-line flushes plus a remainder.
+
+      for (let i = 0; i < total; i++) {
+        transport.info('burst', { seq: i });
+      }
+      await transport.flushPending();
+
+      const lines = readLines();
+      expect(lines).toHaveLength(total);
+      // Each flush takes a whole chunk off the buffer and appends it through
+      // the serialized flushChain — a regression to per-line writes or an
+      // unserialized chain would interleave and break this.
+      const seqs = lines.map((line) => (JSON.parse(line) as { seq: number }).seq);
+      expect(seqs).toEqual(Array.from({ length: total }, (_, i) => i));
+    });
+
+    it('bounds the buffer and still writes every line when the cap is exceeded without awaiting', async () => {
+      transport.enableFileLogging(tempDir);
+      const total = 2000;
+
+      // Deliberately no awaits between log() calls: the only thing that can
+      // keep the in-memory buffer from growing without bound is the
+      // MAX_BUFFERED_LINES / MAX_BUFFERED_BYTES trigger.
+      for (let i = 0; i < total; i++) {
+        transport.info('burst', { seq: i });
+      }
+      await transport.flushPending();
+
+      const lines = readLines();
+      expect(lines).toHaveLength(total);
+      expect(lines[0]).toContain('"seq":0');
+      expect(lines[total - 1]).toContain(`"seq":${total - 1}`);
+    });
+
+    it('flushes synchronously on process exit so a buffered line is not lost', async () => {
+      // A child process is the only way to observe the real `exit` handler:
+      // the parent test process must not be torn down.
+      const scriptPath = join(tempDir, 'exit-drain.mjs');
+      mkdirSync(tempDir, { recursive: true });
+      writeFileSync(
+        scriptPath,
+        [
+          `import { McpLogTransport } from ${JSON.stringify(resolveTransportModule())};`,
+          'const t = new McpLogTransport();',
+          `t.enableFileLogging(${JSON.stringify(tempDir)});`,
+          "t.info('exit-test', { event: 'before_exit' });",
+          'process.exit(0);',
+        ].join('\n'),
+        'utf8',
+      );
+
+      execFileSync(process.execPath, [scriptPath], { stdio: 'pipe' });
+
+      const logFiles = readdirSync(tempDir).filter((name) => name.endsWith('.log'));
+      expect(logFiles).toHaveLength(1);
+      const contents = readFileSync(join(tempDir, logFiles[0]!), 'utf8');
+      // The line was still in the debounce buffer when process.exit ran — only
+      // drainSync could have written it.
+      expect(contents).toContain('"event":"before_exit"');
+    });
+
+    it('registers the exit drain handler exactly once', () => {
+      const onSpy = vi.spyOn(process, 'on');
+      try {
+        transport.enableFileLogging(tempDir);
+        transport.enableFileLogging(tempDir);
+        transport.enableFileLogging(tempDir);
+
+        const exitHandlers = onSpy.mock.calls.filter(([event]) => event === 'exit');
+        // The guard must prevent stacking one listener per enableFileLogging.
+        expect(exitHandlers).toHaveLength(1);
+      } finally {
+        onSpy.mockRestore();
+      }
+    });
+
+    it('does not poison the buffer when a line cannot be JSON-serialized', async () => {
+      transport.enableFileLogging(tempDir);
+
+      // Circular reference: JSON.stringify throws, writeToFile must swallow it
+      // and return before touching the buffer.
+      const circular: Record<string, unknown> = { name: 'loop' };
+      circular['self'] = circular;
+      expect(() => transport.info('test', circular)).not.toThrow();
+
+      transport.info('test', { event: 'after_bad_line' });
+      await transport.flushPending();
+
+      const lines = readLines();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('"event":"after_bad_line"');
     });
   });
 });

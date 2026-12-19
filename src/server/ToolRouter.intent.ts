@@ -5,6 +5,7 @@
 import type { MCPServerContext } from '@server/MCPServer.context';
 import type { WorkflowRouteMetadata } from '@server/workflows/WorkflowContract';
 import { getLoadedManifests } from '@server/registry/state';
+import { getToolDomain } from '@server/registry/views';
 
 // ── Workflow Detection Types ──
 
@@ -221,9 +222,9 @@ function buildDomainDependencyGraph(
   for (const m of manifests) {
     if (!m.toolDependencies) continue;
     for (const dep of m.toolDependencies) {
-      const domains = new Set(getEffectiveDomainsForDependency(dep, manifests));
-      const fromDomain = getToolDomainForDependency(dep.from, manifests);
-      const toDomain = getToolDomainForDependency(dep.to, manifests);
+      const domains = new Set(getEffectiveDomainsForDependency(dep));
+      const fromDomain = getToolDomainForDependency(dep.from);
+      const toDomain = getToolDomainForDependency(dep.to);
 
       if (fromDomain && toDomain && fromDomain !== toDomain) {
         const edges = domainEdges.get(fromDomain) ?? new Set<string>();
@@ -290,8 +291,8 @@ function collectLinkedTools(
   for (const m of allManifests) {
     if (!m.toolDependencies) continue;
     for (const dep of m.toolDependencies) {
-      const fromDomain = getToolDomainForDependency(dep.from, allManifests);
-      const toDomain = getToolDomainForDependency(dep.to, allManifests);
+      const fromDomain = getToolDomainForDependency(dep.from);
+      const toDomain = getToolDomainForDependency(dep.to);
       if ((fromDomain === d1 && toDomain === d2) || (fromDomain === d2 && toDomain === d1)) {
         if (activeToolNames.has(dep.from)) linkedTools.add(dep.from);
         if (activeToolNames.has(dep.to)) linkedTools.add(dep.to);
@@ -300,26 +301,14 @@ function collectLinkedTools(
   }
   return [...linkedTools];
 }
-function getToolDomainForDependency(
-  toolName: string,
-  manifests: ReturnType<typeof getLoadedManifests>,
-): string | null {
-  for (const m of manifests) {
-    for (const reg of m.registrations) {
-      if (reg.tool.name === toolName) {
-        return reg.domain ?? m.domain;
-      }
-    }
-  }
-  return null;
+function getToolDomainForDependency(toolName: string): string | null {
+  // O(1) cached lookup instead of scanning every manifest's registrations per
+  // dependency endpoint. Backed by the registry's own keep-first domain map.
+  return getToolDomain(toolName);
 }
 
-function getEffectiveDomainsForDependency(
-  dep: { from: string; to: string },
-  manifests: ReturnType<typeof getLoadedManifests>,
-): string[] {
-  return [
-    getToolDomainForDependency(dep.from, manifests),
-    getToolDomainForDependency(dep.to, manifests),
-  ].filter((d): d is string => d !== null);
+function getEffectiveDomainsForDependency(dep: { from: string; to: string }): string[] {
+  return [getToolDomainForDependency(dep.from), getToolDomainForDependency(dep.to)].filter(
+    (d): d is string => d !== null,
+  );
 }

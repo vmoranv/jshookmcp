@@ -57,6 +57,14 @@ export class CommandQueueImpl extends EventEmitter {
   protected readonly processTimeout: number;
 
   protected nextId = 1;
+  /**
+   * In-flight (pending/processing) count maintained incrementally. Previously
+   * every enqueue re-scanned the whole `commands` map to count it, which is
+   * O(n) per enqueue and O(n^2) over a long-lived process.
+   */
+  protected inFlightCount = 0;
+  /** Terminal (processed/failed) entry count, kept in step by every transition. */
+  protected terminalCount = 0;
 
   constructor(options: CommandQueueOptions = {}) {
     super();
@@ -70,7 +78,7 @@ export class CommandQueueImpl extends EventEmitter {
     // `order` retains processed/failed commands for history and export, so it
     // must not be the capacity signal: it only ever grows, which would
     // eventually reject every enqueue for the lifetime of the process.
-    if (this.countInFlightCommands() >= this.maxQueueSize) {
+    if (this.inFlightCount >= this.maxQueueSize) {
       throw new Error(`Command queue is full (${this.maxQueueSize})`);
     }
 
@@ -91,8 +99,39 @@ export class CommandQueueImpl extends EventEmitter {
 
     this.commands.set(id, entry);
     this.order.push(id);
+    this.inFlightCount += 1;
     this.emit('enqueued', cloneCommand(entry));
     return id;
+  }
+
+  /**
+   * Terminal (processed/failed) entries were retained forever, so `commands`
+   * and `order` grew without bound for a long-lived process. Evict the OLDEST
+   * terminal entries once their count exceeds `maxQueueSize`; in-flight
+   * commands are never evicted.
+   */
+  private evictTerminalBeyondCap(): void {
+    if (this.terminalCount <= this.maxQueueSize) {
+      return;
+    }
+
+    let toDrop = this.terminalCount - this.maxQueueSize;
+    let cursor = 0;
+    while (toDrop > 0 && cursor < this.order.length) {
+      const id = this.order[cursor];
+      if (id === undefined) {
+        break;
+      }
+      const command = this.commands.get(id);
+      if (command && (command.status === 'processed' || command.status === 'failed')) {
+        this.commands.delete(id);
+        this.order.splice(cursor, 1);
+        this.terminalCount -= 1;
+        toDrop -= 1;
+        continue;
+      }
+      cursor += 1;
+    }
   }
 
   dequeue(): WebhookCommand | undefined;
@@ -136,21 +175,13 @@ export class CommandQueueImpl extends EventEmitter {
     command.retries = 0;
     command.lastError = undefined;
     command.updatedAt = normalizeTimestamp();
+    // failed -> pending: the entry leaves the terminal set and re-enters flight.
+    this.terminalCount -= 1;
+    this.inFlightCount += 1;
   }
 
   protected getCommand(id: string): WebhookCommand | undefined {
     return this.commands.get(id);
-  }
-
-  /** Commands that still need work; terminal entries are retained for history. */
-  private countInFlightCommands(): number {
-    let count = 0;
-    for (const command of this.commands.values()) {
-      if (command.status === 'pending' || command.status === 'processing') {
-        count += 1;
-      }
-    }
-    return count;
   }
 
   protected getCommandsByFilter(filter: {
@@ -186,9 +217,21 @@ export class CommandQueueImpl extends EventEmitter {
       throw new Error(`Command ${id} not found`);
     }
 
+    // Keep the incremental counters exact across every transition so enqueue
+    // never has to re-scan the map to know the in-flight count.
+    const wasTerminal = command.status === 'processed' || command.status === 'failed';
+    const isTerminal = status === 'processed' || status === 'failed';
+    if (wasTerminal !== isTerminal) {
+      this.terminalCount += isTerminal ? 1 : -1;
+      this.inFlightCount += isTerminal ? -1 : 1;
+    }
+
     command.status = status;
     command.updatedAt = normalizeTimestamp();
     command.lastError = lastError;
+    if (isTerminal) {
+      this.evictTerminalBeyondCap();
+    }
     return command;
   }
 }
@@ -285,12 +328,19 @@ export class CommandQueue extends CommandQueueImpl {
   importState(commands: WebhookCommand[]): void {
     this.commands.clear();
     this.order.length = 0;
+    this.inFlightCount = 0;
+    this.terminalCount = 0;
 
     let maxId = 0;
     for (const command of commands) {
       const entry = cloneCommand(command);
       this.commands.set(entry.id, entry);
       this.order.push(entry.id);
+      if (entry.status === 'processed' || entry.status === 'failed') {
+        this.terminalCount += 1;
+      } else {
+        this.inFlightCount += 1;
+      }
 
       // Extract numeric portion from command ID (e.g. "cmd-42" → 42)
       const match = new RegExp(`^${COMMAND_ID_PREFIX}(\\d+)$`).exec(entry.id);

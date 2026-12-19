@@ -75,20 +75,24 @@ export function getToolDescription(toolName: string, ctx: MCPServerContext): str
 
 export function isToolActive(toolName: string, ctx: MCPServerContext): boolean {
   const canonicalName = normalizeToolName(toolName);
-  const activeTools = new Set([
-    ...ctx.selectedTools.map((tool) => tool.name),
-    ...ctx.activatedToolNames,
-    // Warmed handlers are callable through the proxy even though they are
-    // absent from `tools/list`; "active" means reachable here.
-    ...(ctx.warmedToolNames ?? []),
-  ]);
-  return activeTools.has(canonicalName);
+  // Membership is checked against the three source collections directly: this
+  // runs once per recommendation/route step, and rebuilding a Set over
+  // `selectedTools` on every call dominated the cost of the whole probe.
+  if (ctx.activatedToolNames.has(canonicalName)) return true;
+  // Warmed handlers are callable through the proxy even though they are
+  // absent from `tools/list`; "active" means reachable here.
+  if (ctx.warmedToolNames?.has(canonicalName)) return true;
+  return ctx.selectedTools.some((tool) => tool.name === canonicalName);
 }
 
 export function getAvailableToolNames(ctx: MCPServerContext): Set<string> {
   const builtInNames =
     getLoadedSearchCatalog()?.toolByName.keys() ?? allTools.map((tool) => tool.name);
-  return new Set([...builtInNames, ...ctx.extensionToolsByName.keys()]);
+  // Seed from the built-in names directly instead of spreading both iterables
+  // into an intermediate array first — same insertion order, half the garbage.
+  const available = new Set(builtInNames);
+  for (const name of ctx.extensionToolsByName.keys()) available.add(name);
+  return available;
 }
 
 export function getToolDomainFromContext(toolName: string, ctx: MCPServerContext): string | null {

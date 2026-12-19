@@ -8,7 +8,14 @@
  */
 import type { McpServer } from '@modelcontextprotocol/server';
 import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+/** Debounce window before buffered lines are appended to disk. */
+const FLUSH_DEBOUNCE_MS = 100;
+/** Hard caps so a burst can never grow the buffer without bound. */
+const MAX_BUFFERED_LINES = 512;
+const MAX_BUFFERED_BYTES = 1024 * 1024;
 
 export type McpLogLevel = 'debug' | 'info' | 'warning' | 'error';
 
@@ -32,6 +39,16 @@ export class McpLogTransport {
   private minLevel: McpLogLevel = 'info';
   private enabled = false;
   private filePath: string | undefined;
+  // Lines are buffered in memory and appended asynchronously so `log()` never
+  // blocks the event loop with a synchronous write. Ordering is preserved by a
+  // single serialized flush chain; the buffer is drained synchronously on
+  // `exit` (index.ts always ends shutdown with process.exit) so a clean
+  // shutdown never drops a buffered line. Only SIGKILL/power loss can lose them.
+  private buffer: string[] = [];
+  private bufferedBytes = 0;
+  private flushChain: Promise<void> = Promise.resolve();
+  private flushTimer: NodeJS.Timeout | undefined;
+  private exitDrainRegistered = false;
 
   /**
    * Bind to an MCP Server instance and enable/disable transport.
@@ -64,6 +81,10 @@ export class McpLogTransport {
       mkdirSync(logDir, { recursive: true });
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       this.filePath = join(logDir, `jshookmcp-${timestamp}.log`);
+      if (!this.exitDrainRegistered) {
+        this.exitDrainRegistered = true;
+        process.on('exit', () => this.drainSync());
+      }
     } catch {
       // File creation failure does not block the main flow
     }
@@ -106,15 +127,84 @@ export class McpLogTransport {
 
   private writeToFile(level: McpLogLevel, logger: string, data: Record<string, unknown>): void {
     if (!this.filePath) return;
+    let line: string;
     try {
-      const line =
+      line =
         JSON.stringify({
           timestamp: new Date().toISOString(),
           level,
           logger,
           ...data,
         }) + '\n';
-      appendFileSync(this.filePath, line, 'utf8');
+    } catch {
+      // Serialization failure does not block the main flow
+      return;
+    }
+
+    this.buffer.push(line);
+    this.bufferedBytes += line.length;
+    if (this.buffer.length >= MAX_BUFFERED_LINES || this.bufferedBytes >= MAX_BUFFERED_BYTES) {
+      this.flush();
+      return;
+    }
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = undefined;
+        this.flush();
+      }, FLUSH_DEBOUNCE_MS);
+      // Unref so the debounce timer alone never keeps the process alive
+      this.flushTimer.unref();
+    }
+  }
+
+  /**
+   * Await every buffered and in-flight line reaching disk.
+   *
+   * `log()` is fire-and-forget by design, so callers that need durability
+   * before reading the file back (tests, an explicit checkpoint) must await
+   * this. It is a no-op when file logging is disabled or nothing is pending.
+   */
+  async flushPending(): Promise<void> {
+    this.flush();
+    await this.flushChain;
+  }
+
+  /**
+   * Append every buffered line with the async fs API, serialized through a
+   * single promise chain so lines land on disk in the order they were logged.
+   */
+  private flush(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
+    if (this.buffer.length === 0) return;
+    const filePath = this.filePath;
+    const chunk = this.buffer.join('');
+    this.buffer = [];
+    this.bufferedBytes = 0;
+    this.flushChain = this.flushChain
+      .then(() => (filePath ? appendFile(filePath, chunk, 'utf8') : undefined))
+      // Write failure does not block the main flow; the rejection is swallowed
+      // here so it never surfaces as an unhandled rejection.
+      .catch(() => undefined);
+  }
+
+  /**
+   * Last-resort synchronous drain, used only from the `exit` handler where
+   * async writes can no longer complete.
+   */
+  private drainSync(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
+    if (!this.filePath || this.buffer.length === 0) return;
+    const chunk = this.buffer.join('');
+    this.buffer = [];
+    this.bufferedBytes = 0;
+    try {
+      appendFileSync(this.filePath, chunk, 'utf8');
     } catch {
       // Write failure does not block the main flow
     }

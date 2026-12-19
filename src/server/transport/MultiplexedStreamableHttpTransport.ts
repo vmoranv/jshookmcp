@@ -40,6 +40,18 @@ const DEFAULT_MAX_INFLIGHT = 64;
  */
 const DEFAULT_MAX_SSE_INFLIGHT = 8;
 
+/**
+ * Per-session cap on retained request routes. A route is released when its
+ * response is sent, so a request whose reply is never emitted (client abort,
+ * SDK-dropped response, notification-only path) would otherwise keep its route
+ * resident for the whole session — and a session with `inFlight > 0` never
+ * expires. Mirrors `ToolCircuitBreaker`'s bounded-map pattern: at capacity the
+ * oldest insertion is evicted from every route map together. Evicting a route
+ * only means its late reply is dropped with a warning instead of misrouted.
+ * Overridable via MCP_HTTP_MAX_ROUTES_PER_SESSION.
+ */
+const DEFAULT_MAX_ROUTES_PER_SESSION = 256;
+
 interface SessionRecord {
   sessionId: string;
   transport: NodeStreamableHTTPServerTransport;
@@ -91,8 +103,15 @@ export class MultiplexedStreamableHttpTransport implements Transport {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly requestRoutes = new Map<string, RequestRouteRecord>();
   private readonly sessionOriginalToInternal = new Map<string, Map<string, string>>();
+  /**
+   * Insertion-ordered route keys per session. Keeps route bookkeeping
+   * O(per-session): dropSession() no longer scans the whole route table, and
+   * the per-session cap can evict oldest-first without touching other sessions.
+   */
+  private readonly sessionRouteKeys = new Map<string, Set<string>>();
   private readonly maxInFlight: number;
   private readonly maxSseInFlight: number;
+  private readonly maxRoutesPerSession: number;
   private pendingSessionAdmissions = 0;
   private requestSequence = 0;
 
@@ -104,6 +123,11 @@ export class MultiplexedStreamableHttpTransport implements Transport {
     this.maxSseInFlight =
       options.maxSseInFlight ??
       readEnvInteger('MCP_HTTP_MAX_SSE_INFLIGHT', DEFAULT_MAX_SSE_INFLIGHT, { min: 1 });
+    this.maxRoutesPerSession = readEnvInteger(
+      'MCP_HTTP_MAX_ROUTES_PER_SESSION',
+      DEFAULT_MAX_ROUTES_PER_SESSION,
+      { min: 1 },
+    );
   }
 
   async start(): Promise<void> {
@@ -119,6 +143,7 @@ export class MultiplexedStreamableHttpTransport implements Transport {
     this.sessions.clear();
     this.requestRoutes.clear();
     this.sessionOriginalToInternal.clear();
+    this.sessionRouteKeys.clear();
     for (const session of sessions) this.notifySessionClosed(session.sessionId);
     await Promise.allSettled(sessions.map((session) => session.transport.close()));
     this.onclose?.();
@@ -158,8 +183,10 @@ export class MultiplexedStreamableHttpTransport implements Transport {
       return;
     }
 
-    const sessions = [...this.sessions.values()];
-    if (sessions.length === 0) {
+    // Size check only: the spread existed purely to read `.length`, and
+    // notifications re-copied the whole table again in getActiveBroadcastSessions.
+    const sessionCount = this.sessions.size;
+    if (sessionCount === 0) {
       return;
     }
 
@@ -173,8 +200,10 @@ export class MultiplexedStreamableHttpTransport implements Transport {
       return;
     }
 
-    if (sessions.length === 1) {
-      await sessions[0]!.transport.send(message, options);
+    if (sessionCount === 1) {
+      const only = this.sessions.values().next().value;
+      if (!only) return;
+      await only.transport.send(message, options);
       return;
     }
 
@@ -492,6 +521,13 @@ export class MultiplexedStreamableHttpTransport implements Transport {
         this.sessionOriginalToInternal.set(sessionId, perSession);
       }
       perSession.set(keyForRequestId(message.id), internalId);
+      let routeKeys = this.sessionRouteKeys.get(sessionId);
+      if (!routeKeys) {
+        routeKeys = new Set<string>();
+        this.sessionRouteKeys.set(sessionId, routeKeys);
+      }
+      routeKeys.add(internalId);
+      this.evictOldestRoutesIfFull(routeKeys);
       const params =
         typeof message.params === 'object' && message.params !== null
           ? (message.params as Record<string, unknown>)
@@ -550,23 +586,49 @@ export class MultiplexedStreamableHttpTransport implements Transport {
 
   private releaseRequestRoute(routeKey: string, route: RequestRouteRecord): void {
     this.requestRoutes.delete(routeKey);
+    const routeKeys = this.sessionRouteKeys.get(route.sessionId);
+    if (routeKeys) {
+      routeKeys.delete(routeKey);
+      if (routeKeys.size === 0) this.sessionRouteKeys.delete(route.sessionId);
+    }
     const perSession = this.sessionOriginalToInternal.get(route.sessionId);
     if (!perSession) {
       return;
     }
-    perSession.delete(keyForRequestId(route.originalId));
+    const originalKey = keyForRequestId(route.originalId);
+    // A newer request reusing the same client id overwrote this mapping; only
+    // clear it when it still points at the route being released, otherwise
+    // releasing (or evicting) an older route would orphan the newer one.
+    if (perSession.get(originalKey) === routeKey) perSession.delete(originalKey);
     if (perSession.size === 0) {
       this.sessionOriginalToInternal.delete(route.sessionId);
+    }
+  }
+
+  /**
+   * Bound a session's retained routes, evicting oldest-first from all three
+   * route maps together so they can never disagree about live keys. A route
+   * whose reply arrives after eviction is dropped with a warning by send()
+   * instead of being misrouted to another session.
+   */
+  private evictOldestRoutesIfFull(routeKeys: Set<string>): void {
+    while (routeKeys.size > this.maxRoutesPerSession) {
+      const oldest = routeKeys.values().next().value;
+      if (oldest === undefined) return;
+      const route = this.requestRoutes.get(oldest);
+      if (route) this.releaseRequestRoute(oldest, route);
+      else routeKeys.delete(oldest);
     }
   }
 
   private dropSession(sessionId: string): void {
     const existed = this.sessions.delete(sessionId);
     this.sessionOriginalToInternal.delete(sessionId);
-    for (const [routeKey, route] of this.requestRoutes) {
-      if (route.sessionId === sessionId) {
-        this.requestRoutes.delete(routeKey);
-      }
+    // O(per-session) instead of a scan over every route in the process.
+    const routeKeys = this.sessionRouteKeys.get(sessionId);
+    if (routeKeys) {
+      this.sessionRouteKeys.delete(sessionId);
+      for (const routeKey of routeKeys) this.requestRoutes.delete(routeKey);
     }
     if (existed) this.notifySessionClosed(sessionId);
     logger.info(`[http] MCP session closed: ${sessionId}`);
@@ -590,13 +652,18 @@ export class MultiplexedStreamableHttpTransport implements Transport {
     const ttlMs = this.options.broadcastIdleTtlMs ?? DEFAULT_BROADCAST_IDLE_TTL_MS;
     if (!Number.isFinite(ttlMs)) return [...this.sessions.values()];
     const cutoff = this.getNow() - ttlMs;
-    return [...this.sessions.values()].filter(
-      (session) =>
-        // A session with an in-flight POST may be long-running; lastTouchedAt
-        // is only refreshed at request boundaries, so without this check it
-        // would look idle and silently lose its notifications mid-request.
-        session.inFlight > 0 || session.sseInFlight > 0 || session.lastTouchedAt > cutoff,
-    );
+    // One pass over the map, building the result array once (the previous
+    // spread-then-filter copied the whole session table twice per notification).
+    const active: SessionRecord[] = [];
+    for (const session of this.sessions.values()) {
+      // A session with an in-flight POST may be long-running; lastTouchedAt
+      // is only refreshed at request boundaries, so without this check it
+      // would look idle and silently lose its notifications mid-request.
+      if (session.inFlight > 0 || session.sseInFlight > 0 || session.lastTouchedAt > cutoff) {
+        active.push(session);
+      }
+    }
+    return active;
   }
 
   private getNow(): number {

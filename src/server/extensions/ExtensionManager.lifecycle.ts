@@ -1,7 +1,6 @@
 /**
  * Extension lifecycle helpers — import, cleanup, config extraction, list building.
  */
-import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { clearDomainTtl } from '@server/MCPServer.activation.ttl';
 import { logger } from '@utils/logger';
@@ -25,11 +24,30 @@ export function extractConfigValue<T = unknown>(
   return (current as T) ?? (fallback as T);
 }
 
+// Number of distinct fresh-import URLs issued per module path. V8 keeps every
+// evaluated ESM URL in its module map for the process lifetime and exposes no
+// eviction API, so an unbounded unique URL per reload grows the registry (and
+// each module's whole graph) without limit. Capping the rotation bounds the
+// leak to MAX_RELOAD_URLS_PER_MODULE resident module instances per file; a
+// reload past that point reuses an already-evaluated URL, so it no longer
+// picks up on-disk changes (see the note in createFreshImportUrl).
+const MAX_RELOAD_URLS_PER_MODULE = 4;
+const reloadUrlGenerationByPath = new Map<string, number>();
+
 export function createFreshImportUrl(modulePath: string, kind: 'plugin' | 'workflow'): string {
   const moduleUrl = new URL(pathToFileURL(modulePath).href);
   // Unique per reload: Date.now() collided for two reloads in the same ms, and
   // every distinct URL stays in ESM's module map for the process lifetime.
-  moduleUrl.searchParams.set('reloadId', randomUUID());
+  // The reloadId therefore cycles through MAX_RELOAD_URLS_PER_MODULE fixed
+  // values per file instead of a fresh UUID each time.
+  // Remaining leak (inherent, not fixable from userland): up to
+  // MAX_RELOAD_URLS_PER_MODULE module instances and their module graphs stay
+  // resident per file until the process restarts — V8's ESM registry has no
+  // eviction API. Trade-off: beyond that many reloads of the SAME file, the
+  // import hits a cached instance and reload no longer sees on-disk edits.
+  const generation = (reloadUrlGenerationByPath.get(modulePath) ?? 0) % MAX_RELOAD_URLS_PER_MODULE;
+  reloadUrlGenerationByPath.set(modulePath, generation + 1);
+  moduleUrl.searchParams.set('reloadId', String(generation));
   logger.debug(`[extensions] Loading fresh ${kind} module: ${modulePath}`);
   return moduleUrl.href;
 }

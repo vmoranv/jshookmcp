@@ -21,6 +21,17 @@ const HALF_OPEN_MAX_CALLS = 1;
  * re-opens and, after a fresh recovery window, admits a new probe.
  */
 const HALF_OPEN_PROBE_TIMEOUT_MS = 60_000;
+/**
+ * Max tracked session×tool breaker states. `states` is only ever added to
+ * (`recordFailure`), and nothing in production calls `reset`, so a long-lived
+ * Streamable HTTP daemon accumulated one entry per (session × failing tool)
+ * forever. Mirrors `CallLoopDetector`'s MAX_REPEAT_SCOPES bound: at capacity
+ * the oldest insertion is dropped, so the map is bounded by construction.
+ * Safe because a dropped entry only means "no history" — the breaker starts
+ * closed again and must re-earn its open state through FAILURE_THRESHOLD
+ * failures, exactly like a first-time call.
+ */
+const MAX_BREAKER_STATES = 256;
 
 export class ToolCircuitBreaker {
   private readonly states = new Map<string, CircuitBreakerState>();
@@ -110,6 +121,35 @@ export class ToolCircuitBreaker {
     entry.failureCount = 0;
   }
 
+  /**
+   * Drop the oldest tracked state when the cap is reached, preferring an entry
+   * that is already closed: evicting an open/half-open breaker would let a
+   * failing tool be retried immediately, whereas evicting a closed one only
+   * forgets an unreached failure count. Falls back to plain oldest-first if
+   * every entry is non-closed, so the cap always holds.
+   *
+   * The evicted key is deleted from `halfOpenCalls` / `halfOpenStartedAt` too,
+   * so the three maps never disagree about which keys are live — an orphaned
+   * probe counter would otherwise wedge a re-created key's first half-open.
+   */
+  private evictOldestIfFull(): void {
+    if (this.states.size < MAX_BREAKER_STATES) return;
+
+    let victim: string | undefined;
+    for (const [key, entry] of this.states) {
+      if (entry.state === 'closed') {
+        victim = key;
+        break;
+      }
+      victim ??= key;
+    }
+    if (victim === undefined) return;
+
+    this.states.delete(victim);
+    this.halfOpenCalls.delete(victim);
+    this.halfOpenStartedAt.delete(victim);
+  }
+
   recordFailure(toolName: string): void {
     const key = this.stateKey(toolName);
     let entry = this.states.get(key);
@@ -120,6 +160,7 @@ export class ToolCircuitBreaker {
         lastFailureTime: 0,
         state: 'closed',
       };
+      this.evictOldestIfFull();
       this.states.set(key, entry);
     }
 

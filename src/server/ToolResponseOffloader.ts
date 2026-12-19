@@ -230,12 +230,15 @@ export class LargeDataOffloader {
       // entry, recursively offload oversized fields within it. This is
       // defense-in-depth: the primary fix sanitizes at DetailedDataManager.store,
       // but this also catches any future path that bypasses the cache.
-      const detailWrapper = this.tryParseJson(text);
-      if (detailWrapper !== null && this.isDetailWrapper(detailWrapper)) {
+      //
+      // Parsed once and reused by the large-JSON branch below: every oversized
+      // valid-JSON entry used to be parsed twice on the main thread.
+      const parsedJson = this.tryParseJson(text);
+      if (parsedJson !== null && this.isDetailWrapper(parsedJson)) {
         tasks.push(async () => {
           try {
-            const sanitized = await sanitizeForCache(detailWrapper);
-            if (sanitized !== detailWrapper) {
+            const sanitized = await sanitizeForCache(parsedJson);
+            if (sanitized !== parsedJson) {
               content[i] = { ...record, text: JSON.stringify(sanitized, null, 2) };
               return true;
             }
@@ -292,13 +295,16 @@ export class LargeDataOffloader {
       }
 
       // ── Large JSON string → DetailedDataManager ──
-      const parsed = this.tryParseJson(text);
-      if (parsed !== null) {
+      if (parsedJson !== null) {
         tasks.push(async () => {
           try {
             content[i] = {
               ...record,
-              text: JSON.stringify(await this.storeInDetailManager(parsed, toolName, i), null, 2),
+              text: JSON.stringify(
+                await this.storeInDetailManager(parsedJson, toolName, i),
+                null,
+                2,
+              ),
             };
             return true;
           } catch (error) {

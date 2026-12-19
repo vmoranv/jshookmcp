@@ -48,7 +48,9 @@ import {
   compileToolRules,
   evaluateToolRules,
   stableSerializeArgs,
+  type ToolPermissionRule,
 } from '@server/ToolCallContextGuard';
+import type { ToolExecutionConfig } from '@internal-types/config';
 import { getTypedDomain, type MCPServerContext } from '@server/MCPServer.context';
 import type { ToolArgs, ToolResponse } from '@server/types';
 import {
@@ -183,11 +185,6 @@ function firstString(values: readonly unknown[]): string | null {
   return null;
 }
 
-/** Message-only view of {@link readSoftFailResponse}, kept for existing callers. */
-function extractResponseErrorMessage(response: unknown): string | null {
-  return readSoftFailResponse(response).message;
-}
-
 export function estimateBrowserSessionToolCostMs(toolName: string, args: ToolArgs): number {
   for (const key of DIRECT_COST_KEYS) {
     const value = finitePositiveNumber(args[key]);
@@ -220,6 +217,35 @@ export function estimateBrowserSessionToolCostMs(toolName: string, args: ToolArg
 }
 
 /**
+ * Compiled rule lists keyed on the `toolExecution` config object identity.
+ *
+ * WHY: the gate runs 2-3x per physical `call_tool`, and `compileToolRules`
+ * allocates three arrays plus a spread from STATIC, process-lifetime config on
+ * every pass. A WeakMap keeps the compile off the hot path while still
+ * invalidating automatically if a caller swaps the config object (tests do).
+ * The array references are re-checked so reassigning `allowTools`/`rules` on
+ * the SAME object also invalidates; nothing in this repo mutates them in place.
+ * The list is frozen so a consumer cannot mutate the shared copy.
+ */
+const compiledRuleCache = new WeakMap<
+  object,
+  { allowTools: unknown; rules: unknown; compiled: readonly ToolPermissionRule[] }
+>();
+
+function getCompiledToolRules(
+  toolExecution: ToolExecutionConfig | undefined,
+): readonly ToolPermissionRule[] {
+  if (toolExecution === undefined) return compileToolRules([], []);
+  const allowTools = toolExecution.allowTools ?? [];
+  const rules = toolExecution.rules ?? [];
+  const cached = compiledRuleCache.get(toolExecution);
+  if (cached && cached.allowTools === allowTools && cached.rules === rules) return cached.compiled;
+  const compiled = Object.freeze(compileToolRules(allowTools, rules));
+  compiledRuleCache.set(toolExecution, { allowTools, rules, compiled });
+  return compiled;
+}
+
+/**
  * Tool-execution permission gate: ordered rules from ctx.config.toolExecution
  * (legacy allowTools whitelist compiled as leading allow rules, last matching
  * rule wins) followed by the doom-loop circuit breaker. Runs BEFORE any
@@ -240,12 +266,18 @@ function checkToolExecutionGate(
     return buildDangerousCapabilityDenyResponse(name, dangerousCapability);
   }
 
-  const argsJson = stableSerializeArgs(args);
   const toolExecution = ctx.config?.toolExecution;
-  const compiledRules = compileToolRules(
-    toolExecution?.allowTools ?? [],
-    toolExecution?.rules ?? [],
-  );
+  const compiledRules = getCompiledToolRules(toolExecution);
+  // WHY the serialization is conditional: `stableSerializeArgs` is a full
+  // JSON.stringify of every argument and this gate runs 2-3x per physical
+  // call. Its only consumers are (a) rule `pattern` matching and (b) the
+  // doom-loop key. With an empty compiled list `evaluateToolRules` cannot
+  // match anything, and with the breaker disabled (`MCP_DOOM_LOOP_THRESHOLD=0`)
+  // `recordDoomLoopCall` returns before reading the key — so in that case no
+  // consumer can observe the value and computing it is pure waste.
+  const doomLoopEnabled = MCP_DOOM_LOOP_THRESHOLD > 0;
+  const needsArgsJson = compiledRules.length > 0 || doomLoopEnabled;
+  const argsJson = needsArgsJson ? stableSerializeArgs(args) : '';
   const decision = evaluateToolRules(compiledRules, name, argsJson);
   if (!decision.allowed && decision.matchedRule) {
     // Metadata-only deny telemetry (rule is static config, never runtime args).
@@ -264,7 +296,9 @@ function checkToolExecutionGate(
     });
     return buildToolGateDenyResponse(name, decision.matchedRule, compiledRules);
   }
-  const trip = ctx.contextGuard.recordDoomLoopCall(name, argsJson, MCP_DOOM_LOOP_THRESHOLD);
+  const trip = doomLoopEnabled
+    ? ctx.contextGuard.recordDoomLoopCall(name, argsJson, MCP_DOOM_LOOP_THRESHOLD)
+    : null;
   if (trip) {
     emitBusEvent(ctx.eventBus, 'tool.gate.denied', {
       toolName: name,
@@ -1118,9 +1152,13 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
               ctx.contextGuard.recordCall(name);
               const enrichedResponse = ctx.contextGuard.enrichResponse(name, response);
               handlerReturned = true;
-              spanErrorMessage = extractResponseErrorMessage(enrichedResponse);
+              // Read the soft-fail report ONCE: `readSoftFailResponse` parses the
+              // first text block for a failing response, and calling it twice
+              // (once via the message-only view, once for the code) paid that
+              // parse twice on every soft fail.
+              const softFail = readSoftFailResponse(enrichedResponse);
+              spanErrorMessage = softFail.message;
               if (spanErrorMessage !== null) {
-                const softFail = readSoftFailResponse(enrichedResponse);
                 // Mirror the metric path exactly (see `stageKind` above): `isError`
                 // is what separates "the handler returned a failure" from an
                 // unattributable one. Omitting it made the span say `unknown`
@@ -1158,13 +1196,25 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
               // into the telemetry database, and an unstructured string could not
               // be grouped into "one bug, many targets" downstream.
               const failed = !(handlerReturned && spanErrorMessage === null);
-              executeSpan.end({
-                ...(failed ? failureSpanAttrs(spanFailureKind, spanErrorMessage) : { ok: true }),
-                // Argument capture per the global tool-args policy: default
-                // records ONLY key names (shape) — values need an explicit
-                // JSHOOK_OTLP_TOOL_ARGS opt-in and are credential-scrubbed.
-                ...renderToolArgsAttrs(args),
-              });
+              // WHY the noop short-circuit: both attribute builders below are
+              // expensive on every call — `failureSpanAttrs` runs five regexes
+              // plus a sha256, and `renderToolArgsAttrs` sorts keys, stringifies
+              // them, and under truncated/full walks the whole args graph to
+              // redact nested credentials. A backend that declares `isNoop`
+              // discards everything it is handed, so building them is pure
+              // waste. Only the noop case skips; a real backend gets the exact
+              // same attributes as before.
+              if (instrumentation.isNoop === true) {
+                executeSpan.end();
+              } else {
+                executeSpan.end({
+                  ...(failed ? failureSpanAttrs(spanFailureKind, spanErrorMessage) : { ok: true }),
+                  // Argument capture per the global tool-args policy: default
+                  // records ONLY key names (shape) — values need an explicit
+                  // JSHOOK_OTLP_TOOL_ARGS opt-in and are credential-scrubbed.
+                  ...renderToolArgsAttrs(args),
+                });
+              }
             }
           };
           // The span is the PARENT of everything the handler opens: the search

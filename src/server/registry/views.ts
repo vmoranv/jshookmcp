@@ -27,6 +27,7 @@ import { onRegistryInvalidate } from '@server/registry/state';
 
 let toolDomainByName: ReadonlyMap<string, string> | null = null;
 let allToolsCache: Tool[] | null = null;
+let registrationByName: ReadonlyMap<string, ToolRegistration> | null = null;
 
 function getToolDomainByName(): ReadonlyMap<string, string> {
   if (!toolDomainByName) toolDomainByName = buildToolDomainMap();
@@ -51,14 +52,27 @@ export const allTools: Tool[] = new Proxy([] as Tool[], {
 onRegistryInvalidate(() => {
   toolDomainByName = null;
   allToolsCache = null;
+  registrationByName = null;
 });
 
-/** O(1) lookup of a single ToolRegistration by tool name. */
+/**
+ * O(1) lookup of a single ToolRegistration by tool name.
+ *
+ * Backed by a Map built once per registry generation and dropped by the same
+ * `onRegistryInvalidate` hook as the other cached views. The previous linear
+ * scan over every loaded registration (~840) ran per `activate_tools` entry and
+ * per circuit-breaker reactivation.
+ */
 export function getRegistrationByName(name: string): ToolRegistration | undefined {
-  for (const r of getLoadedRegistrations()) {
-    if (r.tool.name === name) return r;
+  if (!registrationByName) {
+    const map = new Map<string, ToolRegistration>();
+    for (const r of getLoadedRegistrations()) {
+      // Keep-first, matching buildToolDomainMap and the registry's own dedup.
+      if (!map.has(r.tool.name)) map.set(r.tool.name, r);
+    }
+    registrationByName = map;
   }
-  return undefined;
+  return registrationByName.get(name);
 }
 
 /** Returns domain names of LOADED manifests only. */
