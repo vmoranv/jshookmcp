@@ -133,10 +133,11 @@ DESIGN.md
 .augment/
 .serena/
 .ccg/
-# treewarden-generated structure guard + policy docs are committed: the write
-# guard (.claude/settings.json PreToolUse -> .claude/hooks/treewarden-guard.mjs)
-# and the drift-checked block in AGENTS.md only exist in a repo if tracked.
-# Everything else under .claude/ (local settings, sessions, skills) stays local.
+# treewarden project-tree model guard + policy docs are committed (accepted by repo
+# owners): .claude/settings.json registers the PreToolUse write guard
+# (.claude/hooks/treewarden-guard.mjs), so Claude sessions in this repo enforce the
+# treewarden policy; AGENTS.md carries the generated policy block. Everything else
+# under .claude/ (local settings, sessions, skills) stays local.
 !/.claude/
 /.claude/*
 !/.claude/settings.json
