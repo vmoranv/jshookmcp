@@ -774,7 +774,8 @@ export function resolveExporterTargets(options: OtlpInstrumentationOptions): Exp
  * endpoint it cannot reach.
  */
 async function resolveTraceExporterModule(): Promise<
-  typeof import('@opentelemetry/exporter-trace-otlp-http')
+  | typeof import('@opentelemetry/exporter-trace-otlp-http')
+  | typeof import('@opentelemetry/exporter-trace-otlp-proto')
 > {
   const protocol =
     process.env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL ?? process.env.OTEL_EXPORTER_OTLP_PROTOCOL;
