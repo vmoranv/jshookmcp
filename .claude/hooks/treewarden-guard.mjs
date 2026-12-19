@@ -45,6 +45,28 @@ const RESULT = (() => {
       );
     }
     const content = collectContent(ti);
+    for (const rule of POLICY.rules || []) {
+      if (rule.type === 'depth') {
+        if (isExcepted(rel, `rules/${rule.id}`) || isExcepted(rel, 'rules')) continue;
+        const scope = rule.scope || '**';
+        if (!globToRegex(scope).test(rel)) continue;
+        const depth = rel.split('/').length;
+        if (depth > rule.max) {
+          return deny(
+            `${rel} violates rule "${rule.id}": path depth ${depth} exceeds max ${rule.max}. Move the file shallower (or update treewarden.json rules).`,
+          );
+        }
+      } else if (rule.type === 'layer-dependency') {
+        if (isExcepted(rel, `rules/${rule.id}`) || isExcepted(rel, 'rules')) continue;
+        if (!matchesAny(rel, rule.from)) continue;
+        const hit = forbiddenLayerImport(rel, content, rule);
+        if (hit) {
+          return deny(
+            `${rel} imports "${hit.spec}" which resolves to "${hit.target}" matching forbidden layer "${hit.glob}" (rule "${rule.id}"). Layer dependencies are enforced by treewarden.json rules.`,
+          );
+        }
+      }
+    }
     const modulesExcepted = isExcepted(rel, 'modules') || isExcepted(rel, 'all');
     const cross = modulesExcepted ? null : crossModuleImport(rel, content);
     if (cross) {
@@ -140,6 +162,7 @@ function loadGuardPolicy() {
     modules: { root: 'src/modules', isolated: false, aliases: {} },
     guard: { protected: [] },
     exceptions: [],
+    rules: [],
   };
   const root = guardRoot();
   if (!root) return allowAll;
@@ -177,6 +200,12 @@ function loadGuardPolicy() {
             typeof e === 'object' &&
             typeof e.path === 'string' &&
             (e.rule === 'all' || typeof e.rule === 'string'),
+        )
+      : [],
+    rules: Array.isArray(raw && raw.rules)
+      ? raw.rules.filter(
+          (r) =>
+            r && typeof r === 'object' && typeof r.id === 'string' && typeof r.type === 'string',
         )
       : [],
   };
@@ -397,7 +426,14 @@ function isProtected(rel) {
 }
 function isExcepted(rel, rule) {
   return (POLICY.exceptions || []).some(
-    (e) => (e.rule === 'all' || e.rule === rule) && globToRegex(e.path).test(rel),
+    (e) =>
+      (e.rule === 'all' ||
+        e.rule === rule ||
+        (e.rule === 'rules' && rule.startsWith('rules/')) ||
+        (typeof e.rule === 'string' &&
+          e.rule.startsWith('rules/') &&
+          rule.startsWith(e.rule + '/'))) &&
+      globToRegex(e.path).test(rel),
   );
 }
 function normalizeImportPath(p) {
@@ -417,6 +453,28 @@ function resolveAliasTarget(spec) {
     if (spec === key || spec.startsWith(key + '/')) {
       const suffix = spec.slice(key.length);
       return normalizeImportPath(String(aliases[key]) + suffix);
+    }
+  }
+  return null;
+}
+function forbiddenLayerImport(rel, content, rule) {
+  const re =
+    /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)(?:['"]([^'"]+)['"]|`([^`$\\]+)`)/g;
+  let m;
+  while ((m = re.exec(content))) {
+    const spec = m[1] ?? m[2];
+    let target = null;
+    if (spec.startsWith('.')) {
+      const base = rel.slice(0, rel.lastIndexOf('/'));
+      target = normalizeImportPath(base + '/' + spec);
+    } else if (spec.startsWith('/')) {
+      target = normalizeImportPath(spec);
+    } else {
+      target = resolveAliasTarget(spec);
+    }
+    if (target === null) continue;
+    for (const glob of rule.forbid || []) {
+      if (globToRegex(glob).test(target)) return { spec, target, glob };
     }
   }
   return null;

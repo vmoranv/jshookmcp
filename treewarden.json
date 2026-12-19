@@ -98,7 +98,14 @@
   "guard": {
     "protected": [".treewarden/**", ".claude/hooks/treewarden-guard.mjs", ".claude/settings.json"]
   },
-  "exceptions": [],
+  "exceptions": [
+    {
+      "path": "src/utils/CacheAdapters.ts",
+      "rule": "rules/leaf-layers",
+      "reason": "type-only adapter bridging cache interfaces to modules/collector types",
+      "owner": "jshookmcp"
+    }
+  ],
   "ratchet": {
     "enabled": true,
     "baseline": ".treewarden/baseline.json"
@@ -107,5 +114,32 @@
     "agentsMd": true,
     "ci": false,
     "dependencyCruiser": false
-  }
+  },
+  "rules": [
+    {
+      "id": "max-src-depth",
+      "type": "depth",
+      "scope": "src/**",
+      "max": 8
+    },
+    {
+      "id": "domain-contract",
+      "type": "require-files",
+      "dirs": "src/server/domains/*",
+      "exclude": ["src/server/domains/shared"],
+      "require": ["manifest.ts", "definitions.ts"]
+    },
+    {
+      "id": "leaf-layers",
+      "type": "layer-dependency",
+      "from": [
+        "src/config/**",
+        "src/errors/**",
+        "src/types/**",
+        "src/constants/**",
+        "src/utils/**"
+      ],
+      "forbid": ["src/server/**", "src/modules/**", "src/native/**", "src/cli/**", "packages/**"]
+    }
+  ]
 }
