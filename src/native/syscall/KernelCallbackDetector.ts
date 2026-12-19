@@ -24,7 +24,14 @@
  * @module KernelCallbackDetector
  */
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { logger } from '@utils/logger';
+
+const execFileAsync = promisify(execFile);
+
+/** driverquery / logman output can exceed execFile's 1 MB default maxBuffer. */
+const PROBE_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -152,7 +159,12 @@ function describeAccess(mask: number): string {
  * A driver can be loaded without having an active callback, and some
  * callbacks can be registered without a visible driver (e.g. hypervisor-based).
  */
-function detectDriversByModuleList(): { drivers: DetectedDriver[]; error?: string } {
+/** Sentinel: koffi probe threw, so the caller must use the `driverquery` fallback. */
+const KOFFI_UNAVAILABLE = Symbol('koffi-unavailable');
+
+function detectDriversByModuleListViaKoffi():
+  | { drivers: DetectedDriver[]; error?: string }
+  | typeof KOFFI_UNAVAILABLE {
   if (process.platform !== 'win32') {
     return { drivers: [] };
   }
@@ -250,40 +262,46 @@ function detectDriversByModuleList(): { drivers: DetectedDriver[]; error?: strin
 
     return { drivers };
   } catch {
-    // koffi not available — fall back to driverquery
-    return fallbackDriverEnumeration();
+    // koffi not available — caller falls back to driverquery
+    return KOFFI_UNAVAILABLE;
   }
 }
 
 /** Fallback: use `driverquery` command. */
-function fallbackDriverEnumeration(): { drivers: DetectedDriver[]; error?: string } {
+function parseDriverqueryOutput(output: string): DetectedDriver[] {
+  const drivers: DetectedDriver[] = [];
+
+  for (const line of output.split('\n')) {
+    const lower = line.toLowerCase();
+    for (const { pattern, category } of ANTICHEAT_DRIVER_PATTERNS) {
+      if (lower.includes(pattern.toLowerCase())) {
+        // Extract module name from CSV
+        const parts = line.split(',');
+        const name = (parts[0] || '').replace(/^"|"$/g, '').trim();
+        if (name && !drivers.some((d) => d.name === name)) {
+          drivers.push({ name, matchedPattern: pattern, category });
+        }
+        break;
+      }
+    }
+  }
+
+  return drivers;
+}
+
+/** Async fallback: same probe via execFile so the MCP event loop is not stalled. */
+async function fallbackDriverEnumerationAsync(): Promise<{
+  drivers: DetectedDriver[];
+  error?: string;
+}> {
   try {
-    const { execSync } = require('node:child_process');
-    const output = execSync('driverquery /FO CSV /NH', {
+    const { stdout } = await execFileAsync('driverquery', ['/FO', 'CSV', '/NH'], {
       timeout: 10000,
       encoding: 'utf8',
       windowsHide: true,
-    }) as string;
-
-    const drivers: DetectedDriver[] = [];
-    const lines = output.split('\n');
-
-    for (const line of lines) {
-      const lower = line.toLowerCase();
-      for (const { pattern, category } of ANTICHEAT_DRIVER_PATTERNS) {
-        if (lower.includes(pattern.toLowerCase())) {
-          // Extract module name from CSV
-          const parts = line.split(',');
-          const name = (parts[0] || '').replace(/^"|"$/g, '').trim();
-          if (name && !drivers.some((d) => d.name === name)) {
-            drivers.push({ name, matchedPattern: pattern, category });
-          }
-          break;
-        }
-      }
-    }
-
-    return { drivers };
+      maxBuffer: PROBE_MAX_BUFFER_BYTES,
+    });
+    return { drivers: parseDriverqueryOutput(stdout) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { drivers: [], error: `Driver enumeration failed: ${msg}` };
@@ -296,55 +314,59 @@ function fallbackDriverEnumeration(): { drivers: DetectedDriver[]; error?: strin
  * Uses `logman query -ets` to list active Event Trace Sessions.
  * Filters for kernel-level providers that indicate monitoring.
  */
-function enumerateKernelTraceSessions(): {
+function parseLogmanEtsOutput(output: string): { sessions: string[]; threatIntelActive: boolean } {
+  const lowerOut = output.toLowerCase();
+  const sessions: string[] = [];
+  let threatIntelActive = false;
+
+  // Check for kernel trace sessions
+  const kernelSessionNames = [
+    'nt kernel logger',
+    'circular kernel context logger',
+    'eventlog-security',
+    'defender',
+  ];
+
+  for (const name of kernelSessionNames) {
+    if (lowerOut.includes(name)) {
+      sessions.push(name);
+    }
+  }
+
+  // Check for Threat Intelligence provider GUID in active sessions
+  const tiGuid = 'f4e1897c-bb5d-5668-f1d8-040f4d8dd344';
+  if (lowerOut.includes(tiGuid)) {
+    threatIntelActive = true;
+    sessions.push('Microsoft-Windows-Threat-Intelligence (ACTIVE)');
+  }
+
+  // Also check for kernel process/thread providers
+  const kernelProcessGuid = '22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716';
+  if (lowerOut.includes(kernelProcessGuid)) {
+    sessions.push('Microsoft-Windows-Kernel-Process (ACTIVE)');
+  }
+
+  return { sessions, threatIntelActive };
+}
+
+/** Async sibling — avoids stalling the event loop. */
+async function enumerateKernelTraceSessionsAsync(): Promise<{
   sessions: string[];
   threatIntelActive: boolean;
   error?: string;
-} {
+}> {
   if (process.platform !== 'win32') {
     return { sessions: [], threatIntelActive: false };
   }
 
   try {
-    const { execSync } = require('node:child_process');
-    const output = execSync('logman query -ets', {
+    const { stdout } = await execFileAsync('logman', ['query', '-ets'], {
       timeout: 10000,
       encoding: 'utf8',
       windowsHide: true,
-    }) as string;
-
-    const lowerOut = output.toLowerCase();
-    const sessions: string[] = [];
-    let threatIntelActive = false;
-
-    // Check for kernel trace sessions
-    const kernelSessionNames = [
-      'nt kernel logger',
-      'circular kernel context logger',
-      'eventlog-security',
-      'defender',
-    ];
-
-    for (const name of kernelSessionNames) {
-      if (lowerOut.includes(name)) {
-        sessions.push(name);
-      }
-    }
-
-    // Check for Threat Intelligence provider GUID in active sessions
-    const tiGuid = 'f4e1897c-bb5d-5668-f1d8-040f4d8dd344';
-    if (lowerOut.includes(tiGuid)) {
-      threatIntelActive = true;
-      sessions.push('Microsoft-Windows-Threat-Intelligence (ACTIVE)');
-    }
-
-    // Also check for kernel process/thread providers
-    const kernelProcessGuid = '22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716';
-    if (lowerOut.includes(kernelProcessGuid)) {
-      sessions.push('Microsoft-Windows-Kernel-Process (ACTIVE)');
-    }
-
-    return { sessions, threatIntelActive };
+      maxBuffer: PROBE_MAX_BUFFER_BYTES,
+    });
+    return parseLogmanEtsOutput(stdout);
   } catch {
     return { sessions: [], threatIntelActive: false, error: 'logman unavailable' };
   }
@@ -466,53 +488,45 @@ function detectSuspiciousHandles(): { handles: SuspiciousHandle[]; error?: strin
 
 let cachedResult: KernelCallbackReport | null = null;
 
-/**
- * Run all kernel callback detection checks.
- *
- * This provides the best-effort user-mode visibility into kernel callbacks:
- * 1. Loaded anti-cheat/EDR/AV driver detection
- * 2. Active ETW kernel trace session enumeration
- * 3. Suspicious handle detection (who has handles to us)
- *
- * HONEST BOUNDARIES:
- * - ObRegisterCallbacks cannot be enumerated from user-mode
- * - PsSetCreateProcessNotifyRoutine callbacks cannot be enumerated from user-mode
- * - ETW-TI (Threat Intelligence) provider cannot be disabled from user-mode
- * - Actual callback ARRAY contents require kernel R/W (BYOVD)
- *
- * These limitations are reported in the result's `limitations` field.
- */
-export function detectKernelCallbacks(): KernelCallbackReport {
-  if (cachedResult) return cachedResult;
+/** Async driver detection: koffi first, non-blocking `driverquery` fallback. */
+async function detectDriversByModuleListAsync(): Promise<{
+  drivers: DetectedDriver[];
+  error?: string;
+}> {
+  const viaKoffi = detectDriversByModuleListViaKoffi();
+  return viaKoffi === KOFFI_UNAVAILABLE ? fallbackDriverEnumerationAsync() : viaKoffi;
+}
 
-  const limitations: string[] = [
-    'ObRegisterCallbacks cannot be enumerated from user-mode',
-    'PsSetCreateProcessNotifyRoutine callbacks cannot be enumerated from user-mode',
-    'ETW-TI provider requires PPL or kernel driver to consume/disable',
-    'Driver presence does not guarantee active callbacks',
-  ];
+const BASE_LIMITATIONS: string[] = [
+  'ObRegisterCallbacks cannot be enumerated from user-mode',
+  'PsSetCreateProcessNotifyRoutine callbacks cannot be enumerated from user-mode',
+  'ETW-TI provider requires PPL or kernel driver to consume/disable',
+  'Driver presence does not guarantee active callbacks',
+];
 
-  // 1. Detect loaded drivers
-  const { drivers: detectedDrivers, error: driverError } = detectDriversByModuleList();
-  if (driverError) {
-    limitations.push(`Driver enumeration: ${driverError}`);
-  }
+interface KernelCallbackProbes {
+  drivers: DetectedDriver[];
+  driverError?: string;
+  sessions: string[];
+  threatIntelActive: boolean;
+  sessionError?: string;
+  handles: SuspiciousHandle[];
+  handleError?: string;
+}
 
-  // 2. Enumerate kernel trace sessions
+function finalizeReport(probes: KernelCallbackProbes): KernelCallbackReport {
+  const limitations = [...BASE_LIMITATIONS];
+
+  if (probes.driverError) limitations.push(`Driver enumeration: ${probes.driverError}`);
+  if (probes.sessionError) limitations.push(`Kernel trace enumeration: ${probes.sessionError}`);
+  if (probes.handleError) limitations.push(`Handle enumeration: ${probes.handleError}`);
+
   const {
+    drivers: detectedDrivers,
     sessions: activeKernelTraceSessions,
     threatIntelActive: threatIntelEtwActive,
-    error: sessionError,
-  } = enumerateKernelTraceSessions();
-  if (sessionError) {
-    limitations.push(`Kernel trace enumeration: ${sessionError}`);
-  }
-
-  // 3. Detect suspicious handles
-  const { handles: suspiciousHandles, error: handleError } = detectSuspiciousHandles();
-  if (handleError) {
-    limitations.push(`Handle enumeration: ${handleError}`);
-  }
+    handles: suspiciousHandles,
+  } = probes;
 
   // Determine verdict
   let verdict: KernelCallbackReport['verdict'] = 'clean';
@@ -548,6 +562,46 @@ export function detectKernelCallbacks(): KernelCallbackReport {
   }
 
   return result;
+}
+
+/**
+ * Run all kernel callback detection checks.
+ *
+ * This provides the best-effort user-mode visibility into kernel callbacks:
+ * 1. Loaded anti-cheat/EDR/AV driver detection
+ * 2. Active ETW kernel trace session enumeration
+ * 3. Suspicious handle detection (who has handles to us)
+ *
+ * HONEST BOUNDARIES:
+ * - ObRegisterCallbacks cannot be enumerated from user-mode
+ * - PsSetCreateProcessNotifyRoutine callbacks cannot be enumerated from user-mode
+ * - ETW-TI (Threat Intelligence) provider cannot be disabled from user-mode
+ * - Actual callback ARRAY contents require kernel R/W (BYOVD)
+ *
+ * These limitations are reported in the result's `limitations` field.
+ *
+ * The `driverquery`/`logman` fallbacks run through `execFile` so the event loop
+ * is not stalled while the child processes run.
+ */
+export async function detectKernelCallbacksAsync(): Promise<KernelCallbackReport> {
+  if (cachedResult) return cachedResult;
+
+  // 1. Detect loaded drivers
+  const { drivers, error: driverError } = await detectDriversByModuleListAsync();
+  // 2. Enumerate kernel trace sessions
+  const sessionsProbe = await enumerateKernelTraceSessionsAsync();
+  // 3. Detect suspicious handles
+  const { handles, error: handleError } = detectSuspiciousHandles();
+
+  return finalizeReport({
+    drivers,
+    driverError,
+    sessions: sessionsProbe.sessions,
+    threatIntelActive: sessionsProbe.threatIntelActive,
+    sessionError: sessionsProbe.error,
+    handles,
+    handleError,
+  });
 }
 
 /** Reset cached result (for testing). */

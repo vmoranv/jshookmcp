@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   createChaosWalker,
   createChaosRegionIterator,
-  generateDummyPids,
+  generateDummyPidsAsync,
   isChaosModeEnabled,
   getChaosConfigFromEnv,
   DEFAULT_CHAOS_CONFIG,
@@ -150,12 +150,12 @@ describe('ChaosScanner', () => {
     });
   });
 
-  describe('generateDummyPids', () => {
-    it('returns empty array on non-Windows', () => {
+  describe('generateDummyPidsAsync', () => {
+    it('returns empty array on non-Windows', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 
-      const pids = generateDummyPids([1000], 5);
+      const pids = await generateDummyPidsAsync([1000], 5);
       expect(pids).toEqual([]);
 
       Object.defineProperty(process, 'platform', {

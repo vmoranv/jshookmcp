@@ -21,10 +21,17 @@
  * @module ChaosScanner
  */
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { logger } from '@utils/logger';
 import { readEnvBoolean, readEnvFloat, readEnvInteger } from '@src/config/environment';
 import type { ScanWalker, ScanObfuscationConfig } from './ScanObfuscator';
 import { createScanWalker, DEFAULT_OBFUSCATION_CONFIG } from './ScanObfuscator';
+
+const execFileAsync = promisify(execFile);
+
+/** `tasklist /FO CSV /NH` can exceed execFile's 1 MB default maxBuffer on busy hosts. */
+const PROBE_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -293,6 +300,48 @@ export function createChaosRegionIterator(regionCount: number, seed?: number): C
 
 // ── Dummy Process Read Generator ─────────────────────────────────────────────
 
+function parseTasklistForDummyPids(output: string, excludePids: number[], count: number): number[] {
+  const excludeSet = new Set(excludePids);
+  const available: number[] = [];
+
+  for (const line of output.split('\n')) {
+    const parts = line.split(',');
+    if (parts.length >= 2) {
+      const name = (parts[0] || '').replace(/^"|"$/g, '').trim().toLowerCase();
+      const pidStr = (parts[1] || '').replace(/^"|"$/g, '').trim();
+      const pid = parseInt(pidStr, 10);
+
+      if (!isNaN(pid) && !excludeSet.has(pid) && pid > 0) {
+        // Prefer system processes for dummy reads (always running, low suspicion)
+        const isSystemProcess = [
+          'svchost.exe',
+          'explorer.exe',
+          'dwm.exe',
+          'csrss.exe',
+          'winlogon.exe',
+          'services.exe',
+          'lsass.exe',
+          'spoolsv.exe',
+          'taskhostw.exe',
+          'sihost.exe',
+          'runtimebroker.exe',
+          'shellexperiencehost.exe',
+          'searchindexer.exe',
+        ].includes(name);
+
+        if (isSystemProcess) {
+          available.push(pid);
+        }
+      }
+    }
+  }
+
+  // Shuffle and take requested count
+  const prng = new XorShift128(Date.now());
+  const shuffled = fisherYatesShuffle(available, prng);
+  return shuffled.slice(0, Math.min(count, shuffled.length));
+}
+
 /**
  * Generate dummy PIDs for interleaved decoy reads.
  *
@@ -300,59 +349,27 @@ export function createChaosRegionIterator(regionCount: number, seed?: number): C
  * These PIDs are used to perform dummy ReadProcessMemory calls that
  * look like a process explorer / task manager, not a targeted scanner.
  *
+ * The `tasklist` probe runs through `execFile` so the single MCP event loop
+ * is not stalled.
+ *
  * @param excludePids — PIDs to exclude (target process + our own).
  * @param count — Number of dummy PIDs to generate.
  */
-export function generateDummyPids(excludePids: number[], count: number): number[] {
+export async function generateDummyPidsAsync(
+  excludePids: number[],
+  count: number,
+): Promise<number[]> {
   if (process.platform !== 'win32') return [];
 
   try {
-    const { execSync } = require('node:child_process');
-    const output = execSync('tasklist /FO CSV /NH', {
+    const { stdout } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], {
       timeout: 5000,
       encoding: 'utf8',
       windowsHide: true,
-    }) as string;
+      maxBuffer: PROBE_MAX_BUFFER_BYTES,
+    });
 
-    const excludeSet = new Set(excludePids);
-    const available: number[] = [];
-
-    for (const line of output.split('\n')) {
-      const parts = line.split(',');
-      if (parts.length >= 2) {
-        const name = (parts[0] || '').replace(/^"|"$/g, '').trim().toLowerCase();
-        const pidStr = (parts[1] || '').replace(/^"|"$/g, '').trim();
-        const pid = parseInt(pidStr, 10);
-
-        if (!isNaN(pid) && !excludeSet.has(pid) && pid > 0) {
-          // Prefer system processes for dummy reads (always running, low suspicion)
-          const isSystemProcess = [
-            'svchost.exe',
-            'explorer.exe',
-            'dwm.exe',
-            'csrss.exe',
-            'winlogon.exe',
-            'services.exe',
-            'lsass.exe',
-            'spoolsv.exe',
-            'taskhostw.exe',
-            'sihost.exe',
-            'runtimebroker.exe',
-            'shellexperiencehost.exe',
-            'searchindexer.exe',
-          ].includes(name);
-
-          if (isSystemProcess) {
-            available.push(pid);
-          }
-        }
-      }
-    }
-
-    // Shuffle and take requested count
-    const prng = new XorShift128(Date.now());
-    const shuffled = fisherYatesShuffle(available, prng);
-    return shuffled.slice(0, Math.min(count, shuffled.length));
+    return parseTasklistForDummyPids(stdout, excludePids, count);
   } catch {
     return [];
   }

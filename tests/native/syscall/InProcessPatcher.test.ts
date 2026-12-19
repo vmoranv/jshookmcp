@@ -38,10 +38,10 @@ import {
   getPatchError,
   getPatchDetails,
   resetPatchState,
-  enumerateEtwProviders,
+  enumerateEtwProvidersAsync,
   getCriticalEtwGuids,
   hardenEtwProviders,
-  getEtwMonitoringSummary,
+  getEtwMonitoringSummaryAsync,
   CRITICAL_ETW_PROVIDERS,
 } from '@src/native/syscall/InProcessPatcher';
 
@@ -131,12 +131,12 @@ describe('InProcessPatcher', () => {
     });
   });
 
-  describe('enumerateEtwProviders', () => {
-    it('returns empty providers on non-Windows', () => {
+  describe('enumerateEtwProvidersAsync', () => {
+    it('returns empty providers on non-Windows', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 
-      const result = enumerateEtwProviders();
+      const result = await enumerateEtwProvidersAsync();
       expect(result.providers).toEqual([]);
       expect(result.error).toContain('only available on Windows');
 
@@ -146,12 +146,12 @@ describe('InProcessPatcher', () => {
       });
     });
 
-    it('returns empty array with empty targetGuids', () => {
+    it('returns empty array with empty targetGuids', async () => {
       // On non-Windows, this is a fast path that returns empty
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 
-      const result = enumerateEtwProviders([]);
+      const result = await enumerateEtwProvidersAsync([]);
       expect(result.providers).toEqual([]);
 
       Object.defineProperty(process, 'platform', {
@@ -240,12 +240,12 @@ describe('InProcessPatcher', () => {
     });
   });
 
-  describe('getEtwMonitoringSummary', () => {
-    it('returns expected shape on non-Windows', () => {
+  describe('getEtwMonitoringSummaryAsync', () => {
+    it('returns expected shape on non-Windows', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 
-      const summary = getEtwMonitoringSummary();
+      const summary = await getEtwMonitoringSummaryAsync();
 
       expect(summary.activeSessions).toBe(0);
       expect(summary.kernelTraceActive).toBe(false);
@@ -260,11 +260,11 @@ describe('InProcessPatcher', () => {
       });
     });
 
-    it('all boolean fields are false on non-Windows', () => {
+    it('all boolean fields are false on non-Windows', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
 
-      const summary = getEtwMonitoringSummary();
+      const summary = await getEtwMonitoringSummaryAsync();
 
       expect(summary.kernelTraceActive).toBe(false);
       expect(summary.threatIntelActive).toBe(false);
@@ -277,11 +277,11 @@ describe('InProcessPatcher', () => {
       });
     });
 
-    it('returns valid shape matching EtwMonitoringSummary interface', () => {
+    it('returns valid shape matching EtwMonitoringSummary interface', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 
-      const summary = getEtwMonitoringSummary();
+      const summary = await getEtwMonitoringSummaryAsync();
 
       // Verify all required properties exist
       expect(summary).toHaveProperty('activeSessions');

@@ -16,6 +16,10 @@
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import { argBool } from '@server/domains/shared/parse-args';
 import { readEnvBoolean } from '@src/config/environment';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 // Known anti-cheat / EDR process name patterns.
 const KNOWN_AC_PROCESSES: ReadonlyArray<{
@@ -129,9 +133,9 @@ export class AntiDetectionCheckHandlers {
     score -= etw.penalty;
     const debuggerAttached = checkDebuggerAttached(recommendations, penaltyPerWarn);
     score -= debuggerAttached.penalty;
-    const hvci = checkHvciVbs(recommendations, penaltyPerWarn);
+    const hvci = await checkHvciVbs(recommendations, penaltyPerWarn);
     score -= hvci.penalty;
-    const acProcesses = checkAcProcesses(recommendations, penaltyPerFail, penaltyPerWarn);
+    const acProcesses = await checkAcProcesses(recommendations, penaltyPerFail, penaltyPerWarn);
     score -= acProcesses.penalty;
     score = Math.max(0, score);
     checkEnvGates(recommendations);
@@ -197,13 +201,13 @@ async function checkEtwAmsi(
     return { etwAmsiPatched, patchDetails, etwMonitoring, penalty };
   }
   try {
-    const { isPatched, getPatchDetails, getEtwMonitoringSummary } =
+    const { isPatched, getPatchDetails, getEtwMonitoringSummaryAsync } =
       await import('@src/native/syscall/InProcessPatcher');
     etwAmsiPatched = isPatched();
     if (includeDetails) {
       patchDetails = getPatchDetails();
     }
-    etwMonitoring = getEtwMonitoringSummary() as unknown as Record<string, unknown>;
+    etwMonitoring = (await getEtwMonitoringSummaryAsync()) as unknown as Record<string, unknown>;
 
     if (!etwAmsiPatched) {
       penalty = 15;
@@ -274,28 +278,43 @@ function checkDebuggerAttached(
 }
 
 /** HVCI/VBS registry probe (Windows only; keys may be absent). */
-function checkHvciVbs(
+async function checkHvciVbs(
   recommendations: string[],
   penaltyPerWarn: number,
-): { hvciEnabled: boolean; vbsEnabled: boolean; penalty: number } {
+): Promise<{ hvciEnabled: boolean; vbsEnabled: boolean; penalty: number }> {
   let hvciEnabled = false;
   let vbsEnabled = false;
   let penalty = 0;
   if (process.platform !== 'win32') return { hvciEnabled, vbsEnabled, penalty };
   try {
     // Check HVCI via registry: HKLM\System\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity
-    const { execSync } = require('node:child_process');
-    const hvciOutput = execSync(
-      'reg query "HKLM\\System\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity" /v Enabled 2>nul',
+    // Async execFile: a blocking `reg query` would stall every other tool
+    // call on this single-threaded MCP server. No shell, so no metacharacter
+    // interpretation; the `2>nul` redirect of the old shell form is dropped
+    // because a missing key now simply rejects.
+    const { stdout: hvciOutput } = await execFileAsync(
+      'reg',
+      [
+        'query',
+        'HKLM\\System\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity',
+        '/v',
+        'Enabled',
+      ],
       { timeout: 5000, encoding: 'utf8', windowsHide: true },
-    ) as string;
+    );
     hvciEnabled = hvciOutput.includes('0x1');
 
     // Check VBS via registry
-    const vbsOutput = execSync(
-      'reg query "HKLM\\System\\CurrentControlSet\\Control\\DeviceGuard" /v EnableVirtualizationBasedSecurity 2>nul',
+    const { stdout: vbsOutput } = await execFileAsync(
+      'reg',
+      [
+        'query',
+        'HKLM\\System\\CurrentControlSet\\Control\\DeviceGuard',
+        '/v',
+        'EnableVirtualizationBasedSecurity',
+      ],
       { timeout: 5000, encoding: 'utf8', windowsHide: true },
-    ) as string;
+    );
     vbsEnabled = vbsOutput.includes('0x1');
   } catch {
     // Registry keys may not exist — HVCI/VBS not configured
@@ -319,20 +338,23 @@ function checkHvciVbs(
 }
 
 /** tasklist scan for known anti-cheat / EDR / debugging processes. */
-function checkAcProcesses(
+async function checkAcProcesses(
   recommendations: string[],
   penaltyPerFail: number,
   penaltyPerWarn: number,
-): { processes: string[]; penalty: number } {
+): Promise<{ processes: string[]; penalty: number }> {
   if (process.platform !== 'win32') return { processes: [], penalty: 0 };
   let processes: string[] = [];
   try {
-    const { execSync } = require('node:child_process');
-    const tasklistOutput = execSync('tasklist /FO CSV /NH', {
+    // Async execFile with an args array (no shell) — tasklist routinely takes
+    // 100-800 ms and blocking would freeze every concurrent tool call.
+    const { stdout: tasklistOutput } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], {
       timeout: 5000,
       encoding: 'utf8',
       windowsHide: true,
-    }) as string;
+      // tasklist output can exceed the 1 MB execFile default on busy hosts.
+      maxBuffer: 16 * 1024 * 1024,
+    });
 
     const lowerOutput = tasklistOutput.toLowerCase();
     const detected: string[] = [];

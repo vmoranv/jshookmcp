@@ -9,8 +9,15 @@
  * @module AntiAnalysis
  */
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { logger } from '@utils/logger';
 import { readEnvBoolean } from '@src/config/environment';
+
+const execFileAsync = promisify(execFile);
+
+/** `tasklist /FO CSV /NH` can exceed execFile's 1 MB default maxBuffer on busy hosts. */
+const PROBE_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
 // ── Types ──
 
@@ -303,6 +310,17 @@ function readFileQuiet(path: string): string | null {
   }
 }
 
+function matchSuspiciousProcessNames(output: string): string[] {
+  const found: string[] = [];
+  const lower = output.toLowerCase();
+  for (const name of SUSPICIOUS_PROCESS_NAMES) {
+    if (lower.includes(name.toLowerCase())) {
+      found.push(name);
+    }
+  }
+  return found;
+}
+
 /**
  * Check for running analysis / sandbox tools by process name.
  * On Windows enumerates via tasklist. On Linux via /proc.
@@ -319,12 +337,7 @@ function checkSuspiciousProcesses(): string[] {
         windowsHide: true,
       }) as string;
 
-      const lower = output.toLowerCase();
-      for (const name of SUSPICIOUS_PROCESS_NAMES) {
-        if (lower.includes(name.toLowerCase())) {
-          found.push(name);
-        }
-      }
+      found.push(...matchSuspiciousProcessNames(output));
     } else if (process.platform === 'linux') {
       const fs = require('node:fs');
       const procDirs = fs.readdirSync('/proc').filter((d: string) => /^\d+$/.test(d));
@@ -348,29 +361,62 @@ function checkSuspiciousProcesses(): string[] {
   return found;
 }
 
+/**
+ * Async sibling of {@link checkSuspiciousProcesses}: the Windows `tasklist` probe
+ * runs through `execFile` so the single MCP event loop is not stalled.
+ */
+async function checkSuspiciousProcessesAsync(): Promise<string[]> {
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], {
+        timeout: 5000,
+        encoding: 'utf8',
+        windowsHide: true,
+        maxBuffer: PROBE_MAX_BUFFER_BYTES,
+      });
+      return matchSuspiciousProcessNames(stdout);
+    } catch {
+      // Enumeration failed — not critical
+      return [];
+    }
+  }
+
+  // Linux /proc path has no child process — identical to the sync variant.
+  return checkSuspiciousProcesses();
+}
+
 // ── Main Entry Point ──
 
 let cachedResult: AntiAnalysisResult | null = null;
 
+const SKIP_RESULT: AntiAnalysisResult = {
+  isDebugged: false,
+  likelySandbox: false,
+  uptimeMinutes: 999,
+  lastUserInputSeconds: 0,
+  suspiciousProcesses: [],
+  shouldProceed: true,
+  warnings: [],
+};
+
 /**
  * Run all anti-analysis checks. Result is cached — subsequent calls return
  * the same result. Set `JSHOOK_SKIP_ANTI_ANALYSIS=1` to bypass all checks.
+ *
+ * The Windows `tasklist` probe runs through `execFile` so the single MCP
+ * event loop is not stalled.
  */
-export function checkAntiAnalysis(): AntiAnalysisResult {
+export async function checkAntiAnalysisAsync(): Promise<AntiAnalysisResult> {
   if (envFlag('JSHOOK_SKIP_ANTI_ANALYSIS')) {
-    return {
-      isDebugged: false,
-      likelySandbox: false,
-      uptimeMinutes: 999,
-      lastUserInputSeconds: 0,
-      suspiciousProcesses: [],
-      shouldProceed: true,
-      warnings: [],
-    };
+    return { ...SKIP_RESULT };
   }
 
   if (cachedResult) return cachedResult;
 
+  return finalizeAntiAnalysis(await checkSuspiciousProcessesAsync());
+}
+
+function finalizeAntiAnalysis(suspiciousProcs: string[]): AntiAnalysisResult {
   const warnings: string[] = [];
 
   // 1. Debugger presence
@@ -394,7 +440,6 @@ export function checkAntiAnalysis(): AntiAnalysisResult {
   }
 
   // 5. Suspicious processes
-  const suspiciousProcs = checkSuspiciousProcesses();
   for (const p of suspiciousProcs) {
     warnings.push(`Suspicious process detected: ${p}`);
   }

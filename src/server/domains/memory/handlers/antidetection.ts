@@ -47,7 +47,7 @@ export class AntiDetectionHandlers {
 
     // 1. AMSI/ETW patch status
     try {
-      const { isPatched, getPatchDetails, getPatchError, getEtwMonitoringSummary } =
+      const { isPatched, getPatchDetails, getPatchError, getEtwMonitoringSummaryAsync } =
         await import('@src/native/syscall/InProcessPatcher');
       if (includeDetails) {
         results.amsiEtwPatches = {
@@ -60,7 +60,7 @@ export class AntiDetectionHandlers {
       }
 
       // Add ETW monitoring summary
-      const summary = getEtwMonitoringSummary();
+      const summary = await getEtwMonitoringSummaryAsync();
       results.etwMonitoring = {
         activeSessions: summary.activeSessions,
         kernelTraceActive: summary.kernelTraceActive,
@@ -83,8 +83,9 @@ export class AntiDetectionHandlers {
 
     // 2. Kernel callback detection
     try {
-      const { detectKernelCallbacks } = await import('@src/native/syscall/KernelCallbackDetector');
-      const report = detectKernelCallbacks();
+      const { detectKernelCallbacksAsync } =
+        await import('@src/native/syscall/KernelCallbackDetector');
+      const report = await detectKernelCallbacksAsync();
       const kcResult: Record<string, unknown> = {
         verdict: report.verdict,
         detectedDrivers: includeDetails

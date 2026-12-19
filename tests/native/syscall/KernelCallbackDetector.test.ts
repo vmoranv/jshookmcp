@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  detectKernelCallbacks,
+  detectKernelCallbacksAsync,
   enumerateHandleOwners,
   resetKernelCallbackCache,
 } from '@src/native/syscall/KernelCallbackDetector';
@@ -10,12 +10,12 @@ describe('KernelCallbackDetector', () => {
     resetKernelCallbackCache();
   });
 
-  describe('detectKernelCallbacks', () => {
-    it('returns a valid report on non-Windows platforms', () => {
+  describe('detectKernelCallbacksAsync', () => {
+    it('returns a valid report on non-Windows platforms', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 
-      const report = detectKernelCallbacks();
+      const report = await detectKernelCallbacksAsync();
       expect(report.detectedDrivers).toEqual([]);
       expect(report.suspiciousHandles).toEqual([]);
       expect(report.activeKernelTraceSessions).toEqual([]);
@@ -30,8 +30,8 @@ describe('KernelCallbackDetector', () => {
       });
     });
 
-    it('includes honest limitations about kernel callbacks', () => {
-      const report = detectKernelCallbacks();
+    it('includes honest limitations about kernel callbacks', async () => {
+      const report = await detectKernelCallbacksAsync();
 
       const limitations = report.limitations.join(' ');
       // Must mention key kernel boundaries
@@ -40,8 +40,8 @@ describe('KernelCallbackDetector', () => {
       expect(limitations).toMatch(/ETW-TI/i);
     });
 
-    it('report contains all required fields', () => {
-      const report = detectKernelCallbacks();
+    it('report contains all required fields', async () => {
+      const report = await detectKernelCallbacksAsync();
 
       // Verify structure
       expect(report).toHaveProperty('detectedDrivers');
@@ -60,12 +60,12 @@ describe('KernelCallbackDetector', () => {
       expect(['clean', 'suspicious', 'hostile']).toContain(report.verdict);
     });
 
-    it('verdict defaults to clean with zero findings', () => {
+    it('verdict defaults to clean with zero findings', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 
       try {
-        const report = detectKernelCallbacks();
+        const report = await detectKernelCallbacksAsync();
         expect(report.verdict).toBe('clean');
         expect(report.detectedDrivers).toEqual([]);
         expect(report.suspiciousHandles).toEqual([]);
@@ -77,16 +77,16 @@ describe('KernelCallbackDetector', () => {
       }
     });
 
-    it('caches results — second call returns same object', () => {
-      const report1 = detectKernelCallbacks();
-      const report2 = detectKernelCallbacks();
+    it('caches results — second call returns same object', async () => {
+      const report1 = await detectKernelCallbacksAsync();
+      const report2 = await detectKernelCallbacksAsync();
       expect(report1).toBe(report2);
     });
 
-    it('resetKernelCallbackCache clears cached result', () => {
-      const report1 = detectKernelCallbacks();
+    it('resetKernelCallbackCache clears cached result', async () => {
+      const report1 = await detectKernelCallbacksAsync();
       resetKernelCallbackCache();
-      const report2 = detectKernelCallbacks();
+      const report2 = await detectKernelCallbacksAsync();
       // Different call should produce a new object
       expect(report1).not.toBe(report2);
     });

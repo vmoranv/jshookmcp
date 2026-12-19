@@ -42,9 +42,17 @@
  * @module InProcessPatcher
  */
 
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { requireKoffi, type KoffiLibraryHandle, type KoffiCallable } from '../koffi-loader';
 import { DLL, ds } from '@utils/obfuscated-strings';
 import { logger } from '@utils/logger';
+
+const execFileAsync = promisify(execFile);
+
+/** `logman query -ets` / `logman query providers` can exceed execFile's 1 MB default. */
+const PROBE_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
 // ── koffi lazy-load ──────────────────────────────────────────────────────────
 
@@ -394,6 +402,13 @@ export function resetPatchState(): void {
   patchStatus.clear();
 }
 
+interface TraceSessionProbe {
+  sessions: Array<{ loggerName: string; loggerId: number; isKernelTrace: boolean }>;
+  monitoringActive: boolean;
+  monitoringProviders: string[];
+  error?: string;
+}
+
 /**
  * Enumerate active ETW trace sessions via NtQuerySystemInformation(SystemTraceInformation).
  *
@@ -408,14 +423,12 @@ export function resetPatchState(): void {
  * callback registrations. A kernel driver can register ObCallbacks without
  * any ETW trace session active.
  *
+ * The `logman query -ets` fallback runs through `execFile` so the event loop
+ * is not stalled while the child process runs.
+ *
  * @returns List of active trace sessions with provider information.
  */
-function enumerateActiveTraceSessions(): {
-  sessions: Array<{ loggerName: string; loggerId: number; isKernelTrace: boolean }>;
-  monitoringActive: boolean;
-  monitoringProviders: string[];
-  error?: string;
-} {
+async function enumerateActiveTraceSessionsAsync(): Promise<TraceSessionProbe> {
   if (process.platform !== 'win32') {
     return {
       sessions: [],
@@ -440,12 +453,7 @@ function enumerateActiveTraceSessions(): {
     const SYSTEM_TRACE_INFORMATION = 37;
     const sizeBuf = Buffer.alloc(4);
 
-    let status = NtQuerySystemInformation(
-      SYSTEM_TRACE_INFORMATION,
-      null,
-      0,
-      koffi.address(sizeBuf),
-    ) as number;
+    NtQuerySystemInformation(SYSTEM_TRACE_INFORMATION, null, 0, koffi.address(sizeBuf)) as number;
 
     const requiredSize = sizeBuf.readUInt32LE(0);
     if (requiredSize === 0 || requiredSize > 4 * 1024 * 1024) {
@@ -463,12 +471,12 @@ function enumerateActiveTraceSessions(): {
     }
 
     const buf = Buffer.alloc(requiredSize + 4096);
-    status = NtQuerySystemInformation(
+    NtQuerySystemInformation(
       SYSTEM_TRACE_INFORMATION,
       koffi.address(buf),
       buf.length,
       koffi.address(sizeBuf),
-    ) as number;
+    );
 
     try {
       ntdll.unload();
@@ -476,25 +484,9 @@ function enumerateActiveTraceSessions(): {
       /* ignore */
     }
 
-    if (status < 0) {
-      // Fall back to logman query -ets
-      return enumerateTraceSessionsViaLogman();
-    }
-
-    // Parse SYSTEM_TRACE_INFORMATION:
-    //   ULONG LoggerCount (offset 0)
-    //   SYSTEM_TRACE_LOGGER_INFO[LoggerCount]
-    //
-    // Each SYSTEM_TRACE_LOGGER_INFO (x64):
-    //   LoggerId(4) + padding(4) + LoggerName(8 pointer)
-    //   + Flags(4) + LogFileMode(4) + padding
-    //
-    // This is a complex variable-length structure. For production use,
-    // we fall back to the logman approach which provides a stable parse.
-    //
-    // HONEST: The SYSTEM_TRACE_INFORMATION struct is undocumented and fragile.
-    // logman provides the same data with a stable CLI parse.
-    return enumerateTraceSessionsViaLogman();
+    // Both the failed-status and the successful-status path fall back to logman
+    // (the SYSTEM_TRACE_INFORMATION struct is undocumented and fragile).
+    return await enumerateTraceSessionsViaLogmanAsync();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {
@@ -506,56 +498,16 @@ function enumerateActiveTraceSessions(): {
   }
 }
 
-/**
- * Fallback: enumerate active trace sessions via `logman query -ets`.
- *
- * Parses the output to identify which providers are active and whether
- * any known monitoring providers (Threat-Intelligence, Kernel-Process, etc.)
- * are being consumed.
- */
-function enumerateTraceSessionsViaLogman(): ReturnType<typeof enumerateActiveTraceSessions> {
+/** Fallback: enumerate active trace sessions via `logman query -ets` — does not stall the event loop. */
+async function enumerateTraceSessionsViaLogmanAsync(): Promise<TraceSessionProbe> {
   try {
-    const { execSync } = require('node:child_process');
-    const output = execSync('logman query -ets', {
+    const { stdout } = await execFileAsync('logman', ['query', '-ets'], {
       timeout: 10000,
       encoding: 'utf8',
       windowsHide: true,
-    }) as string;
-
-    const lowerOut = output.toLowerCase();
-    const sessions: Array<{ loggerName: string; loggerId: number; isKernelTrace: boolean }> = [];
-
-    // Parse session names from logman output
-    // Lines look like: "    Name:                 <session-name>"
-    const nameRegex = /name:\s+(.+)/gi;
-    let match: RegExpExecArray | null;
-    while ((match = nameRegex.exec(output)) !== null) {
-      const name = (match[1] || '').trim();
-      if (name && !sessions.some((s) => s.loggerName === name)) {
-        sessions.push({
-          loggerName: name,
-          loggerId: -1, // logman doesn't expose loggerId
-          isKernelTrace:
-            name.toLowerCase().includes('kernel') ||
-            name.toLowerCase().includes('nt kernel') ||
-            name.toLowerCase().includes('circular kernel'),
-        });
-      }
-    }
-
-    // Check for monitoring providers
-    const monitoringProviders: string[] = [];
-    const providerNames = Object.values(CRITICAL_ETW_PROVIDERS);
-
-    for (const { name, guid } of providerNames) {
-      if (lowerOut.includes(guid.toLowerCase()) || lowerOut.includes(name.toLowerCase())) {
-        monitoringProviders.push(`${name} (${guid})`);
-      }
-    }
-
-    const monitoringActive = monitoringProviders.length > 0;
-
-    return { sessions, monitoringActive, monitoringProviders };
+      maxBuffer: PROBE_MAX_BUFFER_BYTES,
+    });
+    return parseLogmanEtsOutput(stdout);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {
@@ -567,52 +519,97 @@ function enumerateTraceSessionsViaLogman(): ReturnType<typeof enumerateActiveTra
   }
 }
 
+function parseLogmanEtsOutput(output: string): TraceSessionProbe {
+  const lowerOut = output.toLowerCase();
+  const sessions: Array<{ loggerName: string; loggerId: number; isKernelTrace: boolean }> = [];
+
+  // Parse session names from logman output
+  // Lines look like: "    Name:                 <session-name>"
+  const nameRegex = /name:\s+(.+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = nameRegex.exec(output)) !== null) {
+    const name = (match[1] || '').trim();
+    if (name && !sessions.some((s) => s.loggerName === name)) {
+      sessions.push({
+        loggerName: name,
+        loggerId: -1, // logman doesn't expose loggerId
+        isKernelTrace:
+          name.toLowerCase().includes('kernel') ||
+          name.toLowerCase().includes('nt kernel') ||
+          name.toLowerCase().includes('circular kernel'),
+      });
+    }
+  }
+
+  // Check for monitoring providers
+  const monitoringProviders: string[] = [];
+  const providerNames = Object.values(CRITICAL_ETW_PROVIDERS);
+
+  for (const { name, guid } of providerNames) {
+    if (lowerOut.includes(guid.toLowerCase()) || lowerOut.includes(name.toLowerCase())) {
+      monitoringProviders.push(`${name} (${guid})`);
+    }
+  }
+
+  const monitoringActive = monitoringProviders.length > 0;
+
+  return { sessions, monitoringActive, monitoringProviders };
+}
+
+function parseLogmanProvidersOutput(
+  output: string,
+  targetGuids?: string[],
+): { providers: string[] } {
+  const lines = output.split('\n');
+  const providers: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    if (targetGuids && targetGuids.length > 0) {
+      const lowerLine = trimmed.toLowerCase();
+      for (const guid of targetGuids) {
+        if (lowerLine.includes(guid.toLowerCase())) {
+          providers.push(trimmed);
+          break;
+        }
+      }
+    } else {
+      providers.push(trimmed);
+    }
+  }
+
+  return { providers };
+}
+
 /**
  * Enumerate available ETW providers on the system.
  *
- * Uses `logman query providers` (documented, requires elevation for some providers).
- * Falls back gracefully when logman is unavailable.
+ * Uses `logman query providers` (documented, requires elevation for some providers)
+ * through `execFile` so the event loop is not stalled. Falls back gracefully
+ * when logman is unavailable.
  *
  * @param targetGuids — Optional list of GUIDs to filter for. If empty, returns all.
  * @returns List of provider names found on the system.
  */
-export function enumerateEtwProviders(targetGuids?: string[]): {
+export async function enumerateEtwProvidersAsync(targetGuids?: string[]): Promise<{
   providers: string[];
   error?: string;
-} {
+}> {
   if (process.platform !== 'win32') {
     return { providers: [], error: 'ETW enumeration only available on Windows' };
   }
 
   try {
-    const { execSync } = require('node:child_process');
-    const output = execSync('logman query providers', {
+    const { stdout } = await execFileAsync('logman', ['query', 'providers'], {
       timeout: 10000,
       encoding: 'utf8',
       windowsHide: true,
-    }) as string;
+      maxBuffer: PROBE_MAX_BUFFER_BYTES,
+    });
 
-    const lines = output.split('\n');
-    const providers: string[] = [];
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-
-      if (targetGuids && targetGuids.length > 0) {
-        const lowerLine = trimmed.toLowerCase();
-        for (const guid of targetGuids) {
-          if (lowerLine.includes(guid.toLowerCase())) {
-            providers.push(trimmed);
-            break;
-          }
-        }
-      } else {
-        providers.push(trimmed);
-      }
-    }
-
-    return { providers };
+    return parseLogmanProvidersOutput(stdout, targetGuids);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {
@@ -1033,44 +1030,22 @@ export function hardenEtwProviders(): {
  * a comprehensive view of active ETW monitoring. Returns which providers are
  * actively consuming events and whether they are kernel-level (higher risk).
  */
-export function getEtwMonitoringSummary(): {
+interface EtwMonitoringSummary {
   activeSessions: number;
   kernelTraceActive: boolean;
   threatIntelActive: boolean;
   monitoredProviders: string[];
   privilegeAvailable: boolean;
   canStopSessions: boolean;
-} {
-  const result = enumerateActiveTraceSessions();
+}
+function buildEtwMonitoringSummary(
+  result: TraceSessionProbe,
+  privilegeAvailable: boolean,
+): EtwMonitoringSummary {
   const kernelTraceActive = result.sessions.some((s) => s.isKernelTrace);
   const threatIntelActive = result.monitoringProviders.some((p) =>
     p.toLowerCase().includes('threat-intelligence'),
   );
-
-  // Check if we can stop sessions (admin check)
-  let privilegeAvailable = false;
-  if (process.platform === 'win32') {
-    try {
-      const { execFileSync } = require('node:child_process');
-      const { join } = require('node:path');
-      // Absolute path: on hosts with MSYS/Git-Bash on PATH, a bare `whoami`
-      // resolves to /usr/bin/whoami, which rejects the `/priv` flag ("extra
-      // operand") and the probe silently reads as non-admin. SystemRoot
-      // fallback mirrors SyscallResolver's ntdll resolution.
-      const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
-      // execFileSync avoids a shell, so a crafted SystemRoot/WINDIR value cannot
-      // inject commands through the interpolated path.
-      const whoami = execFileSync(join(systemRoot, 'System32', 'whoami.exe'), ['/priv'], {
-        timeout: 5000,
-        encoding: 'utf8',
-        windowsHide: true,
-      }) as string;
-      privilegeAvailable =
-        whoami.includes('SeSystemProfilePrivilege') && whoami.includes('Enabled');
-    } catch {
-      // Non-admin — privilege not available
-    }
-  }
 
   return {
     activeSessions: result.sessions.length,
@@ -1080,4 +1055,48 @@ export function getEtwMonitoringSummary(): {
     privilegeAvailable,
     canStopSessions: privilegeAvailable && kernelTraceActive,
   };
+}
+
+/** Absolute path: on hosts with MSYS/Git-Bash on PATH, a bare `whoami` resolves to
+ * /usr/bin/whoami, which rejects the `/priv` flag ("extra operand") and the probe
+ * silently reads as non-admin. SystemRoot fallback mirrors SyscallResolver's
+ * ntdll resolution. */
+function whoamiPath(): string {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  return join(systemRoot, 'System32', 'whoami.exe');
+}
+
+/**
+ * Get a summary of ETW trace sessions that are monitoring the current process.
+ *
+ * Combines logman-based enumeration with NtTraceControl-based query to provide
+ * a comprehensive view of active ETW monitoring. Returns which providers are
+ * actively consuming events and whether they are kernel-level (higher risk).
+ *
+ * Both `logman` and `whoami` run through `execFile` so the single MCP event
+ * loop is not stalled while the child processes run.
+ */
+export async function getEtwMonitoringSummaryAsync(): Promise<EtwMonitoringSummary> {
+  const result = await enumerateActiveTraceSessionsAsync();
+
+  // Check if we can stop sessions (admin check)
+  let privilegeAvailable = false;
+  if (process.platform === 'win32') {
+    try {
+      // execFile avoids a shell, so a crafted SystemRoot/WINDIR value cannot
+      // inject commands through the interpolated path.
+      const { stdout } = await execFileAsync(whoamiPath(), ['/priv'], {
+        timeout: 5000,
+        encoding: 'utf8',
+        windowsHide: true,
+        maxBuffer: PROBE_MAX_BUFFER_BYTES,
+      });
+      privilegeAvailable =
+        stdout.includes('SeSystemProfilePrivilege') && stdout.includes('Enabled');
+    } catch {
+      // Non-admin — privilege not available
+    }
+  }
+
+  return buildEtwMonitoringSummary(result, privilegeAvailable);
 }
