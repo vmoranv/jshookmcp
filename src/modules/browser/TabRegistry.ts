@@ -13,6 +13,8 @@
 
 import { logger } from '@utils/logger';
 
+const TITLE_READ_TIMEOUT_MS = 500;
+
 export interface TabDescriptor<PageLike = unknown> {
   pageId: string;
   index: number;
@@ -250,6 +252,36 @@ export class TabRegistry<PageLike = unknown> {
   getCurrentPage(): PageLike | null {
     if (!this.currentPageId) return null;
     return this.getPageById(this.currentPageId);
+  }
+
+  /** 点击或脚本触发的跳转可能在工具返回后才完成，按当前页面地址校正缓存。 */
+  async refreshCurrentPageMeta(): Promise<void> {
+    const entry = this.currentPageId ? this.tabsById.get(this.currentPageId) : null;
+    if (!entry || entry.stale) return;
+    const page = entry.page as { url?: () => string; title?: () => Promise<string> };
+    if (typeof page?.url !== 'function') return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const url = page.url();
+      if (!url || (url === entry.meta.url && entry.meta.title)) return;
+
+      // 跳转中读取标题可能失败或挂起，先清除旧标题，避免和新地址混用。
+      const meta = { ...entry.meta, url, title: '' };
+      entry.meta = meta;
+      if (typeof page.title !== 'function') return;
+      const title = await Promise.race([
+        page.title(),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve(''), TITLE_READ_TIMEOUT_MS);
+        }),
+      ]);
+      if (page.url() === url) meta.title = title;
+    } catch (error) {
+      logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Get full info about the current tab, suitable for tool responses. */
