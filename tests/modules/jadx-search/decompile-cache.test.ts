@@ -7,10 +7,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   resolveCacheDir,
+  resolveCacheDirAsync,
   getOrCreateCachedSources,
   type CacheOptions,
   type RunJadx,
@@ -58,6 +60,45 @@ describe('resolveCacheDir (SHA256 content-addressed)', () => {
       const apk = makeApk(root, 'x.apk', 'X');
       const custom = join(root, 'custom-root');
       expect(resolveCacheDir(apk, { root: custom })).toContain(custom.replace(/\\/g, '/'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('resolveCacheDir / resolveCacheDirAsync digest equivalence', () => {
+  /**
+   * The digest IS the cache directory name, so any divergence between the sync
+   * (readFileSync) and async (read-stream) hashers silently invalidates every
+   * pre-existing cache entry. Byte-size extremes (0 / 1 / multi-chunk) are where
+   * a stream chunking bug would show up.
+   */
+  const cases: Array<{ name: string; bytes: Buffer }> = [
+    { name: 'empty file', bytes: Buffer.alloc(0) },
+    { name: 'single byte', bytes: Buffer.from([0x00]) },
+    { name: '~3 MiB pseudo-random', bytes: randomBytes(3 * 1024 * 1024) },
+  ];
+
+  it.each(cases)('sync and async digests match for $name', async ({ bytes }) => {
+    const root = tmpRoot();
+    try {
+      const apk = join(root, 'case.apk');
+      writeFileSync(apk, bytes);
+      const opts: CacheOptions = { root };
+      expect(await resolveCacheDirAsync(apk, opts)).toBe(resolveCacheDir(apk, opts));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('async digest honors a custom cache root', async () => {
+    const root = tmpRoot();
+    try {
+      const apk = makeApk(root, 'x.apk', 'ASYNC-ROOT');
+      const custom = join(root, 'custom-root');
+      expect(await resolveCacheDirAsync(apk, { root: custom })).toContain(
+        custom.replace(/\\/g, '/'),
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

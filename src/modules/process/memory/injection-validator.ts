@@ -8,11 +8,27 @@
  */
 
 import { existsSync, statSync, createReadStream } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { UnifiedProcessManager } from '@modules/process/UnifiedProcessManager';
 import { logger } from '@utils/logger';
 import { readEnvString } from '@src/config/environment';
+
+// Created lazily: some test mocks of `node:child_process` expose only a
+// subset of the module, and `promisify(undefined)` throws at import time.
+type ExecFileAsync = (
+  file: string,
+  args: readonly string[],
+  options: { encoding: 'utf8'; timeout: number; windowsHide: boolean },
+) => Promise<{ stdout: string; stderr: string }>;
+let execFileAsync: ExecFileAsync | null = null;
+function runExecFile(
+  ...args: Parameters<ExecFileAsync>
+): Promise<{ stdout: string; stderr: string }> {
+  execFileAsync ??= promisify(execFile) as unknown as ExecFileAsync;
+  return execFileAsync(...args);
+}
 
 export const InjectionValidationMode = {
   /** All checks enforced, confirmation required for unsigned processes */
@@ -426,21 +442,21 @@ export class InjectionValidator {
       // Escape single quotes in the path for the PowerShell string literal.
       const escaped = executablePath.replace(/'/g, "''");
       // PowerShell single-quoted strings are literal; '' escapes a quote.
-      // -Command runs via execFileSync so the script never passes through a
-      // cmd.exe shell layer.
+      // -Command runs via execFile so the script never passes through a
+      // cmd.exe shell layer. Async: a blocking PowerShell start would stall
+      // every concurrent tool call on this single-threaded server.
       const ps = `(Get-AuthenticodeSignature -LiteralPath '${escaped}') | ForEach-Object { $_.Status.ToString() + '|' + ($_.SignerCertificate.Subject ?? '') }`;
-      const stdout = execFileSync(
+      const { stdout } = await runExecFile(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', ps],
         {
           encoding: 'utf8',
           timeout: 10_000,
           windowsHide: true,
-          stdio: ['ignore', 'pipe', 'ignore'],
         },
-      ).trim();
+      );
 
-      const [statusRaw, signer] = stdout.split('|');
+      const [statusRaw, signer] = stdout.trim().split('|');
       const status = (statusRaw ?? '').trim();
 
       const isSigned =

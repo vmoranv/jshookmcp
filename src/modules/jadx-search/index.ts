@@ -9,6 +9,7 @@ export { buildRipgrepArgs } from './ripgrep-engine';
 export { compileSafePattern, enumerateFiles, matchesGlobs } from './node-fallback-engine';
 export {
   resolveCacheDir,
+  resolveCacheDirAsync,
   getOrCreateCachedSources,
   type CacheOptions,
   type CachedSources,

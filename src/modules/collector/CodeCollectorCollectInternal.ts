@@ -29,6 +29,51 @@ const COMPRESS_CONCURRENCY = COLLECTOR_COMPRESS_CONCURRENCY;
 /** Log compression progress every N percent. */
 const COMPRESS_PROGRESS_LOG_INTERVAL = COLLECTOR_COMPRESS_PROGRESS_LOG_INTERVAL;
 
+/**
+ * Max concurrent `Network.getResponseBody` calls over the single CDP socket.
+ * Every in-flight body fetch stalls every other command on the same session, so
+ * a page with hundreds of scripts would otherwise serialize the whole capture
+ * behind a burst of up to MAX_SINGLE_FILE_SIZE bodies. 6 matches the in-repo
+ * precedent in NetworkMonitor.getAllJavaScriptResponses (JS_RESPONSE_CONCURRENCY);
+ * har.ts is more conservative at 4 because it also builds HAR entries.
+ */
+const CDP_BODY_CONCURRENCY = 6;
+
+/**
+ * Slot-transfer semaphore: a released slot is handed straight to the next
+ * waiter instead of being decremented first, so a caller arriving in the same
+ * tick as a release can never over-subscribe the limit.
+ */
+function createCdpBodyGate(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+  const queue: Array<() => void> = [];
+  let reserved = 0;
+
+  const start = async <T>(task: () => Promise<T>): Promise<T> => {
+    try {
+      return await task();
+    } finally {
+      const next = queue.shift();
+      if (next) {
+        next();
+      } else {
+        reserved--;
+      }
+    }
+  };
+
+  return function run<T>(task: () => Promise<T>): Promise<T> {
+    if (reserved < limit) {
+      reserved++;
+      return start(task);
+    }
+    return new Promise<T>((resolve, reject) => {
+      queue.push(() => {
+        void start(task).then(resolve, reject);
+      });
+    });
+  };
+}
+
 interface CDPResponseReceivedParams {
   response: {
     url: string;
@@ -294,6 +339,8 @@ async function handleResponseReceived(
   options: CollectCodeOptions,
   files: CodeFile[],
   appendFilesWithinLimit: (incoming: CodeFile[], label: string) => void,
+  runBodyFetch: <T>(task: () => Promise<T>) => Promise<T>,
+  pendingUrls: Set<string>,
   params: unknown,
 ): Promise<void> {
   if (!isCDPResponseReceivedParams(params)) {
@@ -323,14 +370,25 @@ async function handleResponseReceived(
   if (!self.shouldCollectUrl(url, options.filterRules)) {
     return;
   }
-  if (self.collectedUrls.has(url)) {
+  if (self.collectedUrls.has(url) || pendingUrls.has(url)) {
     return;
   }
 
+  // Claim the URL before awaiting: the gate can now keep a body fetch queued
+  // behind others, so a duplicate response would otherwise pass the check
+  // above and fetch (and append) the same script twice.
+  pendingUrls.add(url);
+
   try {
-    const responseBody = (await self.cdpSession!.send('Network.getResponseBody', {
-      requestId,
-    })) as CDPResponseBody;
+    // The gate wraps ONLY the CDP round-trip: nothing inside it re-enters
+    // handleResponseReceived, so a queued fetch can never hold a slot waiting
+    // for another slot (no deadlock), and the slot is released before the
+    // file bookkeeping below runs.
+    const responseBody = (await runBodyFetch(() =>
+      self.cdpSession!.send('Network.getResponseBody', {
+        requestId,
+      }),
+    )) as CDPResponseBody;
 
     if (typeof responseBody.body !== 'string') {
       return;
@@ -390,6 +448,11 @@ async function handleResponseReceived(
     }
   } catch (error) {
     logger.warn(`[CDP] Failed to get response body for: ${url}`, error);
+  } finally {
+    // Release the claim even on failure/drop so a later response for the same
+    // URL can retry — matching the pre-gate behaviour, where only an accepted
+    // file was remembered in `collectedUrls`.
+    pendingUrls.delete(url);
   }
 }
 
@@ -409,12 +472,22 @@ async function startCdpCapture(
   // caller reads `files` (a late Network.getResponseBody would otherwise append
   // after truncation/smart-collection/compression already ran).
   self.cdpInFlight = new Set<Promise<void>>();
+  // Queued handlers are tracked too (the promise covers the queue wait), so the
+  // drain in stopCdpCapture() still runs every accepted response.
+  const runBodyFetch = createCdpBodyGate(CDP_BODY_CONCURRENCY);
+  const pendingUrls = new Set<string>();
   self.cdpListeners.responseReceived = (params: unknown) => {
-    const task = handleResponseReceived(self, options, files, appendFilesWithinLimit, params).catch(
-      (error) => {
-        logger.warn('[CDP] responseReceived handler failed:', error);
-      },
-    );
+    const task = handleResponseReceived(
+      self,
+      options,
+      files,
+      appendFilesWithinLimit,
+      runBodyFetch,
+      pendingUrls,
+      params,
+    ).catch((error) => {
+      logger.warn('[CDP] responseReceived handler failed:', error);
+    });
     self.cdpInFlight?.add(task);
     void task.finally(() => self.cdpInFlight?.delete(task));
   };

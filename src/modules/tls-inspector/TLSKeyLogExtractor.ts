@@ -1,6 +1,6 @@
 import { createDecipheriv, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { getEphemeralKeylogDir, getTlsKeyLogDir } from '@utils/outputPaths';
 import { TLS_KEYLOG_PATH } from '@src/constants';
@@ -103,7 +103,6 @@ function parseEntriesFromContent(content: string): KeyLogEntry[] {
 
 export class TLSKeyLogExtractor {
   private readonly keyLogPath: string;
-  private cachedEntries: KeyLogEntry[] = [];
   private readonly secretByClientRandom = new Map<string, string>();
 
   constructor(keyLogPath?: string) {
@@ -133,18 +132,21 @@ export class TLSKeyLogExtractor {
     return this.keyLogPath;
   }
 
-  parseKeyLog(path?: string): KeyLogEntry[] {
+  /**
+   * Read + parse the keylog. Async since the request path must not block the
+   * event loop on a synchronous full-file read (the file grows with every
+   * handshake and is on the `tls_keylog_*` tool path).
+   */
+  async parseKeyLog(path?: string): Promise<KeyLogEntry[]> {
     const targetPath = resolve(path ?? this.keyLogPath);
     if (!existsSync(targetPath)) {
-      this.cachedEntries = [];
       this.secretByClientRandom.clear();
       return [];
     }
 
-    const content = readFileSync(targetPath, 'utf8');
+    const content = await readFile(targetPath, 'utf8');
     const entries = parseEntriesFromContent(content);
 
-    this.cachedEntries = entries;
     this.secretByClientRandom.clear();
     for (const entry of entries) {
       this.secretByClientRandom.set(entry.clientRandom, entry.secret);
@@ -153,8 +155,12 @@ export class TLSKeyLogExtractor {
     return entries;
   }
 
-  summarizeKeyLog(path?: string): KeyLogSummary {
-    const entries = this.parseKeyLog(path);
+  /**
+   * Summary over already-parsed entries. Takes entries instead of a path so a
+   * caller that already parsed the file does not read and re-parse it a second
+   * time (the previous path-based signature did exactly that).
+   */
+  summarizeKeyLog(entries: KeyLogEntry[]): KeyLogSummary {
     const entriesByLabel: Record<string, number> = {};
     const timestamps: string[] = [];
 
@@ -186,20 +192,14 @@ export class TLSKeyLogExtractor {
     return summary;
   }
 
+  /**
+   * O(1) lookup against the index built by `parseKeyLog`. A miss is a miss:
+   * the previous fallback scanned every cached entry and, when cold, did a
+   * synchronous full re-read of the keylog from inside a query.
+   */
   lookupSecret(clientRandom: string): string | null {
     const normalizedClientRandom = normalizeHex(clientRandom);
-    const cached = this.secretByClientRandom.get(normalizedClientRandom);
-    if (cached) {
-      return cached;
-    }
-
-    for (const entry of this.cachedEntries.length > 0 ? this.cachedEntries : this.parseKeyLog()) {
-      if (entry.clientRandom === normalizedClientRandom) {
-        return entry.secret;
-      }
-    }
-
-    return null;
+    return this.secretByClientRandom.get(normalizedClientRandom) ?? null;
   }
 
   /**
@@ -222,7 +222,7 @@ export class TLSKeyLogExtractor {
       return null;
     }
 
-    const entries = this.parseKeyLog();
+    const entries = await this.parseKeyLog();
     const cipherDir = getEphemeralKeylogDir();
     await mkdir(cipherDir, { recursive: true });
     const cipherPath = resolve(cipherDir, `${DEFAULT_KEYLOG_PREFIX}-${randomUUID()}.sealed.json`);
@@ -267,7 +267,13 @@ export function parseKeyLog(contentOrPath: string): KeyLogEntry[] {
     return parseEntriesFromContent(contentOrPath);
   }
 
-  return new TLSKeyLogExtractor(contentOrPath).parseKeyLog();
+  // Sync read kept only for this exported path-or-content helper: every
+  // in-repo caller passes inline content (no I/O). File reads on the request
+  // path go through TLSKeyLogExtractor.parseKeyLog(), which is async.
+  if (!existsSync(contentOrPath)) {
+    return [];
+  }
+  return parseEntriesFromContent(readFileSync(contentOrPath, 'utf8'));
 }
 
 export function summarizeKeyLog(entries: KeyLogEntry[]): {

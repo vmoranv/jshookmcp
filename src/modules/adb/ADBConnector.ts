@@ -8,7 +8,7 @@
  * all methods return actionable errors.
  */
 
-import { execSync, execFileSync, execFile } from 'node:child_process';
+import { execSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ADB_VERSION_CHECK_TIMEOUT_MS, ADB_FILE_TRANSFER_TIMEOUT_MS } from '@src/constants';
 import { createWriteStream } from 'node:fs';
@@ -325,10 +325,11 @@ export class ADBConnector {
     // Validate serial to prevent command injection
     assertValidDeviceSerial(serial);
 
-    // Use execFileSync with argument array to prevent shell injection
+    // Use execFile with an argument array to prevent shell injection. Async
+    // because a blocking adb call stalls every other MCP tool call on this
+    // single-threaded server.
     try {
-      execFileSync('adb', ['-s', serial, 'forward', '--remove', `tcp:${localPort}`], {
-        stdio: 'pipe',
+      await execFileAsync('adb', ['-s', serial, 'forward', '--remove', `tcp:${localPort}`], {
         timeout: ADB_VERSION_CHECK_TIMEOUT_MS,
       });
     } catch {

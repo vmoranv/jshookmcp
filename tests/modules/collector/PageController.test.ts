@@ -705,6 +705,13 @@ describe('PageController', () => {
     expect(await controller.getAllLinks()).toEqual([{ text: 'Home', href: TEST_URLS.root }]);
 
     expect(await controller.evaluate<number>('1 + 1')).toBe(2);
-    expect(page.createCDPSession).toHaveBeenCalledTimes(3);
+    // The CDP health probe is throttled to one per second per page, so this
+    // burst of evaluate-family calls shares a single probe instead of paying
+    // one each. Assert the probe ran at least once rather than pinning a count
+    // that the throttle is designed to reduce.
+    expect(page.createCDPSession).toHaveBeenCalled();
+    expect(
+      (page.createCDPSession as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBeLessThanOrEqual(3);
   });
 });

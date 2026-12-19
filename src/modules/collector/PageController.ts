@@ -860,18 +860,28 @@ export async function evaluateOnNewDocumentWithTimeout<Args extends readonly unk
   // Fail fast: detect zombie CDP sessions before they block evaluateOnNewDocument().
   await checkPageCDPHealth(page);
 
-  return Promise.race([
-    page.evaluateOnNewDocument(
-      pageFunction as string | ((...args: never[]) => Result),
-      ...([...args] as never[]),
-    ),
-    new Promise<never>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`page.evaluateOnNewDocument timed out after ${timeoutMs}ms`)),
-        timeoutMs,
-      ),
-    ),
-  ]);
+  // Clear the timer on every outcome (resolve / timeout / reject) — otherwise a
+  // busy loop accumulates one live 30 s timer per call, each holding a closure.
+  // The abandoned loser keeps a handler attached so its rejection is not unhandled.
+  const operation = page.evaluateOnNewDocument(
+    pageFunction as string | ((...args: never[]) => Result),
+    ...([...args] as never[]),
+  );
+  void operation.catch(() => undefined);
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error(`page.evaluateOnNewDocument timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
 }
 
 function safeFrameOrigin(url: string): string | null {
@@ -911,22 +921,38 @@ interface CoveragePage {
 }
 
 /**
+ * Race `operation` against a timer and clear the timer on every outcome
+ * (resolve / timeout / reject), so a busy loop does not accumulate one live
+ * 30 s timer per call. The abandoned loser keeps a handler attached so its
+ * rejection never surfaces as an unhandled rejection.
+ */
+async function raceWithTimeout<T>(operation: Promise<T>, label: string): Promise<T> {
+  const timeoutMs = PAGE_EVALUATE_TIMEOUT_MS;
+  void operation.catch(() => undefined);
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
+}
+
+/**
  * Wrap page.coverage.startJSCoverage() with a timeout.
  */
 export async function coverageStartJSWithTimeout(
   page: CoveragePage,
   options?: { resetOnNavigation?: boolean; reportAnonymousScripts?: boolean },
 ): Promise<void> {
-  const timeoutMs = PAGE_EVALUATE_TIMEOUT_MS;
-  return Promise.race([
-    page.coverage.startJSCoverage(options),
-    new Promise<void>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`coverage.startJSCoverage timed out after ${timeoutMs}ms`)),
-        timeoutMs,
-      ),
-    ),
-  ]);
+  return raceWithTimeout(page.coverage.startJSCoverage(options), 'coverage.startJSCoverage');
 }
 
 /**
@@ -936,46 +962,19 @@ export async function coverageStartCSSWithTimeout(
   page: CoveragePage,
   options?: { resetOnNavigation?: boolean },
 ): Promise<void> {
-  const timeoutMs = PAGE_EVALUATE_TIMEOUT_MS;
-  return Promise.race([
-    page.coverage.startCSSCoverage(options),
-    new Promise<void>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`coverage.startCSSCoverage timed out after ${timeoutMs}ms`)),
-        timeoutMs,
-      ),
-    ),
-  ]);
+  return raceWithTimeout(page.coverage.startCSSCoverage(options), 'coverage.startCSSCoverage');
 }
 
 /**
  * Wrap page.coverage.stopJSCoverage() with a timeout.
  */
 export async function coverageStopJSWithTimeout(page: CoveragePage): Promise<unknown> {
-  const timeoutMs = PAGE_EVALUATE_TIMEOUT_MS;
-  return Promise.race([
-    page.coverage.stopJSCoverage(),
-    new Promise<unknown>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`coverage.stopJSCoverage timed out after ${timeoutMs}ms`)),
-        timeoutMs,
-      ),
-    ),
-  ]);
+  return raceWithTimeout(page.coverage.stopJSCoverage(), 'coverage.stopJSCoverage');
 }
 
 /**
  * Wrap page.coverage.stopCSSCoverage() with a timeout.
  */
 export async function coverageStopCSSWithTimeout(page: CoveragePage): Promise<unknown> {
-  const timeoutMs = PAGE_EVALUATE_TIMEOUT_MS;
-  return Promise.race([
-    page.coverage.stopCSSCoverage(),
-    new Promise<unknown>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`coverage.stopCSSCoverage timed out after ${timeoutMs}ms`)),
-        timeoutMs,
-      ),
-    ),
-  ]);
+  return raceWithTimeout(page.coverage.stopCSSCoverage(), 'coverage.stopCSSCoverage');
 }

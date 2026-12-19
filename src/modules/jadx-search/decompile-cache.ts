@@ -19,7 +19,7 @@
  *     deterministic cross-platform evidence metadata.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, promises as fs } from 'node:fs';
+import { createReadStream, readFileSync, promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve as resolvePath, join } from 'node:path';
 
@@ -58,6 +58,29 @@ export function resolveCacheDir(apkPath: string, opts: CacheOptions = {}): strin
   return normalize(join(root, digest));
 }
 
+/**
+ * Async sibling of `resolveCacheDir` for the request path: hashes the APK via a
+ * read stream so a 512 MiB APK no longer blocks the single-threaded event loop
+ * (readFileSync + hash of half a gigabyte stalls every concurrent tool call).
+ * The digest is byte-identical to the sync version (same bytes, same SHA-256).
+ */
+export async function resolveCacheDirAsync(
+  apkPath: string,
+  opts: CacheOptions = {},
+): Promise<string> {
+  const hash = createHash('sha256');
+  const stream = createReadStream(apkPath);
+  await new Promise<void>((resolvePromise, reject) => {
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => {
+      resolvePromise();
+    });
+  });
+  const root = resolvePath(opts.root ?? defaultRoot());
+  return normalize(join(root, hash.digest('hex')));
+}
+
 const STAMP_FILE = '.stamp';
 
 function stampPath(dir: string): string {
@@ -86,7 +109,7 @@ export async function getOrCreateCachedSources(
   runJadx: RunJadx,
   opts: CacheOptions = {},
 ): Promise<CachedSources> {
-  const dir = resolveCacheDir(apkPath, opts);
+  const dir = await resolveCacheDirAsync(apkPath, opts);
   const maxAgeMs =
     opts.maxAgeMs ?? readEnvInteger('JADX_SEARCH_CACHE_MAX_AGE_MS', 7 * 24 * 60 * 60 * 1000);
   const now = opts.now ?? Date.now;

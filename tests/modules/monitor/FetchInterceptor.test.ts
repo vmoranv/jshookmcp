@@ -511,22 +511,27 @@ describe('FetchInterceptor', () => {
       expect(interceptor.listRules().totalHits).toBe(1);
     });
 
-    it('falls back to literal match when regex is invalid', async () => {
+    it('rejects an invalid regex instead of silently matching literally', async () => {
       const { session, send, emit } = createMockSession();
       const interceptor = new FetchInterceptor(session);
 
-      // Invalid regex pattern
-      await interceptor.enable([
-        {
-          urlPattern: '[invalid(regex',
-          urlPatternType: 'regex',
-          responseBody: 'matched',
-        },
-      ]);
+      // Fail closed: a pattern that cannot compile used to silently degrade to a
+      // literal match, so a caller who wrote a broken regex still saw their rule
+      // "work" — and a ReDoS-shaped-but-valid pattern was accepted outright. Both
+      // are now rejected at enable() time, before the rule is stored.
+      await expect(
+        interceptor.enable([
+          {
+            urlPattern: '[invalid(regex',
+            urlPatternType: 'regex',
+            responseBody: 'matched',
+          },
+        ]),
+      ).rejects.toThrow(/urlPattern/);
 
       send.mockClear();
 
-      // Should match literally
+      // Nothing was stored, so nothing intercepts.
       await emit('Fetch.requestPaused', {
         requestId: 'req-1',
         request: {
@@ -538,7 +543,7 @@ describe('FetchInterceptor', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      expect(send).toHaveBeenCalledWith('Fetch.fulfillRequest', expect.anything());
+      expect(send).not.toHaveBeenCalledWith('Fetch.fulfillRequest', expect.anything());
     });
 
     it('continues request when no rule matches', async () => {

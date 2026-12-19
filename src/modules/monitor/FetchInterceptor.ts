@@ -1,5 +1,7 @@
 import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
 import { logger } from '@utils/logger';
+import { compileSafeRegex } from '@utils/safeRegExp';
+import { ToolError } from '@errors/ToolError';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname } from 'node:path';
@@ -224,8 +226,11 @@ export class FetchInterceptor {
 
     for (const input of ruleInputs) {
       const rule = this.createRule(input);
+      // Compile BEFORE storing: a rejected pattern must not leave a rule in the
+      // map with no compiled pattern (which would silently never match).
+      const compiled = this.compilePattern(rule);
       this.rules.set(rule.id, rule);
-      this.compiledPatterns.set(rule.id, this.compilePattern(rule));
+      this.compiledPatterns.set(rule.id, compiled);
       newRules.push(rule);
     }
 
@@ -376,11 +381,23 @@ export class FetchInterceptor {
 
   private compilePattern(rule: FetchInterceptRule): RegExp {
     if (rule.urlPatternType === 'regex') {
+      // Reject ReDoS-shaped and over-long patterns outright. The old code fell
+      // back to a literal-escape regex on any compile failure, which silently
+      // turned the rule into a no-op control; `pattern.test` runs per paused
+      // request, so a catastrophic pattern would hang interception session-wide.
       try {
-        return new RegExp(rule.urlPattern, 'i');
-      } catch {
-        // Fall back to literal match
-        return new RegExp(rule.urlPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        return compileSafeRegex(rule.urlPattern, 'i');
+      } catch (error) {
+        throw new ToolError(
+          'VALIDATION',
+          `Invalid urlPattern "${rule.urlPattern}" for urlPatternType=regex: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          {
+            details: { urlPattern: rule.urlPattern },
+            cause: error instanceof Error ? error : undefined,
+          },
+        );
       }
     }
 

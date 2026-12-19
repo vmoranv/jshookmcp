@@ -331,6 +331,70 @@ export async function writeMemory(
 
 const MAX_BATCH_PATCHES = 1000;
 
+/**
+ * Bounded write fan-out. Each write may fall back to a PowerShell spawn
+ * (~200-400 ms), so 1000 serial patches cost minutes; a small window keeps the
+ * spawn pressure sane while collapsing the wall clock.
+ */
+const MAX_BATCH_CONCURRENCY = 8;
+
+type PatchRange = { start: number; end: number };
+
+/**
+ * Byte span a patch actually writes, or null when it cannot be determined.
+ * Mirrors `writeMemory`'s own parsing so the span matches the bytes written.
+ */
+function resolvePatchRange(patch: MemoryPatch): PatchRange | null {
+  if (!HEX_ADDR.test(patch.address)) {
+    return null;
+  }
+  const start = parseInt(patch.address, 16);
+  if (Number.isNaN(start)) {
+    return null;
+  }
+  const buffer =
+    (patch.encoding ?? 'hex') === 'base64'
+      ? Buffer.from(patch.data, 'base64')
+      : Buffer.from(patch.data.replace(/\s/g, ''), 'hex');
+  if (buffer.length === 0) {
+    return null;
+  }
+  return { start, end: start + buffer.length };
+}
+
+/**
+ * True when the batch may run out of order, i.e. when reordering could change
+ * the final memory contents.
+ *
+ * Patches at disjoint addresses commute, so they are safe to run concurrently.
+ * But two patches whose byte spans overlap (e.g. two writes to the same
+ * address, or a wide write followed by a narrower one inside it) are
+ * order-dependent: the serial loop guarantees "last patch wins", and nothing
+ * else preserves that once the writes race. An unparseable patch is treated as
+ * possibly overlapping everything, so such a batch stays serial.
+ */
+function hasOrderDependency(patches: readonly MemoryPatch[]): boolean {
+  const ranges: PatchRange[] = [];
+  for (const patch of patches) {
+    const range = resolvePatchRange(patch);
+    if (!range) {
+      return true;
+    }
+    ranges.push(range);
+  }
+  // Sweep over start-sorted spans: any span overlapping its predecessor (or
+  // any earlier span it reaches) makes the batch order-dependent.
+  ranges.sort((a, b) => a.start - b.start || a.end - b.end);
+  let maxEnd = Number.NEGATIVE_INFINITY;
+  for (const range of ranges) {
+    if (range.start < maxEnd) {
+      return true;
+    }
+    maxEnd = Math.max(maxEnd, range.end);
+  }
+  return false;
+}
+
 export async function batchMemoryWrite(
   pid: number,
   patches: MemoryPatch[],
@@ -354,13 +418,42 @@ export async function batchMemoryWrite(
   }
   const results: { address: string; success: boolean; error?: string }[] = [];
 
-  for (const patch of patches) {
-    const result = await writeFn(pid, patch.address, patch.data, patch.encoding || 'hex');
-    results.push({
-      address: patch.address,
-      success: result.success,
-      error: result.error,
-    });
+  if (hasOrderDependency(patches)) {
+    // Order-dependent batch: keep the original serial semantics so a later
+    // overlapping patch still wins.
+    for (const patch of patches) {
+      const result = await writeFn(pid, patch.address, patch.data, patch.encoding || 'hex');
+      results.push({
+        address: patch.address,
+        success: result.success,
+        error: result.error,
+      });
+    }
+  } else {
+    // Disjoint patches commute, so a bounded worker pool over a shared cursor
+    // is safe. Results are written by patch index, which keeps `results` in
+    // the caller's patch order regardless of completion order.
+    const slots: { address: string; success: boolean; error?: string }[] = Array.from(
+      { length: patches.length },
+      () => ({ address: '', success: false }),
+    );
+    let cursor = 0;
+    const workerCount = Math.min(patches.length, MAX_BATCH_CONCURRENCY);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < patches.length) {
+          const index = cursor++;
+          const patch = patches[index]!;
+          const result = await writeFn(pid, patch.address, patch.data, patch.encoding || 'hex');
+          slots[index] = {
+            address: patch.address,
+            success: result.success,
+            error: result.error,
+          };
+        }
+      }),
+    );
+    results.push(...slots);
   }
 
   const allSuccess = results.every((r) => r.success);
