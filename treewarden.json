@@ -129,9 +129,18 @@
     "ci": {
       "enabled": true,
       "actionPins": {
-        "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "actions/setup-node": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
-        "vmoranv/treewarden": "158eab88ce1c473e0cb256de976bcbd5b71c33d2"
+        "actions/checkout": {
+          "ref": "v7.0.1",
+          "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        },
+        "actions/setup-node": {
+          "ref": "v7.2.0",
+          "sha": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"
+        },
+        "vmoranv/treewarden": {
+          "ref": "v1.0.3",
+          "sha": "c8ab7f734ebab12e9635e2dea31d1dbbe96b9b23"
+        }
       }
     },
     "dependencyCruiser": false
