@@ -93,16 +93,12 @@ jobs:
             exit 1
           fi
 
-      - name: Treewarden structure check
-        uses: vmoranv/treewarden@v1
-        with:
-          args: check
-
       - name: Contract & drift guards
         # Read-only checks mirror the release gate so drift, injection policy,
         # async assertions, and complexity regressions fail on pull requests.
         # Audit self-tests intentionally mutate fixtures and run separately.
         run: |
+          pnpm run treewarden:check
           pnpm run metadata:check
           pnpm run openapi:check
           pnpm run skills:check
