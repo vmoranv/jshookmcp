@@ -642,4 +642,18 @@ describe('handleWeakRefsInspect', () => {
     expect(r.success).toBe(false);
     expect(r.error).toMatch(/context destroyed/);
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects a non-finite scanDepth (%s) before any evaluate',
+    async (scanDepth) => {
+      const send = vi.fn().mockResolvedValue({ result: { value: {} } });
+      const session = { send, detach: vi.fn().mockResolvedValue(undefined) };
+      const page = { createCDPSession: async () => session };
+
+      await expect(handleWeakRefsInspect({ scanDepth }, async () => page)).rejects.toMatchObject({
+        code: 'VALIDATION',
+      });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 });

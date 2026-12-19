@@ -11,6 +11,8 @@ import {
   type NetworkRequestPayload,
 } from './network-types';
 import { parseNumberArg, parseBooleanArg } from './shared';
+import { ToolError } from '@errors/ToolError';
+import { compileSafeRegex } from '@utils/safeRegExp';
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const LONG_HEX_RE = /\/[0-9a-f]{16,}(?=[/?#]|$)/gi;
@@ -149,20 +151,20 @@ function filterRequestList(
   // URL filter: regex takes precedence over substring
   if (filters.urlRegex) {
     if (filters.urlRegex.length > 500) {
-      throw new Error('urlRegex too long (max 500 characters)');
+      throw new ToolError('VALIDATION', 'urlRegex too long (max 500 characters)');
     }
-    // User-supplied by design; length is capped and the first match is timed.
-    // eslint-disable-next-line security/detect-non-literal-regexp
-    const re = new RegExp(filters.urlRegex, 'i');
-    if (filtered.length > 0) {
-      const start = performance.now();
-      re.test(filtered[0]!.url);
-      const elapsed = performance.now() - start;
-      if (elapsed > 100) {
-        throw new Error(
-          `urlRegex pattern is too expensive (${elapsed.toFixed(0)}ms on first URL). Use a simpler pattern.`,
-        );
-      }
+    // User-supplied by design; the shared guard caps the length and rejects
+    // nested quantifiers, so no per-URL timing probe is needed — a probe on the
+    // first URL cannot bound the cost of the remaining 1000+ URLs anyway.
+    let re: RegExp;
+    try {
+      re = compileSafeRegex(filters.urlRegex, 'i');
+    } catch (error) {
+      // `compileSafeRegex` throws a plain Error; re-classify so the failure is
+      // not surfaced as an unclassified runtime error.
+      throw new ToolError('VALIDATION', error instanceof Error ? error.message : String(error), {
+        cause: error instanceof Error ? error : undefined,
+      });
     }
     filtered = filtered.filter((req) => re.test(req.url));
   } else if (filters.url) {

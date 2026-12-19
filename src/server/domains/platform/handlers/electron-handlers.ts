@@ -23,6 +23,7 @@ import {
   sanitizeArchiveRelativePath,
   type ParsedAsar,
 } from '@server/domains/platform/handlers/platform-utils';
+import { MAX_PATTERN_LENGTH, hasNestedQuantifier } from '@utils/safeRegExp';
 
 // ── Private helpers ──
 
@@ -235,6 +236,78 @@ async function collectElectronPreloads(
   const devToolsEnabled = parsedHints.devToolsEnabled !== null ? parsedHints.devToolsEnabled : true;
 
   return { preloadScripts, devToolsEnabled };
+}
+
+type AsarMatchLine = { lineNumber: number; text: string };
+type CompiledAsarPattern = { regex: RegExp } | { error: string };
+
+function compileAsarSearchPattern(searchPattern: string): CompiledAsarPattern {
+  // ReDoS guard: `regex.exec()` runs over whole ASAR entries whose size is
+  // unbounded, so a nested-quantifier pattern would stall the tool call.
+  // `compileSafeRegex` cannot be used here because it strips the `g` flag
+  // this exec() loop depends on for lastIndex advancement, so the shared
+  // `hasNestedQuantifier` from `@utils/safeRegExp` is used directly.
+  if (searchPattern.length > MAX_PATTERN_LENGTH) {
+    return {
+      error: `Invalid regex pattern: length ${searchPattern.length} exceeds maximum of ${MAX_PATTERN_LENGTH}`,
+    };
+  }
+  if (hasNestedQuantifier(searchPattern)) {
+    return {
+      error: 'Invalid regex pattern: nested quantifiers are not allowed (ReDoS risk)',
+    };
+  }
+  try {
+    return { regex: new RegExp(searchPattern, 'gi') };
+  } catch {
+    return { error: `Invalid regex pattern: ${searchPattern}` };
+  }
+}
+
+function offsetToLine(newlineOffsets: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = newlineOffsets.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (newlineOffsets[mid]! < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo + 1;
+}
+
+function collectEntryMatches(
+  content: string,
+  regex: RegExp,
+  maxRemaining: number,
+): AsarMatchLine[] {
+  const CONTEXT_RADIUS = 80;
+  // Pre-compute newline positions for line-number lookup.
+  const newlineOffsets: number[] = [];
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === '\n') newlineOffsets.push(i);
+  }
+
+  const fileMatches: AsarMatchLine[] = [];
+  regex.lastIndex = 0;
+
+  let execResult: RegExpExecArray | null;
+  while ((execResult = regex.exec(content)) !== null && fileMatches.length < maxRemaining) {
+    const matchStart = execResult.index;
+    const matchEnd = matchStart + execResult[0].length;
+
+    // Extract context around match instead of the full line (handles single-line minified)
+    const ctxStart = Math.max(0, matchStart - CONTEXT_RADIUS);
+    const ctxEnd = Math.min(content.length, matchEnd + CONTEXT_RADIUS);
+    let snippet = content.slice(ctxStart, ctxEnd);
+    if (ctxStart > 0) snippet = `…${snippet}`;
+    if (ctxEnd < content.length) snippet = `${snippet}…`;
+
+    fileMatches.push({ lineNumber: offsetToLine(newlineOffsets, matchStart), text: snippet });
+
+    // Prevent zero-length match infinite loop
+    if (execResult[0].length === 0) regex.lastIndex++;
+  }
+  return fileMatches;
 }
 
 // ── Public handler class ──
@@ -470,26 +543,22 @@ export class ElectronHandlers {
         return true;
       });
 
-      let regex: RegExp;
-      try {
-        regex = new RegExp(searchPattern, 'gi');
-      } catch {
+      const compiled = compileAsarSearchPattern(searchPattern);
+      if ('error' in compiled) {
         return toTextResponse({
           success: false,
           tool: 'asar_search',
-          error: `Invalid regex pattern: ${searchPattern}`,
+          error: compiled.error,
         });
       }
 
       const matches: Array<{
         filePath: string;
         matchCount: number;
-        matchLines: Array<{ lineNumber: number; text: string }>;
+        matchLines: AsarMatchLine[];
       }> = [];
       let totalMatches = 0;
       let filesScanned = 0;
-
-      const CONTEXT_RADIUS = 80;
 
       for (const entry of matchingFiles) {
         if (totalMatches >= maxResults) break;
@@ -501,48 +570,8 @@ export class ElectronHandlers {
         const content = searchAsarBuf.subarray(start, end).toString('utf-8');
         filesScanned++;
 
-        regex.lastIndex = 0;
-
-        // Pre-compute newline positions for line-number lookup
-        const newlineOffsets: number[] = [];
-        for (let i = 0; i < content.length; i++) {
-          if (content[i] === '\n') newlineOffsets.push(i);
-        }
-
-        function offsetToLine(offset: number): number {
-          let lo = 0;
-          let hi = newlineOffsets.length;
-          while (lo < hi) {
-            const mid = (lo + hi) >>> 1;
-            if (newlineOffsets[mid]! < offset) lo = mid + 1;
-            else hi = mid;
-          }
-          return lo + 1;
-        }
-
-        const fileMatches: Array<{ lineNumber: number; text: string }> = [];
-
-        let execResult: RegExpExecArray | null;
-        while ((execResult = regex.exec(content)) !== null && totalMatches < maxResults) {
-          const matchStart = execResult.index;
-          const matchEnd = matchStart + execResult[0].length;
-
-          // Extract context around match instead of the full line (handles single-line minified)
-          const ctxStart = Math.max(0, matchStart - CONTEXT_RADIUS);
-          const ctxEnd = Math.min(content.length, matchEnd + CONTEXT_RADIUS);
-          let snippet = content.slice(ctxStart, ctxEnd);
-          if (ctxStart > 0) snippet = `…${snippet}`;
-          if (ctxEnd < content.length) snippet = `${snippet}…`;
-
-          fileMatches.push({
-            lineNumber: offsetToLine(matchStart),
-            text: snippet,
-          });
-          totalMatches++;
-
-          // Prevent zero-length match infinite loop
-          if (execResult[0].length === 0) regex.lastIndex++;
-        }
+        const fileMatches = collectEntryMatches(content, compiled.regex, maxResults - totalMatches);
+        totalMatches += fileMatches.length;
 
         if (fileMatches.length > 0) {
           matches.push({

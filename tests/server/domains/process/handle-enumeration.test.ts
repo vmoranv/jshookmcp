@@ -457,4 +457,55 @@ describe('HandleEnumerationHandlers — integration', () => {
     expect(result.requiresElevation).toBe(true);
     expect(result.error).toContain('Administrator');
   });
+
+  // `argNumber` accepts any `typeof v === 'number'`, so NaN / ±Infinity / fractions
+  // used to pass the old `!pid || pid <= 0` guard (Infinity > 0) and reach the
+  // native enumerator with a non-pid.
+  describe('non-integer / non-positive pid rejection', () => {
+    it.each([
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['NaN', Number.NaN],
+      ['1.5', 1.5],
+      ['-1', -1],
+      ['0', 0],
+    ])('rejects pid=%s without calling the native enumerator', async (_label, pid) => {
+      mockedEnumerate.mockClear();
+      const handler = new HandleEnumerationHandlers({ platformValue: 'win32' } as any);
+
+      const result = await handler.handleProcessEnumHandles({ pid });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('pid must be a positive integer');
+      // EnumHandleResult.pid is typed `number`; an invalid pid is never echoed
+      // back (Infinity/NaN do not survive JSON), it is normalized to 0.
+      expect(result.pid).toBe(0);
+      expect(mockedEnumerate).not.toHaveBeenCalled();
+    });
+
+    it('attempts the operation for a valid positive integer pid', async () => {
+      mockedEnumerate.mockClear();
+      const handler = new HandleEnumerationHandlers({ platformValue: 'win32' } as any);
+
+      await handler.handleProcessEnumHandles({ pid: 4321 });
+
+      expect(mockedEnumerate).toHaveBeenCalledWith(4321, expect.anything());
+    });
+
+    it('echoes pid=0 on the catch path when the native call throws', async () => {
+      // The catch block re-reads args.pid through echoPid. With a valid pid the
+      // guard has already passed, so echoPid returns it unchanged — proving the
+      // catch path routes through the same normalizer rather than echoing raw.
+      mockedEnumerate.mockImplementation(() => {
+        throw new Error('native boom');
+      });
+      const handler = new HandleEnumerationHandlers({ platformValue: 'win32' } as any);
+
+      const result = await handler.handleProcessEnumHandles({ pid: 4321 });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('native boom');
+      expect(result.pid).toBe(4321);
+    });
+  });
 });

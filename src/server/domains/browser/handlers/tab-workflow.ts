@@ -211,7 +211,9 @@ export class TabWorkflowHandlers {
         fromAlias: typeof args.fromAlias === 'string' ? args.fromAlias : undefined,
         error: errorMsg,
       });
-      return R.fail(errorMsg).build();
+      // Pass the error object so a PrerequisiteError from camoufox launch /
+      // page-handle resolution keeps its `code`; R.fail reads it off the object.
+      return R.fail(err).build();
     }
   }
 

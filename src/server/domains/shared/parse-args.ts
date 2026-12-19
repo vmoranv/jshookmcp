@@ -27,6 +27,26 @@ export function argNumber(args: Args, key: string, fallback?: number): number | 
   return typeof v === 'number' ? v : fallback;
 }
 
+/**
+ * Strict sibling of {@link argNumber}: like `argNumber`, but a *present* non-finite
+ * number throws instead of being returned.
+ *
+ * `typeof v === 'number'` is deliberately NOT used as the "is a real number" test:
+ * it admits `NaN` and `±Infinity`. Interpolating those into a generated page script
+ * (`var MAX=NaN;`) turns the injected control into a silent no-op, so `Number.isFinite`
+ * is required here. Absent / wrong-type args keep `argNumber`'s fallback semantics.
+ */
+export function argFiniteNumber(args: Args, key: string, fallback: number): number;
+export function argFiniteNumber(args: Args, key: string): number | undefined;
+export function argFiniteNumber(args: Args, key: string, fallback?: number): number | undefined {
+  const v = args[key];
+  if (typeof v !== 'number') return fallback;
+  if (!Number.isFinite(v)) {
+    throw new ToolError('VALIDATION', `Invalid ${key}: ${String(v)}. Expected a finite number.`);
+  }
+  return v;
+}
+
 /** Extract a boolean arg, returning `fallback` when absent or wrong type. */
 export function argBool(args: Args, key: string, fallback: boolean): boolean;
 export function argBool(args: Args, key: string): boolean | undefined;

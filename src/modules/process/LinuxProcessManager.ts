@@ -27,6 +27,14 @@ function safePid(pid: number): number {
   return n;
 }
 
+/**
+ * X11 window ids are always decimal integers. `xdotool search` stdout is
+ * external input that reaches `/bin/sh` through the execAsync command string
+ * below, so anything that is not a plain non-negative integer (a `;`, `$(…)`,
+ * backtick, …) must never be interpolated — validate before use, fail closed.
+ */
+const WINDOW_ID_RE = /^[0-9]+$/;
+
 export interface ChromeProcess {
   mainProcess?: ProcessInfo;
   rendererProcesses: ProcessInfo[];
@@ -198,7 +206,11 @@ export class LinuxProcessManager {
       const windowIds = stdout
         .trim()
         .split('\n')
-        .filter((id) => id.trim());
+        .map((id) => id.trim())
+        // Reject anything that is not a plain decimal window id: this value is
+        // interpolated into a shell command string below, so shell
+        // metacharacters here would be a command-injection vector.
+        .filter((id) => WINDOW_ID_RE.test(id));
 
       for (const windowId of windowIds) {
         try {

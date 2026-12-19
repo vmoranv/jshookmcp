@@ -453,7 +453,10 @@ export class TlsBotHandlers {
 
       return R.ok().merge(result).json();
     } catch (error) {
-      return R.fail(error instanceof Error ? error.message : String(error)).json();
+      // Pass the object, not a stringified message: argEnum/argStringRequired in
+      // this try throw ToolError('VALIDATION'), and R.fail only carries `.code`
+      // over when it receives the error itself.
+      return R.fail(error).json();
     }
   }
 

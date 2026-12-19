@@ -8,7 +8,7 @@ import {
   argString,
   argStringRequired,
   argBool,
-  argNumber,
+  argFiniteNumber,
 } from '@server/domains/shared/parse-args';
 
 export interface UnhookGuardOptions {
@@ -140,7 +140,7 @@ export class AIHookToolHandlers {
       const hookId = argStringRequired(args, 'hookId');
       const userCode = argStringRequired(args, 'code');
       const method = argString(args, 'method', 'evaluate') as 'evaluateOnNewDocument' | 'evaluate';
-      const maxMatches = argNumber(args, 'maxMatches');
+      const maxMatches = argFiniteNumber(args, 'maxMatches');
       const unhookPredicate = argString(args, 'unhookPredicate');
       const guardBootstrap = buildUnhookGuardBootstrap(hookId, { maxMatches, unhookPredicate });
       const code = guardBootstrap ? `${guardBootstrap}\n${userCode}` : userCode;

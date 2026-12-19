@@ -102,7 +102,10 @@ export class HollowingDetectionHandlers {
   async handleDetectHollowing(args: Record<string, unknown>): Promise<HollowingDetectionResult> {
     try {
       const pid = argNumber(args, 'pid');
-      if (!pid || pid <= 0) {
+      // `typeof v === 'number'` in argNumber admits NaN, ±Infinity and fractions, and
+      // `!pid || pid <= 0` lets all of those through (Infinity > 0). Number.isInteger is
+      // the only check that rejects NaN/±Infinity/fractions; pids are integers by definition.
+      if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
         throw new Error('pid must be a positive integer');
       }
       const autoRestore = argBool(args, 'autoRestore', false);

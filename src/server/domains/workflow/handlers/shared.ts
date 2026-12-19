@@ -66,30 +66,12 @@ const BUILTIN_SCRIPT_ENTRIES = [
   return r;
 })()`,
   },
-  {
-    name: 'bundle_search',
-    description:
-      'Fetch a remote JS bundle and search it with regex patterns. params: { url: string, patterns: string[] }',
-    code: `(async function(){
-  var p=typeof __params__!=='undefined'?__params__:{};
-  if(!p.url)return{error:'params.url required'};
-  var resp=await fetch(p.url);
-  var text=await resp.text();
-  var patterns=p.patterns||[];
-  var results={};
-  for(var i=0;i<patterns.length;i++){
-    var re=new RegExp(patterns[i],'g');
-    var matches=[];var m;
-    while((m=re.exec(text))!==null){
-      var s=Math.max(0,m.index-80),e=Math.min(text.length,m.index+m[0].length+80);
-      matches.push({match:m[0],ctx:text.slice(s,e)});
-      if(matches.length>=10)break;
-    }
-    results[patterns[i]]=matches;
-  }
-  return{size:text.length,results:results};
-})()`,
-  },
+  // `bundle_search` was removed (ReDoS / unbounded fetch / SSRF): it fetched
+  // `params.url` INSIDE the page — inheriting the page's cookies and CORS with
+  // no authorization policy — read the whole body with no byte cap, and ran
+  // `new RegExp(patterns[i], 'g')` over it from an unvalidated `__params__`
+  // array. Use the Node-side `js_bundle_search` tool instead: it applies the
+  // network policy, a 20 MiB cap, and the nested-quantifier guard.
   {
     name: 'react_fill_form',
     description:

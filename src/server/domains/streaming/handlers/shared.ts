@@ -6,6 +6,7 @@ import type { CodeCollector } from '@server/domains/shared/modules/collector';
 import { RingBuffer } from '@utils/RingBuffer';
 import type { GrpcMessageFrame } from '@server/domains/network/grpc-raw';
 import { asJsonResponse } from '@server/domains/shared/response';
+import { MAX_PATTERN_LENGTH, hasNestedQuantifier } from '@utils/safeRegExp';
 
 export type TextToolResponse = {
   content: [{ type: 'text'; text: string }];
@@ -220,23 +221,22 @@ export function parseBooleanArg(value: unknown, defaultValue: boolean): boolean 
 }
 
 /**
- * Pattern heuristics for catastrophic backtracking (ReDoS): nested quantifiers
- * on the same token — `(a+)+`, `(a*)*`, `(a|a?)+`, `([ab]+)*` — can blow up
- * exponentially on crafted input. These are rejected before the regex is ever
- * compiled/executed. (Best-effort: no static analysis is complete.)
+ * Compile a caller-supplied pattern for stream filtering.
+ *
+ * ReDoS guard: the detector is the shared `hasNestedQuantifier` from
+ * `@utils/safeRegExp` (a paren-depth walk that sees inside nested groups and
+ * character classes, unlike the flat heuristics it replaced). `compileSafeRegex`
+ * is not used directly because this site reports failures as `{ error }` instead
+ * of throwing.
  */
-const RE_DOS_PATTERNS: RegExp[] = [
-  /\([^()]*[+*][^()]*\)[+*]/,
-  // The alternation branches are first-char-disjoint ('\') can only enter via
-  // the escape arm) so the scan stays linear. The previous (?:[^()]|\\.)* form
-  // was ambiguous on '\' runs and exponential-backtracked the guard itself
-  // when tested against crafted user patterns (CodeQL js/redos).
-  /\((?:\\.|[^()\\])*[+*](?:\\.|[^()\\])*\)[+*]/,
-];
-
 export function compileRegex(pattern: string): { regex?: RegExp; error?: string } {
-  if (RE_DOS_PATTERNS.some((re) => re.test(pattern))) {
+  if (hasNestedQuantifier(pattern)) {
     return { error: 'catastrophic backtracking (ReDoS) risk: nested quantifiers rejected' };
+  }
+  if (pattern.length > MAX_PATTERN_LENGTH) {
+    return {
+      error: `pattern too long: length ${pattern.length} exceeds maximum of ${MAX_PATTERN_LENGTH}`,
+    };
   }
   try {
     return { regex: new RegExp(pattern) };

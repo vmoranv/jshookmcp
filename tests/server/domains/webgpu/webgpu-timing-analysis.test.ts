@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { MCPServerContext } from '@server/domains/shared/registry';
 import { WebGPUHandlers } from '@server/domains/webgpu/index';
 import { ResponseBuilder } from '@server/domains/shared/ResponseBuilder';
@@ -86,4 +86,26 @@ describe('webgpu_timing_analysis', () => {
       expect(result.anomalies.length).toBeGreaterThan(0);
     }
   });
+
+  // A non-finite `iterations` would reach the in-page loop bound and the
+  // progress modulo, so it must be rejected before any evaluate happens.
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'rejects a non-finite iterations (%s) without evaluating',
+    async (iterations) => {
+      const evaluate = vi.fn();
+      ctx.pageController = {
+        getActivePage: async () => ({ url: () => 'about:blank', evaluate }),
+      } as any;
+
+      const response = await handlers.webgpu_timing_analysis({ iterations });
+      const result = ResponseBuilder.parse(response);
+
+      expect(result).toMatchObject({
+        success: false,
+        code: 'VALIDATION',
+      });
+      expect(String(result.error)).toContain('iterations');
+      expect(evaluate).not.toHaveBeenCalled();
+    },
+  );
 });

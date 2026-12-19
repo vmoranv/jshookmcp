@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { ToolError } from '@errors/ToolError';
 import {
   argString,
   argNumber,
+  argFiniteNumber,
   argBool,
   argEnum,
   argStringRequired,
@@ -33,6 +35,55 @@ describe('parse-args', () => {
       expect(argNumber({ key: '123' }, 'key')).toBeUndefined();
       expect(argNumber({}, 'key', 99)).toBe(99);
       expect(argNumber({ key: true }, 'key', 99)).toBe(99);
+    });
+  });
+
+  describe('argFiniteNumber', () => {
+    it('returns fallback (or undefined) when the key is absent', async () => {
+      expect(argFiniteNumber({}, 'key')).toBeUndefined();
+      expect(argFiniteNumber({}, 'key', 7)).toBe(7);
+    });
+
+    it('keeps argNumber wrong-type semantics: returns fallback and does not throw', async () => {
+      for (const wrong of ['123', null, undefined, true, {}, []] as const) {
+        expect(() => argFiniteNumber({ key: wrong }, 'key')).not.toThrow();
+        expect(argFiniteNumber({ key: wrong }, 'key')).toBeUndefined();
+        expect(argFiniteNumber({ key: wrong }, 'key', 99)).toBe(99);
+      }
+    });
+
+    it.each([
+      ['NaN', Number.NaN],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+    ])('throws VALIDATION for a present non-finite number (%s)', async (_label, value) => {
+      let caught: unknown;
+      try {
+        argFiniteNumber({ key: value }, 'key', 5);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ToolError);
+      expect((caught as ToolError).code).toBe('VALIDATION');
+      const message = (caught as ToolError).message;
+      expect(message).toContain('key');
+      expect(message).toContain(String(value));
+    });
+
+    it('passes finite numbers through unchanged', async () => {
+      for (const value of [0, -1, 1.5, -0, Number.MAX_SAFE_INTEGER, Number.MIN_VALUE] as const) {
+        expect(argFiniteNumber({ key: value }, 'key')).toBe(value);
+      }
+    });
+
+    it('argNumber is unchanged: it still RETURNS NaN/Infinity instead of throwing', async () => {
+      // Contract guard for the ~400 other argNumber call sites: making
+      // argNumber strict would silently change their behaviour.
+      expect(() => argNumber({ key: Number.NaN }, 'key')).not.toThrow();
+      expect(argNumber({ key: Number.NaN }, 'key')).toBeNaN();
+      expect(argNumber({ key: Number.POSITIVE_INFINITY }, 'key')).toBe(Number.POSITIVE_INFINITY);
+      expect(argNumber({ key: Number.NEGATIVE_INFINITY }, 'key', 3)).toBe(Number.NEGATIVE_INFINITY);
     });
   });
 

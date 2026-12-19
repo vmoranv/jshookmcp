@@ -19,6 +19,7 @@ import { GRAPHQL_MAX_PREVIEW_CHARS } from '@server/domains/graphql/handlers.impl
 import type { ScriptReplaceRule } from '@server/domains/graphql/handlers.impl.core.runtime.shared';
 import { argString } from '@server/domains/shared/parse-args';
 import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
+import { compileSafeRegex } from '@utils/safeRegExp';
 
 interface ScriptReplaceSessionState {
   rules: ScriptReplaceRule[];
@@ -69,8 +70,11 @@ export class ScriptReplaceHandlers {
       }
 
       if (matchType === 'regex') {
+        // Reject ReDoS-shaped and over-long patterns at registration so they can
+        // never be stored: `ruleMatchesUrl` compiles and tests the pattern on a
+        // live Puppeteer request listener, once per intercepted script request.
         try {
-          RegExp(url);
+          compileSafeRegex(url);
         } catch (error) {
           return toError('Invalid regex in url for matchType=regex', {
             url,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { applyRequestFilters } from '@server/domains/network/handlers/core-handlers.requests';
 import type { NetworkRequestPayload } from '@server/domains/network/handlers/network-types';
+import { ToolError } from '@errors/ToolError';
 import { TEST_URLS, withPath } from '@tests/shared/test-urls';
 
 function makeRequest(id: string, status: number | undefined): NetworkRequestPayload {
@@ -113,5 +114,75 @@ describe('applyRequestFilters — statusCode filter', () => {
     });
     const filtersEcho = (finalPayload as { filters?: Record<string, unknown> }).filters;
     expect(filtersEcho?.statusCode).toBe('4xx');
+  });
+});
+
+/**
+ * Regression coverage for the urlRegex guard.
+ *
+ * The filter used to run a single-URL timed probe, which cannot bound the cost
+ * of the remaining 1000+ URLs; it now compiles through the shared
+ * `compileSafeRegex(urlRegex,'i')` guard, and both rejection classes are
+ * classified `ToolError('VALIDATION', …)` rather than a plain `Error`.
+ */
+describe('applyRequestFilters — urlRegex ReDoS / length guard', () => {
+  const REQUESTS: NetworkRequestPayload[] = [
+    { requestId: 'a', url: withPath(TEST_URLS.root, 'api/v1/users'), method: 'GET' },
+    { requestId: 'b', url: withPath(TEST_URLS.root, 'api/v2/orders'), method: 'GET' },
+    { requestId: 'c', url: withPath(TEST_URLS.root, 'cdn/image.png'), method: 'GET' },
+  ] as NetworkRequestPayload[];
+
+  it.each([
+    ['nested quantifier', '(a+)+$'],
+    ['starred group', '(a*)*'],
+    ['optional group', '(a?)?'],
+  ])('rejects a %s urlRegex as VALIDATION', (_label, urlRegex) => {
+    let caught: unknown;
+    try {
+      applyRequestFilters(REQUESTS, { ...BASE_FILTERS, urlRegex });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ToolError);
+    expect((caught as ToolError).code).toBe('VALIDATION');
+    expect((caught as ToolError).message).toContain('nested quantifiers');
+  });
+
+  it('rejects an over-cap urlRegex as VALIDATION (not a plain Error)', () => {
+    let caught: unknown;
+    try {
+      applyRequestFilters(REQUESTS, { ...BASE_FILTERS, urlRegex: 'a'.repeat(501) });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ToolError);
+    expect((caught as ToolError).code).toBe('VALIDATION');
+    expect((caught as ToolError).message).toContain('urlRegex too long');
+  });
+
+  it('still filters correctly for a legitimate urlRegex', () => {
+    const { finalPayload } = applyRequestFilters(REQUESTS, {
+      ...BASE_FILTERS,
+      urlRegex: '/api/v[12]/',
+    });
+
+    expect(requestIds(finalPayload)).toEqual(['a', 'b']);
+  });
+
+  it('matches case-insensitively (the i flag is preserved)', () => {
+    const { finalPayload } = applyRequestFilters(
+      [
+        {
+          requestId: 'x',
+          url: withPath(TEST_URLS.root, 'API/V1/USERS'),
+          method: 'GET',
+        },
+      ] as NetworkRequestPayload[],
+      { ...BASE_FILTERS, urlRegex: '/api/v1/' },
+    );
+
+    expect(requestIds(finalPayload)).toEqual(['x']);
   });
 });

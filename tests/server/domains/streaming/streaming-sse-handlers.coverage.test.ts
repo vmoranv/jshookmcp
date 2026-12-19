@@ -822,5 +822,75 @@ describe('SseHandlers', () => {
       expect(monitorState.events[0]!.dataPreview).toBe('c');
       expect(monitorState.events[1]!.dataPreview).toBe('d');
     });
+
+    // The Node handler validates the pattern before injecting it, so an
+    // uncompilable `state.urlFilterRaw` should be unreachable — but if it does
+    // reach the page closure, `shouldCapture` must FAIL CLOSED. It used to
+    // return `true`, silently widening to "capture everything".
+    it('captures nothing when state.urlFilterRaw cannot be compiled (fail-closed)', async () => {
+      const { wrappedSource, monitorState } = await runInjection({
+        maxEvents: 100,
+        // Syntactically invalid: `new RegExp('[unterminated')` throws.
+        urlFilterRaw: '[unterminated',
+      });
+
+      wrappedSource.dispatch('message', {
+        type: 'message',
+        data: 'must-not-be-captured',
+        lastEventId: 'evt-1',
+      } as unknown as Event);
+
+      expect(monitorState.events).toEqual([]);
+    });
+
+    it('still captures for a legitimate urlFilterRaw that matches', async () => {
+      const { wrappedSource, monitorState } = await runInjection({
+        maxEvents: 100,
+        urlFilterRaw: 'stream',
+      });
+
+      wrappedSource.dispatch('message', {
+        type: 'message',
+        data: 'captured',
+        lastEventId: 'evt-1',
+      } as unknown as Event);
+
+      expect(monitorState.events).toHaveLength(1);
+      expect(monitorState.events[0]!.dataPreview).toBe('captured');
+    });
+  });
+
+  // ── compileRegex MAX_PATTERN_LENGTH cap ──
+  describe('compileRegex 256-character cap', () => {
+    it('returns { error } for a urlFilter over 256 characters', async () => {
+      const result = await handlers.handleSseMonitorEnable({ urlFilter: 'a'.repeat(257) });
+      const body = parseBody(result);
+
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('Invalid urlFilter regex');
+      expect(body.error).toContain('exceeds maximum of 256');
+      // The rejected filter must never reach the page.
+      expect(mockPage.evaluate).not.toHaveBeenCalled();
+      expect(mockPage.evaluateOnNewDocument).not.toHaveBeenCalled();
+      expect(state.sseConfig.urlFilterRaw).toBeUndefined();
+    });
+
+    it('still accepts a legitimate filter at the 256-character boundary', async () => {
+      const result = await handlers.handleSseMonitorEnable({ urlFilter: 'a'.repeat(256) });
+      const body = parseBody(result);
+
+      expect(body.success).toBe(true);
+      expect(state.sseConfig.urlFilterRaw).toBe('a'.repeat(256));
+    });
+
+    it('rejects a nested-quantifier (ReDoS) urlFilter before injecting', async () => {
+      const result = await handlers.handleSseMonitorEnable({ urlFilter: '(a+)+$' });
+      const body = parseBody(result);
+
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('nested quantifiers');
+      expect(mockPage.evaluate).not.toHaveBeenCalled();
+      expect(state.sseConfig.urlFilterRaw).toBeUndefined();
+    });
   });
 });

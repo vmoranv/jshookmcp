@@ -14,7 +14,7 @@
  * invisible by definition). Requires browser/page CDP context.
  */
 
-import { argNumber } from '@server/domains/shared/parse-args';
+import { argFiniteNumber } from '@server/domains/shared/parse-args';
 import { normalizeSessionSource, resolveTargetSession } from './cdp-session';
 import type { SessionSource } from './cdp-session';
 
@@ -47,7 +47,7 @@ export async function handleWeakRefsInspect(
   args: Record<string, unknown>,
   source?: SessionSource,
 ): Promise<WeakRefsInspectResult> {
-  const scanDepth = Math.min(20, Math.max(1, argNumber(args, 'scanDepth', 5)));
+  const scanDepth = Math.min(20, Math.max(1, argFiniteNumber(args, 'scanDepth', 5)));
 
   const { session, owned } = await resolveTargetSession(normalizeSessionSource(source));
   if (!session) {

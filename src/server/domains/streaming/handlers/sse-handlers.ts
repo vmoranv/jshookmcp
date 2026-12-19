@@ -112,13 +112,24 @@ function sseInjectionFn(config: {
     state.events = state.events.slice(-state.maxEvents);
   }
 
+  // Compile the filter ONCE per injection, not once per event: the Node handler
+  // already validated this exact string (syntax + catastrophic-backtracking
+  // check) before passing it in, so this cannot throw in practice. It is still
+  // compiled defensively — and it FAILS CLOSED: an uncompilable filter must
+  // capture nothing, never silently widen to "capture everything".
+  let urlFilterRegex: RegExp | null = null;
+  if (state.urlFilterRaw) {
+    try {
+      urlFilterRegex = new RegExp(state.urlFilterRaw);
+    } catch {
+      urlFilterRegex = null;
+    }
+  }
+
   const shouldCapture = (sourceUrl: string): boolean => {
     if (!state.urlFilterRaw) return true;
-    try {
-      return new RegExp(state.urlFilterRaw).test(sourceUrl);
-    } catch {
-      return true;
-    }
+    if (!urlFilterRegex) return false;
+    return urlFilterRegex.test(sourceUrl);
   };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- runs in browser context via evaluateWithTimeout/evaluateOnNewDocument
@@ -331,7 +342,12 @@ export class SseHandlers {
       integer: true,
     });
     const urlFilterRaw = parseOptionalStringArg(args.urlFilter);
-
+    const persistent = args.persistent === true;
+    // Inject the validated pattern's source, never the raw string: the raw value
+    // previously bypassed this check and reached the page, where it ran against
+    // every SSE event's sourceUrl on the renderer main thread. The raw string is
+    // still echoed back in the response for caller readability.
+    let urlFilter = urlFilterRaw;
     if (urlFilterRaw) {
       const compiled = compileRegex(urlFilterRaw);
       if (compiled.error)
@@ -339,10 +355,10 @@ export class SseHandlers {
           success: false,
           error: `Invalid urlFilter regex: ${compiled.error}`,
         });
+      urlFilter = compiled.regex?.source ?? urlFilterRaw;
     }
 
-    const persistent = args.persistent === true;
-    const result = await this.enableSseInterceptor(maxEvents, urlFilterRaw, { persistent });
+    const result = await this.enableSseInterceptor(maxEvents, urlFilter, { persistent });
 
     if (!result.success) return asJson(result);
 

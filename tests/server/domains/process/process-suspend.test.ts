@@ -49,8 +49,11 @@ describe('ProcessSuspendHandlers', () => {
 
       const result = await handlers.handleProcessSuspend({ pid: 1234 });
 
+      // Fail-secure (CWE-636): `success` mirrors the OUTCOME, not the attempt.
+      // A caller reading `success` must not conclude the process was frozen
+      // when the primitive reported no effect.
       expect(result).toMatchObject({
-        success: true,
+        success: false,
         pid: 1234,
         suspended: false,
       });
@@ -69,6 +72,43 @@ describe('ProcessSuspendHandlers', () => {
 
       expect(result).toEqual({ success: false, error: 'pid must be a positive integer' });
       expect(state.suspendProcess).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['NaN', Number.NaN],
+      ['1.5', 1.5],
+      ['-1', -1],
+      ['0', 0],
+    ])('rejects a non-integer / non-positive pid (%s) without suspending', async (_label, pid) => {
+      const result = await handlers.handleProcessSuspend({ pid });
+
+      expect(result).toEqual({ success: false, error: 'pid must be a positive integer' });
+      expect(state.suspendProcess).not.toHaveBeenCalled();
+    });
+
+    it('attempts the operation for a valid positive integer pid', async () => {
+      state.suspendProcess.mockResolvedValue(true);
+
+      await handlers.handleProcessSuspend({ pid: 4321 });
+
+      expect(state.suspendProcess).toHaveBeenCalledWith(expect.any(String), 4321);
+    });
+
+    it('does not report unqualified success when the suspend primitive returns false', async () => {
+      state.suspendProcess.mockResolvedValue(false);
+
+      const result = (await handlers.handleProcessSuspend({ pid: 1234 })) as {
+        success: boolean;
+        suspended: boolean;
+      };
+
+      // A caller must be able to tell "the tool ran" from "the process is
+      // actually suspended": an unqualified `success: true` with
+      // `suspended: false` reads as a successful suspension.
+      expect(result.suspended).toBe(false);
+      expect(result.success).toBe(false);
     });
 
     it('returns error shape when suspendProcess throws', async () => {
@@ -105,7 +145,8 @@ describe('ProcessSuspendHandlers', () => {
         message?: string;
       };
 
-      expect(result.success).toBe(true);
+      // Fail-secure (CWE-636): `success` mirrors the OUTCOME, not the attempt.
+      expect(result.success).toBe(false);
       expect(result.resumed).toBe(false);
       expect(String(result.message)).toContain('Failed to resume process 1234');
     });
@@ -122,6 +163,42 @@ describe('ProcessSuspendHandlers', () => {
 
       expect(result).toEqual({ success: false, error: 'pid must be a positive integer' });
       expect(state.resumeProcess).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['NaN', Number.NaN],
+      ['1.5', 1.5],
+      ['-1', -1],
+      ['0', 0],
+    ])('rejects a non-integer / non-positive pid (%s) without resuming', async (_label, pid) => {
+      const result = await handlers.handleProcessResume({ pid });
+
+      expect(result).toEqual({ success: false, error: 'pid must be a positive integer' });
+      expect(state.resumeProcess).not.toHaveBeenCalled();
+    });
+
+    it('attempts the operation for a valid positive integer pid', async () => {
+      state.resumeProcess.mockResolvedValue(true);
+
+      await handlers.handleProcessResume({ pid: 4321 });
+
+      expect(state.resumeProcess).toHaveBeenCalledWith(expect.any(String), 4321);
+    });
+
+    it('does not report unqualified success when the resume primitive returns false', async () => {
+      state.resumeProcess.mockResolvedValue(false);
+
+      const result = (await handlers.handleProcessResume({ pid: 1234 })) as {
+        success: boolean;
+        resumed: boolean;
+      };
+
+      // Same fail-open guard as suspend: `success` must not be true while
+      // `resumed` is false.
+      expect(result.resumed).toBe(false);
+      expect(result.success).toBe(false);
     });
 
     it('returns error shape when resumeProcess throws', async () => {

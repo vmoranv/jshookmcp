@@ -29,7 +29,7 @@ const QUANTIFIER_CHARS = new Set(['*', '+', '?']);
  * Never misses the common nested-quantifier ReDoS patterns; may produce false
  * positives on complex but safe patterns (callers can simplify those).
  */
-function hasNestedQuantifier(pattern: string): boolean {
+export function hasNestedQuantifier(pattern: string): boolean {
   let depth = 0;
   let groupStart = -1;
 

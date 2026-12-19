@@ -15,6 +15,7 @@ import type {
   CallGraphNode,
 } from '@server/domains/graphql/handlers.impl.core.runtime.shared';
 import { argString } from '@server/domains/shared/parse-args';
+import { compileSafeRegex } from '@utils/safeRegExp';
 import { evaluateWithTimeout } from '@modules/collector/PageController';
 
 export class CallGraphHandlers {
@@ -30,7 +31,11 @@ export class CallGraphHandlers {
 
       if (filterPattern) {
         try {
-          RegExp(filterPattern);
+          // compileSafeRegex, not a bare `RegExp(...)` syntax probe: the pattern
+          // is compiled again IN THE PAGE (below) and .test()'d once per traced
+          // node/edge, so a length-uncapped nested-quantifier pattern would
+          // backtrack exponentially on the renderer main thread.
+          compileSafeRegex(filterPattern);
         } catch (error) {
           return toError('Invalid filterPattern regex', {
             filterPattern,
@@ -51,6 +56,9 @@ export class CallGraphHandlers {
           let scannedRecords = 0;
           let acceptedRecords = 0;
 
+          // In-page compile needs no extra guard: `filter` is the exact string
+          // compileSafeRegex already validated Node-side (length cap + no
+          // nested quantifiers), so this cannot throw and cannot backtrack.
           const filterRegex = filter ? new RegExp(filter) : null;
 
           const matchesFilter = (name: string): boolean => {

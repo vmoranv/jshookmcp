@@ -49,11 +49,17 @@ export class ResponseBuilder {
    * whether to retry) can only guess from prose. `code` is a short closed-set
    * identifier, not a detail payload — it leaks nothing the error message does
    * not already say.
+   * @param error Error object (or anything stringifiable). A `code` property is carried over.
+   * @param prefix Optional user-facing prefix prepended to the error message. The error
+   *   object itself is still what gets inspected for `code`, so callers that need both a
+   *   descriptive message AND the classification can pass both instead of flattening the
+   *   error into a string (which destroys `code`).
    */
-  fail(error: unknown): this {
+  fail(error: unknown, prefix?: string): this {
     this.payload.success = false;
     this.hasMcpError = true;
-    const msg = error instanceof Error ? error.message : String(error);
+    const base = error instanceof Error ? error.message : String(error);
+    const msg = prefix ? `${prefix}${base}` : base;
     this.payload.error = msg;
     this.payload.message = msg;
     // `error` is typed `unknown` and callers do pass null/undefined (a rejected
@@ -245,7 +251,7 @@ export const R = {
   /** Start a success response (`{ success: true, ... }`). */
   ok: () => new ResponseBuilder().ok(),
   /** Start a failure response (`{ success: false, error: "..." }`). */
-  fail: (error: unknown) => new ResponseBuilder().fail(error),
+  fail: (error: unknown, prefix?: string) => new ResponseBuilder().fail(error, prefix),
   /** Wrap an existing object as-is (no success/error wrapper). */
   raw: (data: unknown) => ResponseBuilder.raw(data),
   /** Wrap a plain text string. */

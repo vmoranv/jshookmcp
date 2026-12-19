@@ -24,7 +24,10 @@ export class ProcessSuspendHandlers {
 
   async handleProcessSuspend(args: Record<string, unknown>): Promise<unknown> {
     const pid = argNumber(args, 'pid');
-    if (!pid || pid <= 0) {
+    // `typeof v === 'number'` in argNumber admits NaN, ±Infinity and fractions, and
+    // `!pid || pid <= 0` lets all of those through (Infinity > 0). Number.isInteger is
+    // the only check that rejects NaN/±Infinity/fractions; pids are integers by definition.
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
       return { success: false, error: 'pid must be a positive integer' };
     }
 
@@ -33,8 +36,11 @@ export class ProcessSuspendHandlers {
     try {
       const { suspendProcess } = await import('@modules/process/memory/scanner');
       const suspended = await suspendProcess(platform, pid);
+      // Fail-secure (CWE-636): the primitive reports "no effect" as `false`, so an
+      // unqualified `success: true` would tell the caller the process is frozen when
+      // it is not. `success` must mirror the outcome, not the fact that we tried.
       return {
-        success: true,
+        success: suspended,
         pid,
         suspended,
         platform,
@@ -49,7 +55,10 @@ export class ProcessSuspendHandlers {
 
   async handleProcessResume(args: Record<string, unknown>): Promise<unknown> {
     const pid = argNumber(args, 'pid');
-    if (!pid || pid <= 0) {
+    // `typeof v === 'number'` in argNumber admits NaN, ±Infinity and fractions, and
+    // `!pid || pid <= 0` lets all of those through (Infinity > 0). Number.isInteger is
+    // the only check that rejects NaN/±Infinity/fractions; pids are integers by definition.
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
       return { success: false, error: 'pid must be a positive integer' };
     }
 
@@ -58,8 +67,9 @@ export class ProcessSuspendHandlers {
     try {
       const { resumeProcess } = await import('@modules/process/memory/scanner');
       const resumed = await resumeProcess(platform, pid);
+      // Same fail-secure rule as suspend: `success` mirrors the outcome, not the attempt.
       return {
-        success: true,
+        success: resumed,
         pid,
         resumed,
         platform,

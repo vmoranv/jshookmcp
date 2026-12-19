@@ -257,6 +257,9 @@ function ruleMatchesUrl(rule: ScriptReplaceRule, targetUrl: string): boolean {
     return targetUrl.includes(rule.url);
   }
 
+  // Registration already validated the pattern through compileSafeRegex
+  // (script-replace.ts), so a stored rule can never be a ReDoS vector. The
+  // catch stays as a defensive guard for rules injected by other means.
   try {
     const regex = new RegExp(rule.url);
     return regex.test(targetUrl);

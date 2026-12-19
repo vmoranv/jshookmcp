@@ -1,5 +1,5 @@
 import { handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
-import { argNumber, argBool, argString } from '@server/domains/shared/parse-args';
+import { argFiniteNumber, argBool, argString } from '@server/domains/shared/parse-args';
 import { getPageLockManager } from '@modules/webgpu/PageLockManager';
 import { ensureDevice } from '@modules/webgpu/CDPIntegration';
 import type { MCPServerContext } from '@server/domains/shared/registry';
@@ -24,7 +24,7 @@ export class TimingAnalysisHandler {
 
   async handle(args: Record<string, unknown>): Promise<ToolResponse> {
     return handleSafe(async () => {
-      const iterations = argNumber(args, 'iterations');
+      const iterations = argFiniteNumber(args, 'iterations');
       if (!iterations || iterations <= 0) {
         throw new Error('Missing or invalid required argument: iterations (must be > 0)');
       }

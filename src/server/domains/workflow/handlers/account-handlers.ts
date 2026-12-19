@@ -11,6 +11,7 @@ import { argString, argBool, argNumber } from '@server/domains/shared/parse-args
 import { R, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
 import { requestPinnedText, type PinnedTextResponse } from '@utils/network/pinned-request';
 import { awaitWithSignal } from '@utils/async';
+import { MAX_PATTERN_LENGTH, hasNestedQuantifier } from '@utils/safeRegExp';
 import type { WorkflowSharedState } from './shared';
 import { WORKFLOW_CONSTANTS, evictBundleCache } from './shared';
 import { parseWorkflowNetworkPolicy, authorizeWorkflowUrl } from './network-policy';
@@ -190,6 +191,29 @@ function searchOneBundlePattern(
 ): Array<{ match: string; index: number; context: string }> {
   const contextBefore = pattern.contextBefore ?? 80;
   const contextAfter = pattern.contextAfter ?? 80;
+  // ReDoS guard: `re.exec()` runs over a bundle of up to
+  // WORKFLOW_JS_BUNDLE_MAX_SIZE_BYTES (20 MiB), so a nested-quantifier pattern
+  // would stall the tool call. `compileSafeRegex` cannot be used here because it
+  // strips the `g` flag this exec() loop depends on for lastIndex advancement,
+  // so the shared `hasNestedQuantifier` from `@utils/safeRegExp` is used directly.
+  if (pattern.regex.length > MAX_PATTERN_LENGTH) {
+    return [
+      {
+        match: '',
+        index: -1,
+        context: `Invalid regex: length ${pattern.regex.length} exceeds maximum of ${MAX_PATTERN_LENGTH}`,
+      },
+    ];
+  }
+  if (hasNestedQuantifier(pattern.regex)) {
+    return [
+      {
+        match: '',
+        index: -1,
+        context: 'Invalid regex: nested quantifiers are not allowed (ReDoS risk)',
+      },
+    ];
+  }
   let re: RegExp;
   try {
     re = new RegExp(pattern.regex, 'g');

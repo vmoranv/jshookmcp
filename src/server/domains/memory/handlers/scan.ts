@@ -7,6 +7,8 @@ import type {
 import type { EventBus, ServerEventMap } from '@server/EventBus';
 import { MEMORY_SCAN_MAX_RESULTS } from '@src/constants';
 import type { UnifiedProcessManager } from '@server/domains/shared/modules/native';
+import type { PlatformMemoryAPI } from '@native/platform/PlatformMemoryAPI';
+import type { ProcessHandle } from '@native/platform/types';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import { resolveMemoryDomainPid } from '@server/domains/memory/pid-resolver';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
@@ -18,6 +20,8 @@ import {
   argString,
 } from '@server/domains/shared/parse-args';
 import { logger } from '@utils/logger';
+import { compileSafeRegex } from '@utils/safeRegExp';
+import { ToolError } from '@errors/ToolError';
 import { MemoryAuditTrail } from '@modules/process/memory/AuditTrail';
 import { validateHexAddress, requireStringArg, validateValueForType } from './validation';
 import { createDiskScanSession, MAX_DISK_SCAN_ADDRESSES } from './scan-persistence';
@@ -433,15 +437,19 @@ export class ScanHandlers {
       const onProgress = args.onProgress as ((p: number, t?: number) => void) | undefined;
       const start = Date.now();
 
-      // Compile regex once if requested, so we fail early on bad patterns
+      // Compile regex once if requested, so we fail early on bad patterns.
+      // compileSafeRegex additionally rejects over-long and nested-quantifier
+      // (ReDoS) patterns — the regex is tested against up to 500 addresses of
+      // 1 KB strings, and one catastrophic pattern hangs the whole loop.
       let regex: RegExp | null = null;
       if (useRegex) {
         try {
-          regex = new RegExp(pattern, 'i');
+          regex = compileSafeRegex(pattern, 'i');
         } catch (e) {
-          throw new Error(
+          throw new ToolError(
+            'VALIDATION',
             `${TOOL_SEARCH_STRING}: invalid regex pattern "${pattern}": ${e instanceof Error ? e.message : String(e)}`,
-            { cause: e },
+            { details: { pattern }, cause: e instanceof Error ? e : undefined },
           );
         }
       }
@@ -836,60 +844,64 @@ async function postFilterAobOperators(
 
   if (checks.length === 0) return matches;
 
-  // Post-filter: for each match, read the byte at matchAddr + operatorOffset
-  // and verify the condition. Best-effort — if memory read fails, keep the match.
-  const filtered: string[] = [];
-  for (const matchAddr of matches) {
-    const base = parseInt(matchAddr.replace(/^0x/i, ''), 16);
-    if (Number.isNaN(base)) {
-      filtered.push(matchAddr); // keep unparseable addresses
-      continue;
-    }
-    let allPass = true;
-    for (const check of checks) {
-      // Simulate byte read: for pure-TS handler-level post-filter without platform
-      // dependency, we read memory using a process-level approach. If unavailable,
-      // the match passes (optimistic). Real filtering happens at the native layer.
-      const byteAtOffset = await readByteAtAddress(_pid, base + check.index);
-      if (byteAtOffset === null) {
-        // Cannot read — keep the match (optimistic)
-        continue;
-      }
-      switch (check.type) {
-        case 'gt':
-          if (byteAtOffset <= check.value) allPass = false;
-          break;
-        case 'lt':
-          if (byteAtOffset >= check.value) allPass = false;
-          break;
-        case 'range':
-          if (byteAtOffset < check.value || byteAtOffset > check.value2!) allPass = false;
-          break;
-      }
-      if (!allPass) break;
-    }
-    if (allPass) filtered.push(matchAddr);
-  }
-  return filtered;
-}
-
-/**
- * Read a single byte at a process address. Returns null if unavailable.
- * Uses the platform provider (same as handleGenerateSignature).
- */
-async function readByteAtAddress(pid: number, address: number): Promise<number | null> {
+  // One process handle for the whole filter pass: opening/closing per byte
+  // costs a syscall pair per read. Reads stay 1 byte at the same addresses so
+  // results are identical to the previous per-byte open/read/close version.
+  let provider: PlatformMemoryAPI;
+  let handle: ProcessHandle;
   try {
     const { createPlatformProvider } = await import('@native/platform/factory.js');
-    const provider = createPlatformProvider();
-    const handle = provider.openProcess(pid, false);
-    try {
-      const result = await provider.readMemory(handle, BigInt(address), 1);
-      return result.data[0] ?? null;
-    } finally {
-      provider.closeProcess(handle);
-    }
+    provider = createPlatformProvider();
+    handle = provider.openProcess(_pid, false);
   } catch {
-    return null;
+    // Every read would have failed — keep all matches (optimistic).
+    return matches;
+  }
+
+  try {
+    // Post-filter: for each match, read the byte at matchAddr + operatorOffset
+    // and verify the condition. Best-effort — if memory read fails, keep the match.
+    const filtered: string[] = [];
+    for (const matchAddr of matches) {
+      const base = parseInt(matchAddr.replace(/^0x/i, ''), 16);
+      if (Number.isNaN(base)) {
+        filtered.push(matchAddr); // keep unparseable addresses
+        continue;
+      }
+      let allPass = true;
+      for (const check of checks) {
+        // Simulate byte read: for pure-TS handler-level post-filter without platform
+        // dependency, we read memory using a process-level approach. If unavailable,
+        // the match passes (optimistic). Real filtering happens at the native layer.
+        let byteAtOffset: number | null = null;
+        try {
+          const result = await provider.readMemory(handle, BigInt(base + check.index), 1);
+          byteAtOffset = result.data[0] ?? null;
+        } catch {
+          byteAtOffset = null;
+        }
+        if (byteAtOffset === null) {
+          // Cannot read — keep the match (optimistic)
+          continue;
+        }
+        switch (check.type) {
+          case 'gt':
+            if (byteAtOffset <= check.value) allPass = false;
+            break;
+          case 'lt':
+            if (byteAtOffset >= check.value) allPass = false;
+            break;
+          case 'range':
+            if (byteAtOffset < check.value || byteAtOffset > check.value2!) allPass = false;
+            break;
+        }
+        if (!allPass) break;
+      }
+      if (allPass) filtered.push(matchAddr);
+    }
+    return filtered;
+  } finally {
+    provider.closeProcess(handle);
   }
 }
 

@@ -135,6 +135,26 @@ describe('AIHookToolHandlers', () => {
         },
       );
     });
+
+    it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+      'rejects a non-finite maxMatches (%s) without evaluating',
+      async (maxMatches) => {
+        const res = await handlers.handleAIHookInject({
+          hookId: 'test1',
+          code: 'alert(1)',
+          maxMatches,
+        });
+
+        // @ts-expect-error
+        expect(res.content[0].text).toContain('"success": false');
+        // @ts-expect-error
+        expect(res.content[0].text).toContain('maxMatches');
+        expect(evaluateWithTimeout).not.toHaveBeenCalled();
+        expect(evaluateOnNewDocumentWithTimeout).not.toHaveBeenCalled();
+        expect(pageControllerMock.getPage).not.toHaveBeenCalled();
+        expect(pageControllerMock.evaluateAttachedTarget).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('handleAIHookGetData', () => {

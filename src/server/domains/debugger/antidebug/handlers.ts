@@ -1,6 +1,6 @@
 import type { Page } from 'rebrowser-puppeteer-core';
 import type { CodeCollector } from '@server/domains/shared/modules/collector';
-import { argBool, argNumber, argStringArray } from '@server/domains/shared/parse-args';
+import { argBool, argFiniteNumber, argStringArray } from '@server/domains/shared/parse-args';
 import {
   evaluateWithTimeout,
   evaluateOnNewDocumentWithTimeout,
@@ -151,7 +151,7 @@ export class AntiDebugToolHandlers {
   async handleAntiDebugBypassTiming(args: Record<string, unknown>) {
     return handleSafe(async () => {
       const maxDrift =
-        argNumber(args, 'maxDrift', AntiDebugToolHandlers.DEFAULT_MAX_DRIFT) ??
+        argFiniteNumber(args, 'maxDrift', AntiDebugToolHandlers.DEFAULT_MAX_DRIFT) ??
         AntiDebugToolHandlers.DEFAULT_MAX_DRIFT;
 
       const page = await this.getPage();
@@ -228,7 +228,7 @@ export class AntiDebugToolHandlers {
     const persistent = argBool(args, 'persistent', true);
     const mode = this.parseDebuggerMode(args['mode']);
     const maxDrift =
-      argNumber(args, 'maxDrift', AntiDebugToolHandlers.DEFAULT_MAX_DRIFT) ??
+      argFiniteNumber(args, 'maxDrift', AntiDebugToolHandlers.DEFAULT_MAX_DRIFT) ??
       AntiDebugToolHandlers.DEFAULT_MAX_DRIFT;
     const userPatterns = argStringArray(args, 'filterPatterns');
 

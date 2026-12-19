@@ -289,6 +289,18 @@ export function analyzeHandleSecurity(
 
 // ── Handler Class ──
 
+/**
+ * Echo a pid back to the caller only when it is a usable positive integer.
+ *
+ * `argNumber` accepts any `typeof v === 'number'`, which includes `NaN`, `±Infinity`
+ * and fractions. Reflecting one of those into an error payload would hand the caller
+ * a value that is not a pid at all (and `Infinity`/`NaN` do not survive JSON
+ * serialization), so an invalid pid is reported as `0` — which is never a real pid.
+ */
+function echoPid(pid: number | undefined): number {
+  return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : 0;
+}
+
 export class HandleEnumerationHandlers {
   private processMgmt: ProcessManagementHandlers;
 
@@ -299,10 +311,13 @@ export class HandleEnumerationHandlers {
   async handleProcessEnumHandles(args: Record<string, unknown>): Promise<EnumHandleResult> {
     try {
       const pid = argNumber(args, 'pid');
-      if (!pid || pid <= 0) {
+      // `typeof v === 'number'` in argNumber admits NaN, ±Infinity and fractions, and
+      // `!pid || pid <= 0` lets all of those through (Infinity > 0). Number.isInteger is
+      // the only check that rejects NaN/±Infinity/fractions; pids are integers by definition.
+      if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
         return {
           success: false,
-          pid: pid ?? 0,
+          pid: echoPid(pid),
           totalHandles: 0,
           filteredHandles: 0,
           typeSummary: {},
@@ -411,7 +426,7 @@ export class HandleEnumerationHandlers {
       logger.error('[handleProcessEnumHandles] failed:', error);
       return {
         success: false,
-        pid: argNumber(args, 'pid') ?? 0,
+        pid: echoPid(argNumber(args, 'pid')),
         totalHandles: 0,
         filteredHandles: 0,
         typeSummary: {},

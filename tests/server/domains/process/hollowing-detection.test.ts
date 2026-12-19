@@ -285,5 +285,42 @@ describe('HollowingDetectionHandlers', () => {
       expect(result.success).toBe(false);
       expect(result.error).toContain('Failed to get module path');
     });
+
+    // `argNumber` accepts any `typeof v === 'number'`, so NaN / ±Infinity / fractions
+    // used to pass the old `!pid || pid <= 0` guard (Infinity > 0) and reach
+    // OpenProcess with a non-pid.
+    it.each([
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['NaN', Number.NaN],
+      ['1.5', 1.5],
+      ['-1', -1],
+      ['0', 0],
+    ])(
+      'rejects a non-integer / non-positive pid (%s) without touching the native layer',
+      async (_label, pid) => {
+        const result = await handlers.handleDetectHollowing({ pid });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('pid must be a positive integer');
+        expect(mockOpenProcessForMemory).not.toHaveBeenCalled();
+        expect(mockEnumProcessModules).not.toHaveBeenCalled();
+        expect(mockCompareMemoryWithDisk).not.toHaveBeenCalled();
+      },
+    );
+
+    it('attempts the operation for a valid positive integer pid', async () => {
+      mockCompareMemoryWithDisk.mockResolvedValue({
+        isMatch: true,
+        confidence: 100,
+        differences: [],
+      });
+      // Force the Win32 fast path so the assertion holds on any CI host.
+      const win32Handlers = new HollowingDetectionHandlers({ platformValue: 'win32' } as never);
+
+      await win32Handlers.handleDetectHollowing({ pid: 4321 });
+
+      expect(mockOpenProcessForMemory).toHaveBeenCalledWith(4321);
+    });
   });
 });

@@ -26,6 +26,9 @@ const DIRECTION_SET: ReadonlySet<MojoMessageDirection> = new Set<MojoMessageDire
   'sync',
 ]);
 
+/** Allowed `channel` values for mojo_verify_live (mirrors the tool schema enum). */
+const VERIFY_LIVE_CHANNELS = new Set(['stable', 'beta', 'dev', 'canary'] as const);
+
 function getMojoFix(reason: string): string {
   return reason.includes('JSHOOK_ENABLE_MOJO_IPC')
     ? 'Unset JSHOOK_ENABLE_MOJO_IPC or set it to 1, then retry.'
@@ -593,11 +596,10 @@ export class MojoIPCHandlers {
         throw new Error('platform must be one of: win32, linux, darwin');
       }
       const chromiumVersion = argNumber(args, 'chromiumVersion');
-      const channel = (argString(args, 'channel') ?? 'stable') as
-        | 'stable'
-        | 'beta'
-        | 'dev'
-        | 'canary';
+      // Constrain channel at the boundary: it is interpolated bare into a
+      // single-quoted literal of the generated Frida script, so an unchecked
+      // value would let a quote break out into executable script.
+      const channel = argEnum(args, 'channel', VERIFY_LIVE_CHANNELS, 'stable');
       const targetProcess = argString(args, 'targetProcess');
 
       return buildVerifyLiveScript({

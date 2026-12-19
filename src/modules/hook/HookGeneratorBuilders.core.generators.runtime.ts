@@ -1,4 +1,22 @@
+import { ToolError } from '@errors/ToolError';
 import type { HookOptions } from '@internal-types/index';
+
+// `target` is interpolated bare into the generated page script (`const
+// originalFunction = ${target};` and `${target} = function(...args)`), so an
+// unvalidated value can inject arbitrary JS. Accept only an identifier or a
+// dotted identifier path — same shape the ConsoleMonitor dynamic injectors
+// enforce — and reject anything else loudly: a silently-generated broken hook
+// looks active but captures nothing.
+const DOT_PATH_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/;
+
+function assertHookTarget(target: string): void {
+  if (!DOT_PATH_RE.test(target)) {
+    throw new ToolError(
+      'VALIDATION',
+      `Invalid hook target: "${target}". Expected an identifier or dotted identifier path (e.g. "window.fetch").`,
+    );
+  }
+}
 
 export function generateFunctionHook(
   target: string,
@@ -7,6 +25,7 @@ export function generateFunctionHook(
   condition?: HookOptions['condition'],
   performance = false,
 ): string {
+  assertHookTarget(target);
   const conditionCode = condition
     ? `
   let callCount = 0;
@@ -203,6 +222,7 @@ export function generateObjectMethodHook(
   _condition?: HookOptions['condition'],
   _performance = false,
 ): string {
+  assertHookTarget(target);
   const parts = target.split('.');
   const methodName = parts.pop();
   const objectPath = parts.join('.');
@@ -396,6 +416,7 @@ export function generateHookTemplate(
   targetName: string,
   targetType: 'function' | 'property' | 'prototype',
 ): string {
+  assertHookTarget(targetName);
   if (targetType === 'function') {
     return `
 (function() {

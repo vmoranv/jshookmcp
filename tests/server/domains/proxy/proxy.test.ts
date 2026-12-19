@@ -1446,4 +1446,147 @@ describe('ProxyHandlers (Integration)', () => {
     expect(result.bodyBytes).toBe(bigBuffer.length);
     expect(getText).not.toHaveBeenCalled();
   });
+
+  // ── compileSafePattern: fail-closed regex guard (ReDoS / flags / length) ──
+  //
+  // A caller fully controls the regex source, so an unguarded `/(a+)+$/` against
+  // a long URL hangs the proxy. Each rejection class is a classified VALIDATION
+  // error naming the offending field.
+  describe('compileSafePattern rejections', () => {
+    function addRule(urlPattern: string) {
+      return handlers.handleProxyAddRule({
+        action: 'block',
+        method: 'GET',
+        urlPattern,
+      });
+    }
+
+    it('rejects regex flags outside the gimsuy allow-list', async () => {
+      const { builder, server } = installFakeRuleServer(handlers);
+
+      const result = await addRule('/api/qq');
+      const data = parseAnyResponse(result);
+
+      expect(result.isError).toBe(true);
+      expect(data.error).toContain('urlPattern');
+      expect(data.error).toContain('gimsuy');
+      expect(server.forGet).not.toHaveBeenCalled();
+      expect(builder.thenCloseConnection).not.toHaveBeenCalled();
+    });
+
+    it('rejects a source over MAX_PATTERN_LENGTH (256)', async () => {
+      const { builder, server } = installFakeRuleServer(handlers);
+      const long = 'a'.repeat(257);
+
+      const result = await addRule(`/${long}/`);
+      const data = parseAnyResponse(result);
+
+      expect(result.isError).toBe(true);
+      expect(data.error).toContain('urlPattern');
+      expect(data.error).toContain('256-character limit');
+      expect(server.forGet).not.toHaveBeenCalled();
+      expect(builder.thenCloseConnection).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['nested quantifier (a+)+$', '/(a+)+$/'],
+      ['alternation group with two quantifiers', '/(a|b)+x+/'],
+    ])('rejects a ReDoS-shaped pattern (%s)', async (_label, urlPattern) => {
+      const { builder, server } = installFakeRuleServer(handlers);
+
+      const result = await addRule(urlPattern);
+      const data = parseAnyResponse(result);
+
+      expect(result.isError).toBe(true);
+      expect(data.error).toContain('urlPattern');
+      expect(data.error).toContain('potentially catastrophic');
+      expect(server.forGet).not.toHaveBeenCalled();
+      expect(builder.thenCloseConnection).not.toHaveBeenCalled();
+    });
+
+    it('rejects a ReDoS-shaped matchReplaceBody literal, naming forwardOptions field', async () => {
+      const { builder } = installFakeRuleServer(handlers);
+
+      const result = await handlers.handleProxyAddRule({
+        action: 'forward',
+        method: 'POST',
+        urlPattern: '/redos-body/',
+        forwardOptions: {
+          transformRequest: { matchReplaceBody: [['/(a+)+$/g', 'x']] },
+        },
+      });
+      const data = parseAnyResponse(result);
+
+      expect(result.isError).toBe(true);
+      expect(data.error).toContain('forwardOptions.transformRequest.matchReplaceBody');
+      expect(data.error).toContain('potentially catastrophic');
+      expect(builder.thenPassThrough).not.toHaveBeenCalled();
+    });
+
+    it('still compiles a legitimate pattern and matches identically', async () => {
+      const { server } = installFakeRuleServer(handlers);
+
+      const data = parseResponse(await addRule('/api-v[12]-users/i'));
+
+      expect(data.success).toBe(true);
+      const calls = (server.forGet.mock.calls as unknown as Array<[unknown]>)[0];
+      const matcher = calls?.[0] as RegExp;
+      expect(matcher).toBeInstanceOf(RegExp);
+      expect(matcher.flags).toBe('i');
+      expect(matcher.test('http://host/API-V1-USERS')).toBe(true);
+      expect(matcher.test('http://host/api-v2-users')).toBe(true);
+      expect(matcher.test('http://host/api-v3-users')).toBe(false);
+    });
+  });
+
+  // ── handleProxyStart: port range guard ──
+  //
+  // Without it NaN silently became 8080 while Infinity / fractions reached
+  // mockttp as-is, and whatever landed in `currentPort` was later interpolated
+  // into the adb argv built by handleProxySetupAdbDevice.
+  describe('handleProxyStart port range guard', () => {
+    it.each([
+      ['NaN', Number.NaN],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['8080.5', 8080.5],
+      ['-1', -1],
+      ['70000', 70000],
+    ])('rejects a non-integer / out-of-range port (%s)', async (_label, port) => {
+      const result = await handlers.handleProxyStart({ port, useHttps: false });
+      const data = parseAnyResponse(result);
+
+      expect(result.isError).toBe(true);
+      expect(data.error).toContain('port must be an integer between 1 and 65535');
+      // The proxy must not have started.
+      expect(parseResponse(await handlers.handleProxyStatus({})).running).toBe(false);
+    });
+
+    it.each([
+      ['undefined', undefined],
+      ['0', 0],
+    ])('maps port=%s to the default 8080', async (_label, port) => {
+      const result = await handlers.handleProxyStart({ port, useHttps: false });
+      const data = parseAnyResponse(result);
+
+      // If mockttp cannot bind 8080 on the host, the guard is not what failed —
+      // only assert the port defaulting when the start actually succeeded.
+      if (data.success === true) {
+        expect(data.port).toBe(8080);
+      } else {
+        expect(data.error).not.toContain('port must be an integer');
+      }
+    });
+
+    it('accepts port=8080', async () => {
+      const result = await handlers.handleProxyStart({ port: 8080, useHttps: false });
+      const data = parseAnyResponse(result);
+
+      if (data.success === true) {
+        expect(data.port).toBe(8080);
+      } else {
+        expect(data.error).not.toContain('port must be an integer');
+      }
+    });
+  });
 });

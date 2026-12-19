@@ -2,6 +2,8 @@ import { createPrivateKey } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { logger } from '@utils/logger';
+import { MAX_PATTERN_LENGTH } from '@utils/safeRegExp';
+import { ToolError } from '@errors/ToolError';
 import { R, handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
 import { argNumber, argBool, argString, argObject } from '@server/domains/shared/parse-args';
 import {
@@ -275,15 +277,76 @@ function parseProxyRulePayload(args: Record<string, unknown>):
   };
 }
 
+/**
+ * Flag characters a `/pattern/flags` literal may use. `new RegExp` throws a
+ * SyntaxError for anything else, and an unvalidated flag string turns a
+ * caller's typo into an opaque runtime failure — reject it up front.
+ */
+const ALLOWED_REGEX_FLAGS = /^[gimsuy]*$/;
+
+/**
+ * Heuristics flagging obvious catastrophic-backtracking shapes; the caller
+ * fully controls the regex source, so `/(a+)+$/` against a long URL would hang
+ * the proxy. Mirrors the house `REDOS_HEURISTICS` in
+ * `src/modules/jadx-search/node-fallback-engine.ts` and
+ * `src/modules/apk-packer/classifiers.ts` (neither is exported).
+ */
+const REDOS_HEURISTICS: readonly RegExp[] = Object.freeze([
+  /\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d*,)/,
+  /\([^()]*\|[^()]*\)[+*][^()]*[+*]/,
+]);
+
+/**
+ * Compile a caller-supplied regex source/flags pair, failing closed.
+ * Rejects ReDoS-shaped and over-long sources and surfaces a malformed pattern
+ * as a classified VALIDATION error instead of an unhandled SyntaxError.
+ */
+function compileSafePattern(source: string, flags: string, field: string): RegExp {
+  if (!ALLOWED_REGEX_FLAGS.test(flags)) {
+    throw new ToolError(
+      'VALIDATION',
+      `${field} regex flags must be a subset of "gimsuy" (got "${flags}")`,
+      { details: { field, flags } },
+    );
+  }
+  if (source.length > MAX_PATTERN_LENGTH) {
+    throw new ToolError(
+      'VALIDATION',
+      `${field} regex source exceeds the ${MAX_PATTERN_LENGTH}-character limit`,
+      { details: { field, length: source.length } },
+    );
+  }
+  for (const heuristic of REDOS_HEURISTICS) {
+    if (heuristic.test(source)) {
+      throw new ToolError(
+        'VALIDATION',
+        `${field} regex rejected as potentially catastrophic (ReDoS heuristic match)`,
+        { details: { field, source } },
+      );
+    }
+  }
+  try {
+    return new RegExp(source, flags);
+  } catch (e) {
+    throw new ToolError(
+      'VALIDATION',
+      `${field} is not a valid regex literal: ${e instanceof Error ? e.message : String(e)}`,
+      { details: { field, source, flags }, cause: e instanceof Error ? e : undefined },
+    );
+  }
+}
+
 function compileUrlPattern(urlPattern: string): RegExp {
   const trimmed = urlPattern.trim();
   const regexLiteral = /^\/(.+)\/([a-z]*)$/.exec(trimmed);
   if (regexLiteral && regexLiteral[1] !== undefined) {
     const source = regexLiteral[1];
     const flags = regexLiteral[2] ?? '';
-    return new RegExp(source, flags);
+    return compileSafePattern(source, flags, 'urlPattern');
   }
-  return new RegExp(trimmed);
+  // A bare (non-literal) urlPattern is still compiled as a regex today; keep
+  // that behaviour, but through the same ReDoS/flags/length guard.
+  return compileSafePattern(trimmed, '', 'urlPattern');
 }
 
 function parseRuleAction(value: unknown): ParsedValue<ProxyRuleAction> {
@@ -378,16 +441,9 @@ function compileMatchExpression(expr: string, field: string): string | RegExp {
   if (regexLiteral && regexLiteral[1] !== undefined) {
     const source = regexLiteral[1];
     const flags = regexLiteral[2] ?? '';
-    try {
-      return new RegExp(source, flags);
-    } catch (e) {
-      throw new Error(
-        `forwardOptions.${field} is not a valid regex literal: ${
-          e instanceof Error ? e.message : String(e)
-        }`,
-        { cause: e },
-      );
-    }
+    // Caller-supplied source/flags: same ReDoS + flags allow-list + length
+    // guard as urlPattern, surfaced as a classified VALIDATION error.
+    return compileSafePattern(source, flags, `forwardOptions.${field}`);
   }
   return expr;
 }
@@ -873,7 +929,15 @@ export class ProxyHandlers {
   }
 
   async handleProxyStart(args: Record<string, unknown>) {
-    const port = argNumber(args, 'port') || 8080;
+    // 0 keeps the historical "unspecified" meaning; everything else must be a real
+    // port. Without this guard NaN silently became 8080 while Infinity/fractions
+    // reached mockttp as-is, and whatever ended up in this.currentPort was later
+    // interpolated into the adb argv built by handleProxySetupAdbDevice.
+    const requestedPort = argNumber(args, 'port');
+    const port = requestedPort === undefined || requestedPort === 0 ? 8080 : requestedPort;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return ResponseBuilder.error(`port must be an integer between 1 and 65535 (got ${port}).`);
+    }
     const useHttps = argBool(args, 'useHttps') ?? true;
     const capture = argBool(args, 'capture') ?? true;
 
@@ -1117,8 +1181,11 @@ export class ProxyHandlers {
         }),
       });
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      return ResponseBuilder.error(`Failed to add rule: ${message}`);
+      // Hand the error object to R.fail so compileSafePattern's
+      // ToolError('VALIDATION') keeps its `code` on the wire; flattening to a
+      // string here would make a caller-visible validation error look like an
+      // unclassified proxy failure. The prefix preserves the original message.
+      return R.fail(e, 'Failed to add rule: ').mcpError().json();
     }
   }
 

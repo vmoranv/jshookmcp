@@ -103,4 +103,30 @@ describe('StealthInjectionHandlers', () => {
     expect(setRealisticUserAgentMock).toHaveBeenCalledWith(page, 'linux');
     expect(body.platform).toBe('linux');
   });
+
+  // A non-finite maxFonts interpolates into the probe script as `var maxFonts = NaN;`,
+  // which silently disables the enumeration cap.
+  describe('handleBrowserFontFingerprint maxFonts validation', () => {
+    it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+      'rejects a non-finite maxFonts (%s) without evaluating',
+      async (maxFonts) => {
+        const evaluate = vi.fn();
+        const localHandlers = new StealthInjectionHandlers({
+          pageController: { getPage: vi.fn().mockResolvedValue(page), evaluate } as any,
+          getActiveDriver,
+        });
+
+        const body = parseJson<Record<string, unknown>>(
+          await localHandlers.handleBrowserFontFingerprint({ maxFonts }),
+        );
+
+        expect(body.success).toBe(false);
+        // `R.fail(<string>)` in the handler's catch drops ToolError.code, so the
+        // classification is only observable through the VALIDATION message text.
+        expect(String(body.message)).toContain('Invalid maxFonts');
+        expect(String(body.message)).toContain('Expected a finite number');
+        expect(evaluate).not.toHaveBeenCalled();
+      },
+    );
+  });
 });

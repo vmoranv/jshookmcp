@@ -1,6 +1,6 @@
 import type { PageController } from '@server/domains/shared/modules/collector';
 import { StealthScripts } from '@modules/stealth/StealthScripts';
-import { argString, argBool, argNumber } from '@server/domains/shared/parse-args';
+import { argString, argBool, argFiniteNumber } from '@server/domains/shared/parse-args';
 import { FONT_FALLBACK_PROBE_LIST, FONT_LOCAL_ENUMERATE_MAX } from '@src/constants/browser';
 import { createStub } from '@server/domains/shared/capabilities';
 import { CDPTimingProxy } from '@modules/stealth/CDPTimingProxy';
@@ -202,9 +202,9 @@ export class StealthInjectionHandlers {
               'before launching.',
           });
         } catch (err) {
-          return R.fail(
-            `Camoufox fingerprint generation failed: ${err instanceof Error ? err.message : String(err)}`,
-          ).build();
+          // Pass the error object, not a flattened string: `R.fail` reads `code` off it,
+          // and a string would destroy the ToolError classification on the wire.
+          return R.fail(err, 'Camoufox fingerprint generation failed: ').build();
         }
       }
 
@@ -268,9 +268,8 @@ export class StealthInjectionHandlers {
         .merge(result as any)
         .build();
     } catch (err) {
-      return R.fail(
-        `Stealth verification failed: ${err instanceof Error ? err.message : String(err)}`,
-      ).build();
+      // Pass the error object so a ToolError's `code` survives to the response.
+      return R.fail(err, 'Stealth verification failed: ').build();
     }
   }
 
@@ -278,7 +277,7 @@ export class StealthInjectionHandlers {
     try {
       const useLocalFontApi = argBool(args, 'useLocalFontApi', true);
       const spoof = argBool(args, 'spoof', false);
-      const maxFonts = argNumber(args, 'maxFonts', FONT_LOCAL_ENUMERATE_MAX);
+      const maxFonts = argFiniteNumber(args, 'maxFonts', FONT_LOCAL_ENUMERATE_MAX);
 
       const code = buildFontFingerprintScript({
         useLocalFontApi,
@@ -314,9 +313,11 @@ export class StealthInjectionHandlers {
           : 'Set spoof=true to override document.fonts.check and collapse the font fingerprint entropy.',
       });
     } catch (err) {
-      return R.fail(
-        `Font fingerprint failed: ${err instanceof Error ? err.message : String(err)}`,
-      ).build();
+      // Pass the error object, not a flattened string: `argFiniteNumber` throws a
+      // ToolError('VALIDATION') for a non-finite `maxFonts`, and a string would destroy
+      // that classification on the wire — the caller could no longer tell a
+      // user-correctable bad argument from an internal failure.
+      return R.fail(err, 'Font fingerprint failed: ').build();
     }
   }
 

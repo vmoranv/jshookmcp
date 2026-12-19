@@ -196,4 +196,88 @@ describe('FetchStreamHandlers', () => {
     ];
     expect(mon?.enabled).toBe(false);
   });
+
+  // `compileRegex` now enforces MAX_PATTERN_LENGTH (256); an over-long filter
+  // must be rejected before the injection config is built.
+  it('rejects a urlFilter over 256 characters before injecting', async () => {
+    const result = JSON.parse(
+      (
+        await handlers.handleFetchStreamMonitorEnable({
+          action: 'enable',
+          urlFilter: 'a'.repeat(257),
+        })
+      ).content[0]!.text,
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Invalid urlFilter regex');
+    expect(result.error).toContain('exceeds maximum of 256');
+    // Nothing was injected, so the page fetch is still the unpatched original.
+    expect(env.win.__jshookFetchStreamMonitor).toBeUndefined();
+  });
+
+  it('still accepts a legitimate urlFilter at the 256-character boundary', async () => {
+    const result = JSON.parse(
+      (
+        await handlers.handleFetchStreamMonitorEnable({
+          action: 'enable',
+          urlFilter: 'a'.repeat(256),
+        })
+      ).content[0]!.text,
+    );
+
+    expect(result.success).toBe(true);
+  });
+
+  // The Node handler validates the pattern before injecting it, so an
+  // uncompilable `state.urlFilterRaw` should be unreachable — but if it does
+  // reach the page closure, `shouldCapture` must FAIL CLOSED. It used to return
+  // `true`, silently widening to "capture everything".
+  it('captures nothing when state.urlFilterRaw cannot be compiled (fail-closed)', async () => {
+    // Capture the injection closure the handler passes to page.evaluate, then
+    // run it against a fresh window with an uncompilable raw filter — the only
+    // way to reach the defensive `new RegExp` catch inside the page script.
+    const injected: unknown[] = [];
+    env.page.evaluate.mockImplementation(async (pageFunction: unknown) => {
+      injected.push(pageFunction);
+      return { success: true, patched: true, maxEvents: 2000, existingEvents: 0 };
+    });
+    await handlers.handleFetchStreamMonitorEnable({ action: 'enable' });
+
+    const injectionFn = injected.at(-1) as (input: Record<string, unknown>) => unknown;
+    expect(typeof injectionFn).toBe('function');
+
+    const routes = new Map<string, { ct: string; chunks: string[] }>();
+    routes.set('chat', { ct: 'text/event-stream', chunks: ['data: must-not-be-captured\n\n'] });
+    const freshWin: MockWindow = {
+      fetch: async (url: string) => {
+        for (const [key, v] of routes) {
+          if (url.includes(key)) return mockResponse(v.ct, v.chunks);
+        }
+        return mockResponse('text/event-stream', []);
+      },
+    };
+
+    const serialized = `(${String(injectionFn)})`;
+    const fn = runInNewContext(serialized, {
+      window: freshWin,
+      TextDecoder,
+      TextEncoder,
+      Request: globalThis.Request,
+      Response: globalThis.Response,
+    }) as (input: unknown) => unknown;
+
+    const result = fn({
+      maxEvents: 100,
+      // Syntactically invalid: `new RegExp('[unterminated')` throws.
+      urlFilterRaw: '[unterminated',
+    }) as { success: boolean };
+    expect(result.success).toBe(true);
+
+    await freshWin.fetch('https://stream-host/v1/chat');
+    await drain();
+
+    const state = freshWin.__jshookFetchStreamMonitor as { events: unknown[] };
+    expect(state.events).toEqual([]);
+  });
 });

@@ -258,4 +258,35 @@ describe('AntiDebugToolHandlers', () => {
       vi.clearAllMocks();
     });
   });
+
+  describe('non-finite maxDrift rejection', () => {
+    it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+      'handleAntiDebugBypassTiming rejects maxDrift=%s without evaluating',
+      async (maxDrift) => {
+        const res = await handlers.handleAntiDebugBypassTiming({ maxDrift });
+
+        expect(res.isError).toBe(true);
+        // @ts-expect-error
+        expect(res.content[0].text).toContain('"success": false');
+        // @ts-expect-error
+        expect(res.content[0].text).toContain('"code": "VALIDATION"');
+        // @ts-expect-error
+        expect(res.content[0].text).toContain('maxDrift');
+        expect(evaluateWithTimeout).not.toHaveBeenCalled();
+        expect(evaluateOnNewDocumentWithTimeout).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+      'handleAntidebugBypass rejects maxDrift=%s without evaluating',
+      async (maxDrift) => {
+        // maxDrift is parsed before handleSafe, so the rejection escapes.
+        await expect(
+          handlers.handleAntidebugBypass({ types: ['timing'], maxDrift }),
+        ).rejects.toMatchObject({ code: 'VALIDATION' });
+        expect(evaluateWithTimeout).not.toHaveBeenCalled();
+        expect(evaluateOnNewDocumentWithTimeout).not.toHaveBeenCalled();
+      },
+    );
+  });
 });
