@@ -316,21 +316,27 @@ export class ScriptManager {
     const probed = this.cdpSession;
 
     this.ensureSessionPromise = (async () => {
+      let probeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        // Keep the probe timer handle so it can be cleared once the race
-        // settles — a dangling timer would keep the event loop alive until
-        // the 3s timeout fires on an already-healthy session.
-        let probeTimer: ReturnType<typeof setTimeout> | undefined;
+        const probeCommand = probed.send('DOM.getDocument', { depth: 0 });
+        void probeCommand.catch(() => undefined);
         await Promise.race([
-          probed.send('Runtime.evaluate', { expression: '1', returnByValue: true }),
-          new Promise<never>((_, reject) => {
-            probeTimer = setTimeout(() => reject(new Error('session_unreachable')), 3000);
+          probeCommand,
+          new Promise<never>((unusedResolve, reject) => {
+            void unusedResolve;
+            probeTimer = setTimeout(() => {
+              reject(new Error('session_unreachable'));
+            }, 3000);
+            probeTimer.unref();
           }),
-        ]).finally(() => {
-          if (probeTimer) clearTimeout(probeTimer);
-        });
+        ]);
         this.lastHealthProbeAt = Date.now();
-      } catch {
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/DOM\.getDocument.*wasn't found/i.test(message)) {
+          this.lastHealthProbeAt = Date.now();
+          return;
+        }
         logger.warn('ScriptManager CDP session unresponsive (zombie), reinitializing...');
         // Re-check before wiping: another caller may have already rebuilt or
         // replaced the session we probed.
@@ -351,7 +357,14 @@ export class ScriptManager {
         this.indexGeneration++;
         this.scriptChunks.clear();
         this.scriptChunkBytes = 0;
+        await Promise.resolve((probed as { detach?: () => unknown }).detach?.()).catch(
+          () => undefined,
+        );
         await this.init();
+      } finally {
+        if (probeTimer !== undefined) {
+          clearTimeout(probeTimer);
+        }
       }
     })();
 

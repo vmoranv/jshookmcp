@@ -74,6 +74,39 @@ export type { ConsoleMessage, StackFrame, ExceptionInfo } from './ConsoleMonitor
 
 type PlaywrightNetworkMonitorPage = ConstructorParameters<typeof PlaywrightNetworkMonitor>[0];
 
+const SESSION_HEALTH_PROBE_TIMEOUT_MS = 3000;
+const ZOMBIE_DETACH_TIMEOUT_MS = 500;
+
+/**
+ * Detach an unresponsive CDP session on a best-effort basis with a short timeout.
+ *
+ * @param session - CDP session to detach before creating a replacement.
+ */
+async function detachZombieSession(session: { detach?: () => unknown }): Promise<void> {
+  const detachFn = session.detach;
+  if (typeof detachFn !== 'function') {
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const detachPromise = Promise.resolve().then(() => detachFn.call(session));
+    void detachPromise.catch(() => undefined);
+    await Promise.race([
+      detachPromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ZOMBIE_DETACH_TIMEOUT_MS);
+        timer.unref();
+      }),
+    ]);
+  } catch {
+    // Best-effort detach for dead or half-open CDP sockets.
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export class ConsoleMonitor {
   private collector: CodeCollector;
   private cdpSession: CDPSessionLike | null = null;
@@ -313,6 +346,10 @@ export class ConsoleMonitor {
       this.objectCache.clear();
     }
   }
+  /**
+   * Ensure the active CDP or Playwright monitoring session is healthy using a pause-safe protocol probe.
+   * When a zombie CDP session is detected, detaches the dead session and reinitializes monitoring.
+   */
   async ensureSession(): Promise<void> {
     if (this.contextSwitchPending) {
       logger.info('ConsoleMonitor context switched, rebinding on demand...');
@@ -327,29 +364,46 @@ export class ConsoleMonitor {
       return;
     }
 
-    // Pre-flight health check: verify the CDP session is actually responsive.
-    // The session reference may be non-null while the underlying WebSocket is in a
-    // zombie state (half-open / unresponsive) that does NOT fire the 'disconnected'
-    // event. Without this check, cdpSession.send() hangs indefinitely until the
-    // 30s timeout wrapper fires.
     if (this.cdpSession) {
+      const probed = this.cdpSession;
+      const wasManaged = this.usingManagedTargetSession;
+      let probeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        // Use a short 3s timeout — if Runtime.enable doesn't respond quickly,
-        // the session is zombie and must be reinitialized.
+        const probeCommand = probed.send('DOM.getDocument', { depth: 0 });
+        void probeCommand.catch(() => undefined);
         await Promise.race([
-          this.cdpSession.send('Runtime.evaluate', { expression: '1', returnByValue: true }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('session_unreachable')), 3000),
-          ),
+          probeCommand,
+          new Promise<never>((unusedResolve, reject) => {
+            void unusedResolve;
+            probeTimer = setTimeout(() => {
+              reject(new Error('session_unreachable'));
+            }, SESSION_HEALTH_PROBE_TIMEOUT_MS);
+            probeTimer.unref();
+          }),
         ]);
-        return; // Session is healthy
-      } catch {
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/DOM\.getDocument.*wasn't found/i.test(message)) {
+          // Worker targets lack a DOM agent; receiving this protocol response proves the socket is live.
+          return;
+        }
         logger.warn('ConsoleMonitor CDP session unresponsive (zombie), reinitializing...');
+        if (this.cdpSession !== probed) {
+          return;
+        }
         this.cdpSession = null;
         this.networkMonitor = null;
         this.fetchInterceptor = null;
         this.usingManagedTargetSession = false;
+        if (!wasManaged) {
+          await detachZombieSession(probed);
+        }
         await this.enable(this.lastEnableOptions);
+      } finally {
+        if (probeTimer !== undefined) {
+          clearTimeout(probeTimer);
+        }
       }
     }
   }

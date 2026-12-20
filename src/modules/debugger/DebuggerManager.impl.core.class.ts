@@ -122,11 +122,45 @@ export interface ObjectPropertyInfo {
   description?: string;
 }
 
+const SESSION_HEALTH_PROBE_TIMEOUT_MS = 3000;
+const ZOMBIE_DETACH_TIMEOUT_MS = 500;
+
+/**
+ * Detach an unresponsive CDP session on a best-effort basis without blocking indefinitely on a dead socket.
+ *
+ * @param session - CDP session to detach before rebuilding.
+ */
+async function detachZombieSession(session: { detach?: () => unknown }): Promise<void> {
+  const detachFn = session.detach;
+  if (typeof detachFn !== 'function') {
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const detachPromise = Promise.resolve().then(() => detachFn.call(session));
+    void detachPromise.catch(() => undefined);
+    await Promise.race([
+      detachPromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ZOMBIE_DETACH_TIMEOUT_MS);
+        timer.unref();
+      }),
+    ]);
+  } catch {
+    // Best-effort detach before recreating session.
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export class DebuggerManager {
   private collector: CodeCollector;
   private cdpSession: CDPSession | null = null;
   private enabled = false;
   private initPromise?: Promise<void>;
+  private ensureSessionPromise?: Promise<void>;
 
   private breakpoints: Map<string, BreakpointInfo> = new Map();
 
@@ -221,31 +255,37 @@ export class DebuggerManager {
   private async doInit(): Promise<void> {
     try {
       const page = await this.collector.getActivePage();
-      this.cdpSession = await page.createCDPSession();
+      const session = await page.createCDPSession();
+      this.cdpSession = session;
 
       // Setup session disconnect handler for auto-reconnect
-      this.cdpSession.on('disconnected', () => {
+      session.on('disconnected', () => {
+        if (this.cdpSession !== session) {
+          return;
+        }
         logger.warn('CDP session disconnected, marking as disabled');
         this.enabled = false;
         this.cdpSession = null;
+        this.pausedState = null;
+        this.pausedResolvers = [];
         this.advancedFeatureSession = null;
         this.xhrManager = null;
         this.eventManager = null;
         this.blackboxManager = null;
       });
 
-      await this.cdpSession.send('Debugger.enable');
+      await session.send('Debugger.enable');
       this.enabled = true;
 
       this.pausedListener = (params: unknown) => this.handlePaused(params);
       this.resumedListener = () => this.handleResumed();
       this.breakpointResolvedListener = (params: unknown) => this.handleBreakpointResolved(params);
 
-      this.cdpSession.on('Debugger.paused', this.pausedListener);
+      session.on('Debugger.paused', this.pausedListener);
 
-      this.cdpSession.on('Debugger.resumed', this.resumedListener);
+      session.on('Debugger.resumed', this.resumedListener);
 
-      this.cdpSession.on('Debugger.breakpointResolved', this.breakpointResolvedListener);
+      session.on('Debugger.breakpointResolved', this.breakpointResolvedListener);
 
       logger.info('Debugger enabled successfully');
     } catch (error) {
@@ -255,9 +295,8 @@ export class DebuggerManager {
   }
 
   /**
-   * Ensure CDP session is active, with zombie detection.
-   * If the session reference is non-null but unresponsive (e.g. after
-   * browser reattach swapped the underlying WebSocket), reset and reinit.
+   * Ensure CDP session is active using a pause-safe protocol probe (`DOM.getDocument`).
+   * If the session reference is non-null but unresponsive, detach the old session and reinitialize.
    */
   async ensureSession(): Promise<void> {
     if (!this.enabled || !this.cdpSession) {
@@ -265,32 +304,58 @@ export class DebuggerManager {
       await this.init();
       return;
     }
+    if (this.ensureSessionPromise) {
+      await this.ensureSessionPromise;
+      return;
+    }
     const probed = this.cdpSession;
 
-    // Zombie detection: verify the CDP session actually responds
-    try {
-      await Promise.race([
-        this.cdpSession.send('Runtime.evaluate', { expression: '1', returnByValue: true }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('session_unreachable')), 3000),
-        ),
-      ]);
-      return; // Session is healthy
-    } catch {
-      logger.warn('Debugger CDP session unresponsive (zombie), reinitializing...');
-      // A concurrent caller may already have replaced the session we probed —
-      // only wipe what we probed, or we'd kill the freshly-rebuilt session.
-      if (this.cdpSession !== probed) {
-        return;
+    this.ensureSessionPromise = (async () => {
+      let probeTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const probeCommand = probed.send('DOM.getDocument', { depth: 0 });
+        void probeCommand.catch(() => undefined);
+        await Promise.race([
+          probeCommand,
+          new Promise<never>((unusedResolve, reject) => {
+            void unusedResolve;
+            probeTimer = setTimeout(() => {
+              reject(new Error('session_unreachable'));
+            }, SESSION_HEALTH_PROBE_TIMEOUT_MS);
+            probeTimer.unref();
+          }),
+        ]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/DOM\.getDocument.*wasn't found/i.test(message)) {
+          return;
+        }
+        logger.warn('Debugger CDP session unresponsive (zombie), reinitializing...');
+        if (this.cdpSession !== probed) {
+          return;
+        }
+        this.enabled = false;
+        this.cdpSession = null;
+        this.pausedState = null;
+        this.pausedResolvers = [];
+        this.advancedFeatureSession = null;
+        this.xhrManager = null;
+        this.eventManager = null;
+        this.blackboxManager = null;
+        this.watchManager = null;
+        await detachZombieSession(probed);
+        await this.init();
+      } finally {
+        if (probeTimer !== undefined) {
+          clearTimeout(probeTimer);
+        }
       }
-      this.enabled = false;
-      this.cdpSession = null;
-      this.advancedFeatureSession = null;
-      this.xhrManager = null;
-      this.eventManager = null;
-      this.blackboxManager = null;
-      this.watchManager = null;
-      await this.init();
+    })();
+
+    try {
+      await this.ensureSessionPromise;
+    } finally {
+      this.ensureSessionPromise = undefined;
     }
   }
 

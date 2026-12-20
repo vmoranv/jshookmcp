@@ -1,5 +1,8 @@
-import type { Page } from 'rebrowser-puppeteer-core';
+import type { CDPSession, Page } from 'rebrowser-puppeteer-core';
 import { setTimeout as asyncSetTimeout } from 'node:timers/promises';
+
+const DEFAULT_CDP_OPERATION_TIMEOUT_MS = 30_000;
+const DEFAULT_HEALTH_PROBE_TIMEOUT_MS = 500;
 
 /**
  * Unified CDP timeout guard for PageController operations.
@@ -7,7 +10,7 @@ import { setTimeout as asyncSetTimeout } from 'node:timers/promises';
  * with pre-flight health checks and hard timeouts.
  */
 export class PageCDPTimeoutGuard {
-  private readonly defaultTimeoutMs = 30000;
+  private readonly defaultTimeoutMs = DEFAULT_CDP_OPERATION_TIMEOUT_MS;
 
   /**
    * Race `promise` against a timer, clearing the timer on every outcome so the
@@ -148,46 +151,38 @@ const HEALTH_PROBE_THROTTLE_MS = 1000;
 /** Last successful probe time per page; a WeakMap so closed pages are collected. */
 const lastHealthProbeAt = new WeakMap<Page, number>();
 
-/**
- * Pre-flight CDP health check (standalone form).
- *
- * Same behaviour as {@link PageCDPTimeoutGuard.checkPageCDPHealth}, exposed as
- * a plain function so callers that already hold a Page — PageController's
- * evaluate wrappers — do not need to instantiate the guard.
- */
-export async function checkPageCDPHealth(page: Page, timeoutMs = 500): Promise<void> {
-  // Throttle like ScriptManager.ensureCdpSession(): stamp BEFORE probing so a
-  // concurrent burst shares one probe, and clear the stamp on failure so a
-  // failing page is re-probed on every call instead of being trusted.
-  const now = Date.now();
-  const last = lastHealthProbeAt.get(page);
-  if (last !== undefined && now - last < HEALTH_PROBE_THROTTLE_MS) {
-    return;
-  }
-  lastHealthProbeAt.set(page, now);
+/** Single-flight in-progress probe per page so concurrent callers share the live check. */
+const inFlightHealthProbes = new WeakMap<Page, Promise<void>>();
 
-  // Use AbortSignal-based timeout so the interrupt is truly async at the node level.
+/**
+ * Execute one pause-safe protocol-level CDP health probe for a Puppeteer Page.
+ *
+ * @param page - Puppeteer Page to probe.
+ * @param timeoutMs - Maximum duration in milliseconds before treating the session as unreachable.
+ */
+async function runPageCDPHealthProbe(page: Page, timeoutMs: number): Promise<void> {
   const ac = new AbortController();
-  const timer = asyncSetTimeout(timeoutMs, undefined, { signal: ac.signal }).then(() => {
-    throw new Error('cdp_unreachable');
-  });
-  let cdp: import('rebrowser-puppeteer-core').CDPSession | null = null;
-  const createPromise = page.createCDPSession();
+  let cdp: CDPSession | null = null;
+  let createPromise: Promise<CDPSession> | null = null;
   try {
-    cdp = await Promise.race([createPromise, timer as unknown as Promise<never>]);
-    await Promise.race([
-      cdp.send('Runtime.evaluate', { expression: '1', returnByValue: true }),
-      timer as unknown as Promise<never>,
-    ]);
+    const timer = asyncSetTimeout(timeoutMs, undefined, { signal: ac.signal }).then((): never => {
+      throw new Error('cdp_unreachable');
+    });
+    void timer.catch(() => undefined);
+
+    createPromise = page.createCDPSession();
+    cdp = await Promise.race([createPromise, timer]);
+    const probeCommand = cdp.send('DOM.getDocument', { depth: 0 });
+    void probeCommand.catch(() => undefined);
+    await Promise.race([probeCommand, timer]);
+    lastHealthProbeAt.set(page, Date.now());
   } catch (err) {
-    // Never trust a failed probe: drop the stamp so the next call probes again
-    // and a page that just died is not silently skipped.
     lastHealthProbeAt.delete(page);
-    if (!cdp) {
+    if (!cdp && createPromise) {
       // We gave up before createCDPSession() settled: if it resolves later, the
       // native session must be detached or every health check leaks one.
       void createPromise
-        .then((orphan) => orphan.detach().catch(() => undefined))
+        .then((orphan) => Promise.resolve(orphan.detach?.()).catch(() => undefined))
         .catch(() => undefined);
     }
     const msg = err instanceof Error ? err.message : String(err);
@@ -203,11 +198,41 @@ export async function checkPageCDPHealth(page: Page, timeoutMs = 500): Promise<v
   } finally {
     ac.abort();
     if (cdp) {
-      try {
-        await cdp.detach();
-      } catch {
-        // Best-effort detach — session may already be closed
-      }
+      await Promise.resolve(cdp.detach?.()).catch(() => undefined);
     }
   }
+}
+
+/**
+ * Pre-flight CDP health check (standalone form).
+ *
+ * Uses a pause-safe protocol probe (`DOM.getDocument` with `depth: 0`) and shares
+ * an in-flight single-flight promise per page so concurrent requests never skip a
+ * zombie target check while a probe is still running.
+ *
+ * @param page - Puppeteer Page to validate.
+ * @param timeoutMs - Probe timeout in milliseconds.
+ */
+export async function checkPageCDPHealth(
+  page: Page,
+  timeoutMs = DEFAULT_HEALTH_PROBE_TIMEOUT_MS,
+): Promise<void> {
+  const now = Date.now();
+  const last = lastHealthProbeAt.get(page);
+  if (last !== undefined && now - last < HEALTH_PROBE_THROTTLE_MS) {
+    return;
+  }
+
+  const existing = inFlightHealthProbes.get(page);
+  if (existing) {
+    return existing;
+  }
+
+  const probePromise = runPageCDPHealthProbe(page, timeoutMs).finally(() => {
+    if (inFlightHealthProbes.get(page) === probePromise) {
+      inFlightHealthProbes.delete(page);
+    }
+  });
+  inFlightHealthProbes.set(page, probePromise);
+  return probePromise;
 }
