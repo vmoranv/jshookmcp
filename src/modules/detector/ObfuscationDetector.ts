@@ -3,8 +3,34 @@ import { logger } from '@utils/logger';
 import { JSVMPDeobfuscator } from '@modules/deobfuscator/JSVMPDeobfuscator';
 
 /**
+ * Maximum source length (64 KiB) inlined into `toolRecommendations[].suggestedArgs.code`.
+ * Larger inputs omit the raw source to prevent duplicating multi-megabyte bundles in results.
+ */
+export const MAX_INLINE_SUGGESTED_CODE_CHARS = 64 * 1024;
+
+/** Minimum interior character span for an embedded WASM bytecode `Uint8Array([...])`. */
+const WASM_LARGE_ARRAY_MIN_CHARS = 8_000;
+
+/** Minimum total file size before a generic numeric array counts as embedded WASM bytecode. */
+const WASM_LARGE_FILE_MIN_CHARS = 12_000;
+
+/** Character sample length scanned when testing for JSFuck-only syntax. */
+const JSFUCK_SAMPLE_MAX_CHARS = 1_000;
+
+/** Bounded lookahead window (chars) for two-part structural heuristics to avoid ReDoS. */
+const MAX_PATTERN_WINDOW_CHARS = 16_384;
+
+/** Maximum start-marker occurrences inspected per bounded two-part heuristic. */
+const MAX_PATTERN_START_CHECKS = 64;
+
+/**
  * Count regex hits, bailing out as soon as `threshold` is exceeded. `match`
  * with a /g regex materialises every hit just to answer a boolean.
+ *
+ * @param code - Source text to scan.
+ * @param regex - Global regular expression to execute.
+ * @param threshold - Exclusive count threshold.
+ * @returns `true` if the regex matches strictly more than `threshold` times.
  */
 function exceedsMatchThreshold(code: string, regex: RegExp, threshold: number): boolean {
   let count = 0;
@@ -12,6 +38,58 @@ function exceedsMatchThreshold(code: string, regex: RegExp, threshold: number): 
     if (++count > threshold) return true;
   }
   return false;
+}
+
+/**
+ * Check whether `endRe` appears within `maxWindowChars` after a match of `startRe`
+ * without using unbounded `[\s\S]*?` backtracking across large files.
+ *
+ * @param code - Source text to inspect.
+ * @param startRe - Global regular expression matching the opening marker.
+ * @param endRe - Regular expression matching the follow-up marker inside the window.
+ * @param maxWindowChars - Maximum distance (in characters) to search after each start hit.
+ * @returns `true` if a bounded pair is found within the check limit.
+ */
+function hasBoundedSequence(
+  code: string,
+  startRe: RegExp,
+  endRe: RegExp,
+  maxWindowChars: number = MAX_PATTERN_WINDOW_CHARS,
+): boolean {
+  let checks = 0;
+  for (let m = startRe.exec(code); m !== null; m = startRe.exec(code)) {
+    const startIdx = m.index + m[0].length;
+    const windowSlice = code.slice(startIdx, startIdx + maxWindowChars);
+    if (endRe.test(windowSlice)) {
+      return true;
+    }
+    if (++checks >= MAX_PATTERN_START_CHECKS) {
+      break;
+    }
+  }
+  return false;
+}
+
+/**
+ * Build `suggestedArgs` for code-bearing tool recommendations, omitting raw source
+ * above `MAX_INLINE_SUGGESTED_CODE_CHARS` to avoid duplicating multi-MB bundles.
+ *
+ * @param code - Analyzed JavaScript source string.
+ * @param extraArgs - Additional tool-specific arguments to include.
+ * @returns Suggested arguments payload with either inline `code` or omission metadata.
+ */
+function buildCodeSuggestedArgs(
+  code: string,
+  extraArgs?: Record<string, unknown>,
+): Record<string, unknown> {
+  if (code.length <= MAX_INLINE_SUGGESTED_CODE_CHARS) {
+    return { code, ...extraArgs };
+  }
+  return {
+    codeOmitted: true,
+    codeLength: code.length,
+    ...extraArgs,
+  };
 }
 
 export interface DetectionResult {
@@ -339,7 +417,7 @@ export class ObfuscationDetector {
       addRecommendation(
         'webcrack_unpack',
         'Bundle or wrapper markers detected; unpacking modules is likely the highest-value first step.',
-        { code, unpack: true, unminify: true },
+        buildCodeSuggestedArgs(code, { unpack: true, unminify: true }),
       );
     }
 
@@ -351,7 +429,7 @@ export class ObfuscationDetector {
           'cleanup is recommended here — do not expect unpack=true to split this into modules. ' +
           'Note: Bun.build with target:"browser" produces the same helper names; this signal alone ' +
           'cannot distinguish the two.',
-        { code, engine: 'webcrack', unpack: false, unminify: true },
+        buildCodeSuggestedArgs(code, { engine: 'webcrack', unpack: false, unminify: true }),
       );
     }
 
@@ -360,7 +438,7 @@ export class ObfuscationDetector {
         'deobfuscate',
         'Bun bundler pragma/API detected alongside esbuild-family helpers; webcrack does not support ' +
           'Bun.build module-boundary recovery, so only unminify formatting cleanup is recommended here.',
-        { code, engine: 'webcrack', unpack: false, unminify: true },
+        buildCodeSuggestedArgs(code, { engine: 'webcrack', unpack: false, unminify: true }),
       );
     }
 
@@ -379,7 +457,7 @@ export class ObfuscationDetector {
       addRecommendation(
         'deobfuscate',
         'Static cleanup is likely sufficient; start with the standard webcrack-backed deobfuscation path.',
-        { code, unminify: true },
+        buildCodeSuggestedArgs(code, { unminify: true }),
       );
     }
 
@@ -401,7 +479,7 @@ export class ObfuscationDetector {
       addRecommendation(
         'deobfuscate',
         'Complex protections detected; use the advanced webcrack-backed flow for deeper cleanup.',
-        { code, engine: 'webcrack', detectOnly: false, unminify: true },
+        buildCodeSuggestedArgs(code, { engine: 'webcrack', detectOnly: false, unminify: true }),
       );
     }
 
@@ -417,7 +495,7 @@ export class ObfuscationDetector {
       addRecommendation(
         'deobfuscate',
         'No strong signature matched; start with the standard webcrack-backed path.',
-        { code },
+        buildCodeSuggestedArgs(code),
       );
     }
 
@@ -515,15 +593,31 @@ export class ObfuscationDetector {
     return exceedsMatchThreshold(code, /\b[a-z]\b/g, 50);
   }
 
+  private hasVmNumericBytecodeArray(code: string): boolean {
+    const declRe = /var\s+\w+\s*=\s*\[([^\]]+)\]/gi;
+    let match = declRe.exec(code);
+    while (match !== null) {
+      const body = match.at(1);
+      if (body) {
+        const items = body.split(',');
+        if (items.length >= 11 && items.every((item) => /^\s*\d+\s*$/.test(item))) {
+          return true;
+        }
+      }
+      match = declRe.exec(code);
+    }
+    return false;
+  }
+
   private detectVMProtection(code: string): boolean {
-    const vmPatterns = [
-      /while\s*\(\s*true\s*\)\s*\{[\s\S]*?switch\s*\(/i,
-      /var\s+\w+\s*=\s*\[\s*\d+(?:\s*,\s*\d+){10,}\s*\]/i,
-      /\w+\[pc\+\+\]/i,
-      /stack\.push|stack\.pop/i,
+    const signals = [
+      hasBoundedSequence(code, /while\s*\(\s*true\s*\)\s*\{/gi, /switch\s*\(/i),
+      this.hasVmNumericBytecodeArray(code),
+      /\w+\[pc\+\+\]/i.test(code),
+      /stack\.push|stack\.pop/i.test(code),
     ];
 
-    return vmPatterns.filter((p) => p.test(code)).length >= 2;
+    return signals.filter(Boolean).length >= 2;
   }
 
   /**
@@ -540,19 +634,21 @@ export class ObfuscationDetector {
       /\[\s*0\s*,\s*97\s*,\s*115\s*,\s*109\b/.test(code) || // new Uint8Array([0,97,115,109,...])
       /\\x00\\x61\\x73\\x6d/.test(code) || // "\x00\x61\x73\x6d"
       /0x6d736100|0x0061736d/i.test(code); // magic as a 32-bit word (LE/BE)
-    // The {8000,} quantifier over [\s\S] backtracks across the whole file when a
-    // `new Uint8Array([` has no closing bracket nearby. Locate the cheap prefix
-    // first, then bound the work to one indexOf for a closing bracket.
+    // Locate the array's own closing `]` rather than skipping 8000 chars ahead
+    // so a small `new Uint8Array([1,2])` never matches a distant `]`.
     let hasLargeBytecode = false;
     const arrayStart = /new\s+Uint8Array\s*\(\s*\[/g;
     for (let m = arrayStart.exec(code); m !== null; m = arrayStart.exec(code)) {
-      if (code.indexOf(']', m.index + m[0].length + 8000) !== -1) {
+      const bodyStart = m.index + m[0].length;
+      const closeIdx = code.indexOf(']', bodyStart);
+      if (closeIdx !== -1 && closeIdx - bodyStart >= WASM_LARGE_ARRAY_MIN_CHARS) {
         hasLargeBytecode = true;
         break;
       }
     }
     hasLargeBytecode =
-      hasLargeBytecode || (/\[\s*(?:0x[0-9a-fA-F]+|\d+)\s*,/.test(code) && code.length > 12000);
+      hasLargeBytecode ||
+      (/\[\s*(?:0x[0-9a-fA-F]+|\d+)\s*,/.test(code) && code.length > WASM_LARGE_FILE_MIN_CHARS);
     return hasWasmMagic || hasLargeBytecode;
   }
 
@@ -562,13 +658,16 @@ export class ObfuscationDetector {
   }
 
   private detectControlFlowFlattening(code: string): boolean {
-    return /while\s*\(\s*!!\s*\[\s*\]\s*\)\s*\{[\s\S]*?switch\s*\(/i.test(code);
+    return hasBoundedSequence(code, /while\s*\(\s*!!\s*\[\s*\]\s*\)\s*\{/gi, /switch\s*\(/i);
   }
 
   private detectStringArrayRotation(code: string): boolean {
     return (
-      /var\s+\w+\s*=\s*\[.*?\];[\s\S]*?\(\s*function\s*\(\s*\w+,\s*\w+\s*\)/i.test(code) &&
-      /\w+\s*=\s*\w+\s*\+\s*0x[0-9a-f]+/i.test(code)
+      hasBoundedSequence(
+        code,
+        /var\s+\w+\s*=\s*\[[^\]]*\];/gi,
+        /\(\s*function\s*\(\s*\w+,\s*\w+\s*\)/i,
+      ) && /\w+\s*=\s*\w+\s*\+\s*0x[0-9a-f]+/i.test(code)
     );
   }
 
@@ -583,8 +682,12 @@ export class ObfuscationDetector {
   }
 
   private detectJSFuck(code: string): boolean {
+    const sample = code.substring(0, JSFUCK_SAMPLE_MAX_CHARS);
+    if (sample.trim().length === 0) {
+      return false;
+    }
     const jsfuckChars = /^[[\]()!+\s]+$/;
-    return jsfuckChars.test(code.substring(0, 1000));
+    return jsfuckChars.test(sample);
   }
 
   private detectAAEncode(code: string): boolean {
@@ -624,7 +727,7 @@ export class ObfuscationDetector {
 
     if (
       /while\s*\(\s*!!\s*\[\s*\]\s*\)/.test(code) ||
-      /while\s*\(\s*true\s*\)\s*{[\s\S]*?switch/.test(code)
+      hasBoundedSequence(code, /while\s*\(\s*true\s*\)\s*\{/g, /switch/)
     ) {
       score += 3;
     }
@@ -633,7 +736,13 @@ export class ObfuscationDetector {
       score += 2;
     }
 
-    if (/function\s+\w+\s*\([^)]*\)\s*{[\s\S]*?charCodeAt[\s\S]*?fromCharCode/.test(code)) {
+    if (
+      hasBoundedSequence(
+        code,
+        /function\s+\w+\s*\([^)]*\)\s*\{/g,
+        /charCodeAt[\s\S]{0,2048}fromCharCode/,
+      )
+    ) {
       score += 2;
     }
 
