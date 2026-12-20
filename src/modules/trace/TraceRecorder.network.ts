@@ -33,6 +33,7 @@ interface TraceNetworkCaptureCounts {
 // Locally defined (matches NetworkMonitor's 500-entry cap) — the finished row
 // stays readable in SQLite, only the in-memory mirror is bounded.
 const MAX_TRACKED_RESOURCES = 500;
+const MAX_TRACKED_REQUEST_KEYS = 4096;
 
 export class TraceNetworkCapture {
   private readonly deps: TraceNetworkCaptureDeps;
@@ -139,7 +140,24 @@ export class TraceNetworkCapture {
     }
   }
 
+  /**
+   * Handle `Network.requestWillBeSent`, finalizing and persisting any superseded redirect or reused-ID hop
+   * so prior hop rows receive `redirectResponse` metadata and `finishedWallTime` for bounded eviction.
+   *
+   * @param requestId - Raw CDP network request identifier.
+   * @param params - CDP `Network.requestWillBeSent` event payload.
+   * @param timing - Extracted wall and monotonic timestamps.
+   */
   private handleRequestWillBeSent(requestId: string, params: unknown, timing: EventTiming): void {
+    const previousTracked = this.requestKeys.get(requestId);
+    const redirectResponse =
+      isObjectRecord(params) && isObjectRecord(params['redirectResponse'])
+        ? params['redirectResponse']
+        : null;
+    if (previousTracked) {
+      this.finalizePreviousHop(previousTracked.key, redirectResponse, timing);
+    }
+
     const key = this.resolveKeyForNewRequest(requestId);
     const resource = this.getOrCreateResource(key, true);
     const request =
@@ -159,6 +177,60 @@ export class TraceNetworkCapture {
     resource.startedMonotonicTime = timing.monotonicTime ?? resource.startedMonotonicTime;
 
     this.syncResource(resource);
+    this.evictIfOverCap();
+  }
+
+  /**
+   * Write redirect response fields and completion timestamps onto a superseded hop before deriving `<id>#<hop>`.
+   *
+   * @param previousKey - Derived storage key of the prior hop.
+   * @param redirectResponse - Optional CDP `redirectResponse` payload attached to the next hop.
+   * @param timing - Wall and monotonic timing of the redirect transition.
+   */
+  private finalizePreviousHop(
+    previousKey: string,
+    redirectResponse: Record<string, unknown> | null,
+    timing: EventTiming,
+  ): void {
+    const previousResource =
+      this.resources.get(previousKey) ??
+      (redirectResponse ? (this.deps.getDb()?.getNetworkResource(previousKey) ?? null) : null);
+    // An already-finished request (which received loadingFinished/loadingFailed) is final
+    // and must never have its recorded status clobbered when Chromium later reuses requestId.
+    if (!previousResource || previousResource.finishedWallTime !== null) {
+      return;
+    }
+
+    if (redirectResponse) {
+      previousResource.url = previousResource.url ?? asString(redirectResponse['url']);
+      previousResource.status =
+        previousResource.status ?? asFiniteNumber(redirectResponse['status']);
+      previousResource.statusText =
+        previousResource.statusText ?? asString(redirectResponse['statusText']);
+      if (previousResource.responseHeaders === '{}') {
+        previousResource.responseHeaders = JSON.stringify(redirectResponse['headers'] ?? {});
+      }
+      previousResource.mimeType =
+        previousResource.mimeType ?? asString(redirectResponse['mimeType']);
+      previousResource.protocol =
+        previousResource.protocol ?? asString(redirectResponse['protocol']);
+      previousResource.remoteAddress =
+        previousResource.remoteAddress ?? extractRemoteAddress(redirectResponse);
+      previousResource.fromDiskCache =
+        previousResource.fromDiskCache || Boolean(redirectResponse['fromDiskCache']);
+      previousResource.fromServiceWorker =
+        previousResource.fromServiceWorker || Boolean(redirectResponse['fromServiceWorker']);
+      previousResource.responseWallTime =
+        previousResource.responseWallTime ?? timing.wallTime ?? timing.timestamp;
+      previousResource.responseMonotonicTime =
+        previousResource.responseMonotonicTime ?? timing.monotonicTime;
+    }
+
+    previousResource.finishedWallTime = timing.wallTime ?? timing.timestamp;
+    previousResource.finishedMonotonicTime =
+      timing.monotonicTime ?? previousResource.finishedMonotonicTime;
+
+    this.syncResource(previousResource);
   }
 
   private handleRequestServedFromCache(requestId: string): void {
@@ -286,9 +358,18 @@ export class TraceNetworkCapture {
       let evicted = false;
       for (const [key, resource] of this.resources) {
         if (this.pendingCaptures.has(key)) continue;
-        // A finished resource is final; an unfinished one may still receive
-        // events that would recreate it with lost counters.
         if (resource.finishedWallTime === null) continue;
+        this.resources.delete(key);
+        evicted = true;
+        break;
+      }
+      if (evicted) continue;
+
+      // Fallback when more than MAX_TRACKED_RESOURCES unfinished requests accumulate
+      // without terminal events: persist and evict the oldest non-pending entry.
+      for (const [key, resource] of this.resources) {
+        if (this.pendingCaptures.has(key)) continue;
+        this.syncResource(resource);
         this.resources.delete(key);
         evicted = true;
         break;
@@ -367,7 +448,11 @@ export class TraceNetworkCapture {
 
       if (resource.bodyTruncated) {
         resource.bodyCaptureState = 'truncated';
-        resource.bodyInline = rawResult.body.slice(0, this.options.inlineBodyBytes);
+        // Copy through Buffer to sever V8 SlicedString retention of multi-MB rawResult.body
+        resource.bodyInline = Buffer.from(
+          rawResult.body.slice(0, this.options.inlineBodyBytes),
+          'utf-8',
+        ).toString('utf-8');
         resource.bodyArtifactPath = null;
         resource.bodyError = `Body exceeded configured maxBodyBytes (${this.options.maxBodyBytes})`;
       } else if (resource.bodySize <= this.options.inlineBodyBytes) {
@@ -417,6 +502,9 @@ export class TraceNetworkCapture {
   private resolveKey(requestId: string): { key: string; fresh: boolean } {
     const tracked = this.requestKeys.get(requestId);
     if (tracked) {
+      // Refresh LRU position so active request IDs are retained over retired ones
+      this.requestKeys.delete(requestId);
+      this.requestKeys.set(requestId, tracked);
       return { key: tracked.key, fresh: false };
     }
     return { key: this.deriveNextKey(requestId), fresh: true };
@@ -437,11 +525,34 @@ export class TraceNetworkCapture {
   private deriveNextKey(requestId: string): string {
     const tracked = this.requestKeys.get(requestId);
     const hop = tracked ? tracked.hop + 1 : 0;
-    // Hop 0 keeps the bare CDP id so existing lookups keep working; later hops
-    // get a derived key so their rows never collide with the first hop's.
     const key = hop === 0 ? requestId : `${requestId}#${hop}`;
+    if (tracked) {
+      this.requestKeys.delete(requestId);
+    }
     this.requestKeys.set(requestId, { key, hop });
+    this.evictRequestKeysIfOverCap();
     return key;
+  }
+
+  /**
+   * Bound `requestKeys` to `MAX_TRACKED_REQUEST_KEYS` using FIFO/LRU eviction,
+   * skipping entries whose derived key still has an active async body/stream capture.
+   */
+  private evictRequestKeysIfOverCap(): void {
+    while (this.requestKeys.size > MAX_TRACKED_REQUEST_KEYS) {
+      let evicted = false;
+      for (const [rawId, entry] of this.requestKeys) {
+        if (this.pendingCaptures.has(entry.key)) continue;
+        this.requestKeys.delete(rawId);
+        evicted = true;
+        break;
+      }
+      if (evicted) continue;
+
+      const oldestKey = this.requestKeys.keys().next().value as string | undefined;
+      if (oldestKey === undefined) return;
+      this.requestKeys.delete(oldestKey);
+    }
   }
 
   private getOrCreateResource(key: string, fresh: boolean): NetworkTraceResource {
