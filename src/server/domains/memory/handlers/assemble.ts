@@ -323,16 +323,25 @@ function parseUint64Immediate(literal: string): bigint {
  */
 function normalizeBaseAddress(address?: number | bigint | string): bigint {
   if (address === undefined) return 0n;
-  if (typeof address === 'bigint') return address;
+  if (typeof address === 'bigint') {
+    if (address < 0n || address > MAX_UINT64) {
+      throw new Error(`${TOOL_NAME}: base address out of 64-bit range: ${address}`);
+    }
+    return address;
+  }
   if (typeof address === 'number') {
-    if (!Number.isFinite(address) || address < 0) {
+    if (!Number.isFinite(address) || address < 0 || address > Number.MAX_SAFE_INTEGER) {
       throw new Error(`${TOOL_NAME}: invalid base address: ${String(address)}`);
     }
     return BigInt(Math.trunc(address));
   }
+  // Unprefixed strings are decimal; only 0x/0X-prefixed strings are hexadecimal.
   const trimmed = address.trim();
-  const normalizedHex = /^0x/i.test(trimmed) ? trimmed : `0x${trimmed}`;
-  return parseUint64Immediate(normalizedHex);
+  if (/^0x/i.test(trimmed)) return parseUint64Immediate(trimmed);
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${TOOL_NAME}: invalid base address: ${JSON.stringify(address)}`);
+  }
+  return parseUint64Immediate(trimmed);
 }
 
 /** Write a 64-bit little-endian value into a byte array (mutates array). */

@@ -146,6 +146,25 @@ describe('assembleAsm (fallback engine)', () => {
       expect(result.bytes).toEqual([0xc2, 0x10, 0x00]);
     });
   });
+
+  describe('forced fallback engine', () => {
+    it('uses the fallback table when koffi/keystone is unavailable', async () => {
+      vi.resetModules();
+      vi.doMock('koffi', () => {
+        throw new Error('keystone unavailable for test');
+      });
+      try {
+        const { assembleAsm: freshAssemble } =
+          await import('../../../../../src/server/domains/memory/handlers/assemble');
+        const result = await freshAssemble('mov r12, 0x1122334455667788');
+        expect(result.engine).toBe('fallback');
+        expect(result.bytes).toEqual([0x49, 0xbc, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+      } finally {
+        vi.doUnmock('koffi');
+        vi.resetModules();
+      }
+    });
+  });
 });
 
 describe('AssembleHandlers (handler-level)', () => {
@@ -285,6 +304,60 @@ describe('AssembleHandlers (handler-level)', () => {
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({ operation: 'assemble_at', result: 'success', pid: 1234 }),
     );
+  });
+
+  it('passes normalized 64-bit base addresses to Keystone and parses unprefixed strings as decimal', async () => {
+    vi.resetModules();
+    const addresses: Array<number | bigint> = [];
+    vi.doMock('koffi', () => ({
+      default: {
+        load: () => ({
+          ks_open: () => 1,
+          ks_asm: (_ks: number, _code: string, address: number | bigint) => {
+            addresses.push(address);
+            return { encoding: Uint8Array.from([0x90]), count: 1, size: 1 };
+          },
+          ks_close: () => {},
+          ks_errno: () => 0,
+          ks_strerror: () => '',
+          ks_free: () => {},
+        }),
+      },
+    }));
+    try {
+      const { AssembleHandlers: FreshHandlers } =
+        await import('../../../../../src/server/domains/memory/handlers/assemble');
+      handlers = new FreshHandlers();
+      const assemble = (args: Record<string, unknown>) =>
+        handlers.handleAssemble({ action: 'assemble', code: 'nop', ...args });
+
+      const decimal = parseResponse(await assemble({ code: 'nop; nop', address: '4096' }));
+      expect(decimal.engine).toBe('keystone');
+      expect(addresses).toEqual([4096n, 4097n]);
+
+      addresses.length = 0;
+      await assemble({ code: 'nop; nop', address: '0x1000' });
+      expect(addresses).toEqual([0x1000n, 0x1001n]);
+
+      addresses.length = 0;
+      await assemble({ address: '0x7FFFFFFFFFFF1234' });
+      expect(addresses).toEqual([0x7fffffffffff1234n]);
+
+      expect(parseResponse(await assemble({ address: '0x10000000000000000' })).success).toBe(false);
+      expect(parseResponse(await assemble({ address: '-1' })).success).toBe(false);
+      expect(parseResponse(await assemble({ address: 'not-an-address' })).success).toBe(false);
+      expect(parseResponse(await assemble({ address: -1 })).success).toBe(false);
+      expect(parseResponse(await assemble({ address: Number.MAX_SAFE_INTEGER + 2 })).success).toBe(
+        false,
+      );
+
+      const { assembleAsm: freshAssemble } =
+        await import('../../../../../src/server/domains/memory/handlers/assemble');
+      await expect(freshAssemble('nop', -1n)).rejects.toThrow('out of 64-bit range');
+    } finally {
+      vi.doUnmock('koffi');
+      vi.resetModules();
+    }
   });
 
   it('preserves >53-bit targetAddress and immediate precision in assemble_at', async () => {

@@ -1284,10 +1284,12 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
         'Assembly instructions as semicolon-separated or newline-separated string. ' +
           'Example: "mov rax, 0x1234; nop; ret"',
       )
-      .number(
-        'address',
-        'Base address for relative instructions (action=assemble, optional — default 0)',
-      )
+      .prop('address', {
+        anyOf: [{ type: 'number' }, { type: 'string' }],
+        description:
+          'Base address for relative instructions (action=assemble, optional — default 0). ' +
+          'Strings are hex when prefixed with 0x, otherwise decimal; use a string for addresses above 2^53-1.',
+      })
       .number('pid', 'Target process ID (action=assemble_at)')
       .string('targetAddress', 'Address to write assembled bytes to, hex (action=assemble_at)')
       .boolean('dryRun', 'Preview without writing (action=assemble_at, default: false)')
