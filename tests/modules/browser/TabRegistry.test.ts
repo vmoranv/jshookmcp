@@ -140,7 +140,7 @@ describe('TabRegistry', () => {
     expect(registry.getContextMeta().title).toBe('B');
   });
 
-  it('waits for the new route title before caching it after navigation', async () => {
+  it('preserves live title during navigation until the async route title updates', async () => {
     const registry = new TabRegistry();
     const page = {
       url: () => TEST_URLS.b,
@@ -157,10 +157,59 @@ describe('TabRegistry', () => {
       pageId,
       tabIndex: 0,
       url: TEST_URLS.b,
-      title: '',
+      title: 'A',
     });
     await registry.refreshCurrentPageMeta();
     expect(registry.getContextMeta().title).toBe('B');
+  });
+
+  it('preserves the page title on SPA route changes where document.title does not change', async () => {
+    const registry = new TabRegistry();
+    let currentUrl = TEST_URLS.a;
+    const page = {
+      url: () => currentUrl,
+      title: vi.fn(async () => 'Console SPA'),
+    };
+    const pageId = registry.registerPage(page, {
+      index: 0,
+      url: currentUrl,
+      title: 'Console SPA',
+    });
+    registry.setCurrentPageId(pageId);
+
+    currentUrl = TEST_URLS.b;
+    await registry.refreshCurrentPageMeta();
+
+    expect(registry.getContextMeta()).toEqual({
+      pageId,
+      tabIndex: 0,
+      url: TEST_URLS.b,
+      title: 'Console SPA',
+    });
+  });
+
+  it('does not overwrite tab metadata if the entry becomes stale while reading the title', async () => {
+    const registry = new TabRegistry();
+    const pendingTitle = Promise.withResolvers<string>();
+    const pageA = {
+      url: () => TEST_URLS.b,
+      title: () => pendingTitle.promise,
+    };
+    const pageB = {
+      url: () => TEST_URLS.c,
+      title: async () => 'Other',
+    };
+    const pageAId = registry.registerPage(pageA, { index: 0, url: TEST_URLS.a, title: 'A' });
+    registry.setCurrentPageId(pageAId);
+
+    const refreshPromise = registry.refreshCurrentPageMeta();
+    // Mark pageA stale via reconcilePages while readPageTitle is awaiting
+    registry.reconcilePages([pageB], [{ index: 0, url: TEST_URLS.c, title: 'Other' }]);
+    pendingTitle.resolve('Late Title');
+    await refreshPromise;
+
+    expect(registry.getTabById(pageAId)?.stale).toBe(true);
+    expect(registry.getTabById(pageAId)?.title).toBe('');
   });
 
   it('keeps the latest URL when navigation completes during the title read', async () => {

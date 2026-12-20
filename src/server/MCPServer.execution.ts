@@ -1154,7 +1154,14 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
                 !response.isError &&
                 ctx.contextGuard.isContextSensitive(name)
               ) {
-                await browserCoordinator.getTabRegistry(sessionId).refreshCurrentPageMeta();
+                try {
+                  await browserCoordinator.getTabRegistry(sessionId).refreshCurrentPageMeta();
+                } catch (refreshError) {
+                  logger.debug(
+                    `[execution] refreshCurrentPageMeta failed after ${name}: ` +
+                      `${refreshError instanceof Error ? refreshError.message : String(refreshError)}`,
+                  );
+                }
               }
               ctx.contextGuard.recordCall(name);
               const enrichedResponse = ctx.contextGuard.enrichResponse(name, response);

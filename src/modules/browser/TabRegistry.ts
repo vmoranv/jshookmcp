@@ -262,7 +262,9 @@ export class TabRegistry<PageLike = unknown> {
     return this.getPageById(this.currentPageId);
   }
 
-  /** 点击或脚本触发的跳转可能在工具返回后才完成，按当前页面地址校正缓存。 */
+  /**
+   * Synchronize cached URL and title metadata for the current tab after navigation or SPA route transitions.
+   */
   async refreshCurrentPageMeta(): Promise<void> {
     const entry = this.currentPageId ? this.tabsById.get(this.currentPageId) : null;
     if (!entry || entry.stale) return;
@@ -285,12 +287,12 @@ export class TabRegistry<PageLike = unknown> {
       return;
     }
 
+    const previousTitle = entry.meta.title;
     const urlChanged = url !== entry.meta.url;
     if (urlChanged) {
-      // 跳转中读取到的标题可能仍是上一路由的值，先清除并在读完后再确认。
       this.pendingTitleConfirmations.set(handle, {
         url,
-        previousTitle: entry.meta.title,
+        previousTitle,
         retried: false,
       });
       entry.meta = { ...entry.meta, url, title: '' };
@@ -299,12 +301,19 @@ export class TabRegistry<PageLike = unknown> {
       this.pendingTitleConfirmations.delete(handle);
       return;
     }
-    // 同一页面已有未结束的标题读取（含已超时的读取）时不重复发起，避免请求累积。
     if (this.pendingTitleReads.has(handle)) return;
 
     const title = await this.readPageTitle(handle, page);
     const currentEntry = this.currentPageId ? this.tabsById.get(this.currentPageId) : null;
-    if (title === null || currentEntry !== entry || entry.meta.url !== url) return;
+    if (
+      title === null ||
+      !currentEntry ||
+      currentEntry !== entry ||
+      currentEntry.stale ||
+      entry.meta.url !== url
+    ) {
+      return;
+    }
 
     let currentUrl: string;
     try {
@@ -316,9 +325,13 @@ export class TabRegistry<PageLike = unknown> {
       return;
     }
     if (currentUrl !== url) {
-      // 读取标题期间再次跳转：更新地址并丢弃属于旧文档的标题。
+      const priorConfirmation = this.pendingTitleConfirmations.get(handle);
       entry.meta = { ...entry.meta, url: currentUrl, title: '' };
-      this.pendingTitleConfirmations.delete(handle);
+      this.pendingTitleConfirmations.set(handle, {
+        url: currentUrl,
+        previousTitle: priorConfirmation?.previousTitle ?? previousTitle,
+        retried: false,
+      });
       return;
     }
 
@@ -330,7 +343,10 @@ export class TabRegistry<PageLike = unknown> {
       title === confirmation.previousTitle &&
       !confirmation.retried
     ) {
-      // 标题可能尚未异步更新，保留空标题待下次刷新确认。
+      // Preserve the live document title so SPA route transitions with an unchanged
+      // <title> never wipe entry.meta.title to '', while keeping confirmation active
+      // for one additional refresh in case an async framework updates <title> next.
+      entry.meta = { ...entry.meta, title };
       confirmation.retried = true;
       return;
     }

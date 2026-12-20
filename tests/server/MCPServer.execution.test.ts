@@ -279,4 +279,34 @@ describe('executeToolWithTracking — tool-execution permission gate', () => {
     expect(response).not.toMatchObject({ isError: true });
     expect(routerExecute).toHaveBeenCalledTimes(1);
   });
+
+  it('absorbs refreshCurrentPageMeta failures without failing an already successful context-sensitive tool call', async () => {
+    const routerExecute = vi.fn(async () => R.ok().json());
+    const ctx = createMockCtx(routerExecute);
+    ctx.contextGuard.isContextSensitive = () => true;
+    const refreshCurrentPageMeta = vi.fn(async () => {
+      throw new Error('Target closed during title refresh');
+    });
+    const coordinator = {
+      restoreSessionContext: vi.fn(async () => undefined),
+      noteToolResult: vi.fn(),
+      runExclusive: vi.fn(async (sessionId: string | null, fn: () => Promise<unknown>) => {
+        void sessionId;
+        return fn();
+      }),
+      getTabRegistry: vi.fn(() => ({ refreshCurrentPageMeta })),
+    };
+    ctx.getDomainInstance = ((key: string) =>
+      key === 'browserSessionCoordinator'
+        ? coordinator
+        : undefined) as MCPServerContext['getDomainInstance'];
+
+    const response = await executeToolWithTracking(ctx, 'page_click', {});
+
+    expect(refreshCurrentPageMeta).toHaveBeenCalledTimes(1);
+    expect(response).not.toMatchObject({ isError: true });
+    expect(mocks.logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('refreshCurrentPageMeta failed after page_click'),
+    );
+  });
 });
