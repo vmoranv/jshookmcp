@@ -9,6 +9,13 @@ const PTE_USER = 1n << 2n;
 const PTE_LARGE = 1n << 7n;
 const PTE_NX = 1n << 63n;
 const PFN_MASK = 0x000f_ffff_ffff_f000n;
+const PFN_MASK_2MB = 0x000f_ffff_ffe0_0000n;
+const PFN_MASK_1GB = 0x000f_ffff_c000_0000n;
+const PAGE_OFFSET_2MB_MASK = 0x1f_ffffn;
+const PAGE_OFFSET_1GB_MASK = 0x3fff_ffffn;
+const PAGE_SIZE_4KB = 4096;
+const PAGE_SIZE_2MB = 2097152;
+const PAGE_SIZE_1GB = 1073741824;
 const PML4_SELF_REF_INDEX = 0x1edn;
 const PML4_SCAN_START = 0x1000n;
 const PML4_SCAN_END = 0x0100_0000n;
@@ -116,12 +123,12 @@ export async function walkPageTable(
     };
   }
   if ((pdpt.value & PTE_LARGE) !== 0n) {
-    const physical = (pdpt.value & PFN_MASK) + (virtualAddress & 0x3fff_ffffn);
+    const physical = (pdpt.value & PFN_MASK_1GB) + (virtualAddress & PAGE_OFFSET_1GB_MASK);
     return {
       virtualAddress: `0x${virtualAddress.toString(16)}`,
       dirBase: `0x${base.toString(16)}`,
       physicalAddress: `0x${physical.toString(16)}`,
-      pageSize: 1073741824,
+      pageSize: PAGE_SIZE_1GB,
       levels,
       limitations,
     };
@@ -153,12 +160,12 @@ export async function walkPageTable(
     };
   }
   if ((pd.value & PTE_LARGE) !== 0n) {
-    const physical = (pd.value & PFN_MASK) + (virtualAddress & 0x1f_ffffn);
+    const physical = (pd.value & PFN_MASK_2MB) + (virtualAddress & PAGE_OFFSET_2MB_MASK);
     return {
       virtualAddress: `0x${virtualAddress.toString(16)}`,
       dirBase: `0x${base.toString(16)}`,
       physicalAddress: `0x${physical.toString(16)}`,
-      pageSize: 2097152,
+      pageSize: PAGE_SIZE_2MB,
       levels,
       limitations,
     };
@@ -195,7 +202,7 @@ export async function walkPageTable(
     virtualAddress: `0x${virtualAddress.toString(16)}`,
     dirBase: `0x${base.toString(16)}`,
     physicalAddress: `0x${physical.toString(16)}`,
-    pageSize: 4096,
+    pageSize: PAGE_SIZE_4KB,
     levels,
     limitations,
   };
