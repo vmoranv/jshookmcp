@@ -75,7 +75,7 @@ async function writeMemoryWindows(
 "@
 
         try {
-          $bytesWritten = [MemoryWriter]::WriteMemory(${pid}, [uint64]"${address}", "${hexData}")
+          $bytesWritten = [MemoryWriter]::WriteMemory(${pid}, [Convert]::ToUInt64("${address}", 16), "${hexData}")
           @{ success = $true; bytesWritten = $bytesWritten } | ConvertTo-Json -Compress
         } catch {
           @{ success = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
@@ -139,8 +139,11 @@ async function writeMemoryLinux(
   data: Buffer,
 ): Promise<MemoryWriteResult> {
   // ── Native fast-path: direct /proc/pid/mem write (no sudo needed for same-user processes) ──
+  // The native provider passes the address as the pwrite offset (a JS number);
+  // above 2^53 that rounds to a different offset, so skip it and let the `dd`
+  // fallback (whose seek= consumes the full 64-bit integer) handle it exactly.
   try {
-    const provider = await getLinuxProvider();
+    const provider = address <= MAX_SAFE_OFFSET ? await getLinuxProvider() : null;
     if (provider) {
       const handle = provider.openProcess(pid, true);
       try {
@@ -259,6 +262,9 @@ async function writeMemoryMac(
 /** Strict hex address pattern — rejects embedded shell metacharacters. */
 const HEX_ADDR = /^(?:0[xX])?[0-9a-fA-F]{1,16}$/;
 
+/** Highest address that fits a JS number without rounding (pwrite offset limit). */
+const MAX_SAFE_OFFSET = BigInt(Number.MAX_SAFE_INTEGER);
+
 function parseHexAddressBigInt(address: string): bigint | null {
   if (!HEX_ADDR.test(address)) {
     return null;
@@ -307,10 +313,17 @@ export async function writeMemory(
       };
     }
 
-    // Try native FFI first on Windows (10-100x faster)
+    // Try native FFI first on Windows (10-100x faster). The native path only
+    // recognises a lowercase `0x` prefix; pass the canonical 0x-prefixed form
+    // (also tolerates bare hex and `0X...` input).
     if (platform === 'win32' && isKoffiBindingUsable()) {
       try {
-        const result = await nativeMemoryManager.writeMemory(pid, address, data, encoding);
+        const result = await nativeMemoryManager.writeMemory(
+          pid,
+          `0x${addrBig.toString(16)}`,
+          data,
+          encoding,
+        );
         if (result.success) {
           logger.debug('Native memory write succeeded');
           return result;

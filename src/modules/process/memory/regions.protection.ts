@@ -218,8 +218,10 @@ async function checkProtectionDarwinVmmap(
   address: string,
 ): Promise<MemoryProtectionInfo> {
   try {
-    const darwinAddr = parseInt(address, 16);
-    if (isNaN(darwinAddr)) return { success: false, error: 'Invalid address format' };
+    // BigInt so 64-bit addresses above 2^53 are compared exactly, not rounded.
+    const darwinAddr = BigInt(
+      address.startsWith('0x') || address.startsWith('0X') ? address : `0x${address}`,
+    );
     const { stdout } = await execAsync(`vmmap -v ${pid}`, {
       timeout: MEMORY_PROTECTION_QUERY_TIMEOUT_MS,
       maxBuffer: 1024 * 1024 * 5,
@@ -227,8 +229,8 @@ async function checkProtectionDarwinVmmap(
     for (const line of stdout.split('\n')) {
       const m = line.match(VMMAP_REGION_RE);
       if (!m) continue;
-      const start = parseInt(m[2]!, 16);
-      const end = parseInt(m[3]!, 16);
+      const start = BigInt('0x' + m[2]!);
+      const end = BigInt('0x' + m[3]!);
       if (darwinAddr >= start && darwinAddr < end) {
         const prot = m[4]!;
         return {
@@ -238,7 +240,7 @@ async function checkProtectionDarwinVmmap(
           isWritable: prot.includes('w'),
           isExecutable: prot.includes('x'),
           regionStart: `0x${m[2]!}`,
-          regionSize: end - start,
+          regionSize: Number(end - start),
         };
       }
     }
