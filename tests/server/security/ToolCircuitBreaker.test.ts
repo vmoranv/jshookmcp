@@ -233,6 +233,19 @@ describe('ToolCircuitBreaker', () => {
     expect(breaker.dropSession('session-a')).toBe(true);
     expect(breaker.dropSession('session-a')).toBe(false);
 
+    const internalMaps = breaker as unknown as {
+      states: Map<string, unknown>;
+      halfOpenCalls: Map<string, number>;
+      halfOpenStartedAt: Map<string, number>;
+    };
+    for (const key of [
+      ...internalMaps.states.keys(),
+      ...internalMaps.halfOpenCalls.keys(),
+      ...internalMaps.halfOpenStartedAt.keys(),
+    ]) {
+      expect(key.startsWith('session-a\u0000')).toBe(false);
+    }
+
     await runWithToolRequestContext({ sessionId: 'session-a' }, async () => {
       expect(breaker.getState('tool_one')).toBeUndefined();
       expect(breaker.getState('tool_two')).toBeUndefined();
@@ -242,6 +255,23 @@ describe('ToolCircuitBreaker', () => {
     await runWithToolRequestContext({ sessionId: 'session-b' }, async () => {
       expect(breaker.getState('tool_one')?.state).toBe('open');
       expect(breaker.shouldBlock('tool_one')).toBe(true);
+    });
+  });
+
+  it('ignores late recordFailure/recordSuccess for a session that already closed', async () => {
+    await runWithToolRequestContext({ sessionId: 'session-closed' }, async () => {
+      breaker.recordFailure('tool_late');
+      breaker.recordFailure('tool_late');
+    });
+    breaker.dropSession('session-closed');
+
+    await runWithToolRequestContext({ sessionId: 'session-closed' }, async () => {
+      breaker.recordFailure('tool_late');
+      breaker.recordFailure('tool_late');
+      breaker.recordFailure('tool_late');
+      breaker.recordSuccess('tool_late');
+      expect(breaker.getState('tool_late')).toBeUndefined();
+      expect(breaker.shouldBlock('tool_late')).toBe(false);
     });
   });
 });

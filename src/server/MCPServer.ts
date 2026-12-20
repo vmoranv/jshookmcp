@@ -494,11 +494,19 @@ export class MCPServer implements MCPServerContext {
     // Circuit breaker state is session-scoped and enforced at the execution
     // entry point (`executeToolWithTracking`). Observe transitions for
     // structured diagnostics without removing global router/server handlers.
-    this.circuitBreaker.onChange((event, toolName) => {
+    this.circuitBreaker.onChange((event, toolName, sessionId) => {
       if (event === 'opened') {
-        this.mcpLog.warning('jshookmcp', { event: 'circuit_breaker_opened', toolName });
+        this.mcpLog.warning('jshookmcp', {
+          event: 'circuit_breaker_opened',
+          toolName,
+          sessionId,
+        });
       } else {
-        this.mcpLog.info('jshookmcp', { event: 'circuit_breaker_recovered', toolName });
+        this.mcpLog.info('jshookmcp', {
+          event: 'circuit_breaker_recovered',
+          toolName,
+          sessionId,
+        });
       }
     });
   }

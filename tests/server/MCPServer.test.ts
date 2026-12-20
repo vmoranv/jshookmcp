@@ -1361,6 +1361,7 @@ describe('MCPServer', () => {
       (server.handlerDeps as unknown as Record<string, unknown>).browserHandlers = undefined;
 
       let shouldFailSessionA = true;
+      const handlerCalls = vi.fn();
       const removeToolSpy = vi.fn();
       server.activatedToolNames.add('tool_dynamic');
       server.activatedRegisteredTools.set('tool_dynamic', {
@@ -1372,6 +1373,7 @@ describe('MCPServer', () => {
       } as unknown as import('@modelcontextprotocol/server').RegisteredTool);
       server.router.addHandlers({
         tool_dynamic: async () => {
+          handlerCalls();
           if (shouldFailSessionA) {
             return {
               content: [{ type: 'text', text: '{"success":false,"error":"transient failure"}' }],
@@ -1396,10 +1398,12 @@ describe('MCPServer', () => {
       expect(server.router.has('tool_dynamic')).toBe(true);
       expect(server.activatedToolNames.has('tool_dynamic')).toBe(true);
 
+      const callsBeforeBlock = handlerCalls.mock.calls.length;
       const blockedA = await runWithToolRequestContext({ sessionId: 'session-a' }, () =>
         server.executeToolWithTracking('tool_dynamic', { x: 99 }),
       );
       expect(blockedA.isError).toBe(true);
+      expect(handlerCalls.mock.calls.length).toBe(callsBeforeBlock);
 
       shouldFailSessionA = false;
       const responseB = await runWithToolRequestContext({ sessionId: 'session-b' }, () =>
@@ -1421,6 +1425,19 @@ describe('MCPServer', () => {
         success: true,
         data: 'ok',
       });
+
+      // Recovery must transition the session-A breaker back to closed so a
+      // subsequent call is admitted instead of remaining half-open/blocked.
+      expect(
+        await runWithToolRequestContext(
+          { sessionId: 'session-a' },
+          async () => server.circuitBreaker.getState('tool_dynamic')?.state ?? 'closed',
+        ),
+      ).toBe('closed');
+      const afterRecovery = await runWithToolRequestContext({ sessionId: 'session-a' }, () =>
+        server.executeToolWithTracking('tool_dynamic', { x: 3 }),
+      );
+      expect(afterRecovery.isError).toBeFalsy();
     } finally {
       vi.useRealTimers();
     }

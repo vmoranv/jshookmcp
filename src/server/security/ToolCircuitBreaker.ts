@@ -8,7 +8,11 @@ export interface CircuitBreakerState {
   state: 'closed' | 'open' | 'half-open';
 }
 
-export type CircuitBreakerEventHandler = (event: 'opened' | 'recovered', toolName: string) => void;
+export type CircuitBreakerEventHandler = (
+  event: 'opened' | 'recovered',
+  toolName: string,
+  sessionId: string,
+) => void;
 
 const FAILURE_THRESHOLD = 3;
 const RECOVERY_MS = 30_000;
@@ -41,6 +45,13 @@ export class ToolCircuitBreaker {
   /** When the currently admitted half-open probe was handed out. */
   private readonly halfOpenStartedAt = new Map<string, number>();
   private readonly listeners = new Set<CircuitBreakerEventHandler>();
+  /**
+   * Sessions whose close has been recorded; late in-flight completions must not
+   * recreate state. Bounded (oldest evicted) so a long-lived daemon does not
+   * grow it without limit.
+   */
+  private readonly closedSessions = new Set<string>();
+  private static readonly MAX_CLOSED_SESSIONS = 1024;
 
   /**
    * Build the composite map key scoping a tool breaker entry to the active session.
@@ -51,6 +62,22 @@ export class ToolCircuitBreaker {
   private stateKey(toolName: string): string {
     const sessionId = getToolRequestContext()?.sessionId ?? DEFAULT_SESSION_ID;
     return `${sessionId}${SESSION_TOOL_KEY_SEPARATOR}${toolName}`;
+  }
+
+  /** Resolve the active session id (default bucket when outside a request context). */
+  private currentSessionId(): string {
+    return getToolRequestContext()?.sessionId ?? DEFAULT_SESSION_ID;
+  }
+
+  /** Whether breaker mutations for `sessionId` are suppressed after its session closed. */
+  private isClosedSession(sessionId: string): boolean {
+    return sessionId !== DEFAULT_SESSION_ID && this.closedSessions.has(sessionId);
+  }
+
+  /** Parse the session prefix from a composite state key. */
+  private sessionIdFromKey(key: string): string {
+    const index = key.indexOf(SESSION_TOOL_KEY_SEPARATOR);
+    return index === -1 ? DEFAULT_SESSION_ID : key.slice(0, index);
   }
 
   /**
@@ -68,10 +95,10 @@ export class ToolCircuitBreaker {
    * @param event - Transition kind (`'opened'` or `'recovered'`).
    * @param toolName - Name of the tool whose state transitioned.
    */
-  private emit(event: 'opened' | 'recovered', toolName: string): void {
+  private emit(event: 'opened' | 'recovered', toolName: string, sessionId: string): void {
     for (const handler of this.listeners) {
       try {
-        handler(event, toolName);
+        handler(event, toolName, sessionId);
       } catch (error) {
         logger.warn('[CircuitBreaker] state change listener failed:', error);
       }
@@ -83,6 +110,7 @@ export class ToolCircuitBreaker {
   }
 
   shouldBlock(toolName: string): boolean {
+    if (this.isClosedSession(this.currentSessionId())) return false;
     const key = this.stateKey(toolName);
     const entry = this.states.get(key);
     if (!entry) return false;
@@ -123,6 +151,7 @@ export class ToolCircuitBreaker {
   }
 
   recordSuccess(toolName: string): void {
+    if (this.isClosedSession(this.currentSessionId())) return;
     const key = this.stateKey(toolName);
     const entry = this.states.get(key);
     if (!entry) return;
@@ -133,7 +162,7 @@ export class ToolCircuitBreaker {
       this.halfOpenCalls.delete(key);
       this.halfOpenStartedAt.delete(key);
       logger.info(`[CircuitBreaker] ${toolName}: half-open → closed`);
-      this.emit('recovered', toolName);
+      this.emit('recovered', toolName, this.sessionIdFromKey(key));
       return;
     }
 
@@ -170,6 +199,9 @@ export class ToolCircuitBreaker {
   }
 
   recordFailure(toolName: string): void {
+    // An in-flight request accepted before the session closed can complete
+    // after dropSession(): never resurrect breaker state for a dead session.
+    if (this.isClosedSession(this.currentSessionId())) return;
     const key = this.stateKey(toolName);
     let entry = this.states.get(key);
     if (!entry) {
@@ -191,7 +223,7 @@ export class ToolCircuitBreaker {
       this.halfOpenCalls.delete(key);
       this.halfOpenStartedAt.delete(key);
       logger.warn(`[CircuitBreaker] ${toolName}: half-open → open (probe failed)`);
-      this.emit('opened', toolName);
+      this.emit('opened', toolName, this.sessionIdFromKey(key));
       return;
     }
 
@@ -200,7 +232,7 @@ export class ToolCircuitBreaker {
       logger.warn(
         `[CircuitBreaker] ${toolName}: closed → open (${entry.failureCount} consecutive failures)`,
       );
-      this.emit('opened', toolName);
+      this.emit('opened', toolName, this.sessionIdFromKey(key));
     }
   }
 
@@ -228,17 +260,39 @@ export class ToolCircuitBreaker {
    */
   dropSession(sessionId: string): boolean {
     if (!sessionId) return false;
+    this.markSessionClosed(sessionId);
     const prefix = `${sessionId}${SESSION_TOOL_KEY_SEPARATOR}`;
     let dropped = false;
     for (const key of this.states.keys()) {
       if (key.startsWith(prefix)) {
         this.states.delete(key);
+        dropped = true;
+      }
+    }
+    for (const key of this.halfOpenCalls.keys()) {
+      if (key.startsWith(prefix)) {
         this.halfOpenCalls.delete(key);
+        dropped = true;
+      }
+    }
+    for (const key of this.halfOpenStartedAt.keys()) {
+      if (key.startsWith(prefix)) {
         this.halfOpenStartedAt.delete(key);
         dropped = true;
       }
     }
     return dropped;
+  }
+
+  private markSessionClosed(sessionId: string): void {
+    if (sessionId === DEFAULT_SESSION_ID) return;
+    this.closedSessions.add(sessionId);
+    if (this.closedSessions.size > ToolCircuitBreaker.MAX_CLOSED_SESSIONS) {
+      const oldest = this.closedSessions.values().next().value;
+      if (oldest !== undefined) {
+        this.closedSessions.delete(oldest);
+      }
+    }
   }
 
   /**
