@@ -183,4 +183,65 @@ describe('ToolCircuitBreaker', () => {
       });
     }
   });
+
+  it('reset clears half-open probe tracking maps completely without leaving orphaned timestamps', () => {
+    breaker.recordFailure('tool_a');
+    breaker.recordFailure('tool_a');
+    breaker.recordFailure('tool_a');
+
+    const entry = breaker.getState('tool_a')!;
+    entry.lastFailureTime = Date.now() - breaker.getRecoveryMs() - 1;
+    expect(breaker.shouldBlock('tool_a')).toBe(false);
+    expect(breaker.getState('tool_a')?.state).toBe('half-open');
+
+    breaker.reset('tool_a');
+    expect(breaker.getState('tool_a')).toBeUndefined();
+
+    const internalMaps = breaker as unknown as {
+      states: Map<string, unknown>;
+      halfOpenCalls: Map<string, number>;
+      halfOpenStartedAt: Map<string, number>;
+    };
+    expect(internalMaps.states.size).toBe(0);
+    expect(internalMaps.halfOpenCalls.size).toBe(0);
+    expect(internalMaps.halfOpenStartedAt.size).toBe(0);
+  });
+
+  it('dropSession removes all states and half-open probe metadata only for the closed session', async () => {
+    expect(breaker.dropSession('')).toBe(false);
+    expect(breaker.dropSession('missing-session')).toBe(false);
+
+    await runWithToolRequestContext({ sessionId: 'session-a' }, async () => {
+      breaker.recordFailure('tool_one');
+      breaker.recordFailure('tool_one');
+      breaker.recordFailure('tool_one');
+      const entry = breaker.getState('tool_one')!;
+      entry.lastFailureTime = Date.now() - breaker.getRecoveryMs() - 1;
+      expect(breaker.shouldBlock('tool_one')).toBe(false);
+      expect(breaker.getState('tool_one')?.state).toBe('half-open');
+
+      breaker.recordFailure('tool_two');
+    });
+
+    await runWithToolRequestContext({ sessionId: 'session-b' }, async () => {
+      breaker.recordFailure('tool_one');
+      breaker.recordFailure('tool_one');
+      breaker.recordFailure('tool_one');
+      expect(breaker.shouldBlock('tool_one')).toBe(true);
+    });
+
+    expect(breaker.dropSession('session-a')).toBe(true);
+    expect(breaker.dropSession('session-a')).toBe(false);
+
+    await runWithToolRequestContext({ sessionId: 'session-a' }, async () => {
+      expect(breaker.getState('tool_one')).toBeUndefined();
+      expect(breaker.getState('tool_two')).toBeUndefined();
+      expect(breaker.shouldBlock('tool_one')).toBe(false);
+    });
+
+    await runWithToolRequestContext({ sessionId: 'session-b' }, async () => {
+      expect(breaker.getState('tool_one')?.state).toBe('open');
+      expect(breaker.shouldBlock('tool_one')).toBe(true);
+    });
+  });
 });

@@ -143,6 +143,7 @@ export async function startHttpTransport(ctx: MCPServerContext): Promise<void> {
       getDomainInstance?.<BrowserSessionCoordinator>('browserSessionCoordinator')?.dropSession(
         sessionId,
       );
+      ctx.circuitBreaker?.dropSession(sessionId);
       ctx.browserHandlers?.dropSessionState(sessionId);
       ctx.workflowHandlers?.dropSessionState(sessionId);
       ctx.v8InspectorHandlers?.dropSessionState(sessionId);

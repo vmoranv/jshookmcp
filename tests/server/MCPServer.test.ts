@@ -1346,4 +1346,83 @@ describe('MCPServer', () => {
     // Server should still be usable
     expect(server).toBeDefined();
   });
+
+  it('scopes circuit breaker openings per session without removing global tool handlers and recovers after half-open probe', async () => {
+    const readTextBlock = (res: { content: ReadonlyArray<{ type: string }> }): string => {
+      const first = res.content[0];
+      if (!first || first.type !== 'text' || !('text' in first) || typeof first.text !== 'string') {
+        throw new Error('Expected first content block to be text');
+      }
+      return first.text;
+    };
+    vi.useFakeTimers();
+    try {
+      const server = new MCPServer(baseConfig);
+      (server.handlerDeps as unknown as Record<string, unknown>).browserHandlers = undefined;
+
+      let shouldFailSessionA = true;
+      const removeToolSpy = vi.fn();
+      server.activatedToolNames.add('tool_dynamic');
+      server.activatedRegisteredTools.set('tool_dynamic', {
+        remove: removeToolSpy,
+        enable: vi.fn(),
+        disable: vi.fn(),
+        update: vi.fn(),
+        enabled: true,
+      } as unknown as import('@modelcontextprotocol/server').RegisteredTool);
+      server.router.addHandlers({
+        tool_dynamic: async () => {
+          if (shouldFailSessionA) {
+            return {
+              content: [{ type: 'text', text: '{"success":false,"error":"transient failure"}' }],
+              isError: true,
+            };
+          }
+          return {
+            content: [{ type: 'text', text: '{"success":true,"data":"ok"}' }],
+          };
+        },
+      });
+
+      const failureThreshold = 3;
+      for (let attempt = 0; attempt < failureThreshold; attempt++) {
+        const failRes = await runWithToolRequestContext({ sessionId: 'session-a' }, () =>
+          server.executeToolWithTracking('tool_dynamic', { x: attempt }),
+        );
+        expect(failRes.isError).toBe(true);
+      }
+
+      expect(removeToolSpy).not.toHaveBeenCalled();
+      expect(server.router.has('tool_dynamic')).toBe(true);
+      expect(server.activatedToolNames.has('tool_dynamic')).toBe(true);
+
+      const blockedA = await runWithToolRequestContext({ sessionId: 'session-a' }, () =>
+        server.executeToolWithTracking('tool_dynamic', { x: 99 }),
+      );
+      expect(blockedA.isError).toBe(true);
+
+      shouldFailSessionA = false;
+      const responseB = await runWithToolRequestContext({ sessionId: 'session-b' }, () =>
+        server.executeToolWithTracking('tool_dynamic', { x: 1 }),
+      );
+      expect(responseB.isError).toBeFalsy();
+      expect(JSON.parse(readTextBlock(responseB))).toMatchObject({
+        success: true,
+        data: 'ok',
+      });
+
+      vi.advanceTimersByTime(server.circuitBreaker.getRecoveryMs() + 1);
+
+      const probeA = await runWithToolRequestContext({ sessionId: 'session-a' }, () =>
+        server.executeToolWithTracking('tool_dynamic', { x: 2 }),
+      );
+      expect(probeA.isError).toBeFalsy();
+      expect(JSON.parse(readTextBlock(probeA))).toMatchObject({
+        success: true,
+        data: 'ok',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -64,7 +64,7 @@ import {
 } from '@server/observability/InstrumentationContract';
 import { setGlobalQueryTextPolicy } from '@server/observability/queryTextPolicy';
 import { setGlobalToolArgsPolicy } from '@server/observability/toolArgsPolicy';
-import { getAllManifests, ensureDomainLoaded, getRegistrationByName } from '@server/registry/index';
+import { getAllManifests, ensureDomainLoaded } from '@server/registry/index';
 import {
   RuntimeSnapshotScheduler,
   getStateDir,
@@ -133,7 +133,6 @@ export class MCPServer implements MCPServerContext {
   public readonly circuitBreaker = new ToolCircuitBreaker();
   /** MCP 2.0 Tasks protocol — background scheduler for long-running tool operations. */
   public readonly taskManager: TaskManager;
-  private readonly circuitBrokenTools = new Set<string>();
   /** Offloads large response data (>512KB) to disk / DetailedDataManager to keep context lean. */
   public largeDataOffloader!: LargeDataOffloader;
   public handlerDeps!: ToolHandlerDeps;
@@ -492,12 +491,14 @@ export class MCPServer implements MCPServerContext {
       this.mcpLog.enableFileLogging(configuredLogDir);
     }
 
-    // Circuit breaker: deactivate blocked tools so the model won't attempt them
+    // Circuit breaker state is session-scoped and enforced at the execution
+    // entry point (`executeToolWithTracking`). Observe transitions for
+    // structured diagnostics without removing global router/server handlers.
     this.circuitBreaker.onChange((event, toolName) => {
       if (event === 'opened') {
-        this.circuitBreakerDeactivate(toolName);
+        this.mcpLog.warning('jshookmcp', { event: 'circuit_breaker_opened', toolName });
       } else {
-        this.circuitBreakerReactivate(toolName);
+        this.mcpLog.info('jshookmcp', { event: 'circuit_breaker_recovered', toolName });
       }
     });
   }
@@ -745,67 +746,6 @@ export class MCPServer implements MCPServerContext {
     logger.warn(`Entering degraded mode: ${reason}`);
     this.tokenBudget.setTrackingEnabled(false);
     logger.setLevel('warn');
-  }
-
-  private circuitBreakerDeactivate(toolName: string): void {
-    if (this.circuitBrokenTools.has(toolName)) return;
-
-    const registeredTool = this.activatedRegisteredTools.get(toolName);
-    if (registeredTool) {
-      try {
-        registeredTool.remove();
-      } catch (e) {
-        logger.warn(`CircuitBreaker: failed to remove tool "${toolName}":`, e);
-        return; // Preserve retry path — don't add to circuitBrokenTools on transient error.
-      }
-    } else if (!this.activatedToolNames.has(toolName)) {
-      return;
-    }
-
-    this.router.removeHandler(toolName);
-    this.activatedToolNames.delete(toolName);
-    this.activatedRegisteredTools.delete(toolName);
-    this.circuitBrokenTools.add(toolName);
-
-    const extRecord = this.extensionToolsByName.get(toolName);
-    if (extRecord) {
-      extRecord.registeredTool = undefined;
-    }
-
-    if (this.clientSupportsListChanged) {
-      void this.server.sendToolListChanged();
-    }
-
-    logger.info(`CircuitBreaker: deactivated "${toolName}" from tool list`);
-  }
-
-  private circuitBreakerReactivate(toolName: string): void {
-    if (!this.circuitBrokenTools.has(toolName)) return;
-
-    // Resolve the definition BEFORE mutating the broken-tool set: a failed
-    // lookup must leave the tool tracked as broken (recoverable) rather than
-    // silently dropping it from both the broken set and the tool list.
-    // Domain-activated tools are no longer in `selectedTools`, so fall back to
-    // the loaded registry and the extension registry.
-    const toolDef =
-      this.selectedTools.find((t) => t.name === toolName) ??
-      this.extensionToolsByName.get(toolName)?.tool ??
-      getRegistrationByName(toolName)?.tool;
-    if (!toolDef) {
-      logger.warn(`CircuitBreaker: cannot reactivate "${toolName}" — no tool definition found`);
-      return;
-    }
-
-    this.circuitBrokenTools.delete(toolName);
-    const registration = this.registerSingleTool(toolDef);
-    this.activatedRegisteredTools.set(toolName, registration);
-    this.activatedToolNames.add(toolName);
-
-    if (this.clientSupportsListChanged) {
-      void this.server.sendToolListChanged();
-    }
-
-    logger.info(`CircuitBreaker: reactivated "${toolName}" in tool list`);
   }
 
   async start(): Promise<void> {

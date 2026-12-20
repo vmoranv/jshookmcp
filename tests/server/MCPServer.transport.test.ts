@@ -326,6 +326,7 @@ describe('MCPServer.transport', () => {
     const graphqlHandlers = { dropSessionState: vi.fn() };
     const collector = { dropSessionState: vi.fn() };
     const proxyHandlers = { dropSessionState: vi.fn(async () => undefined) };
+    const circuitBreaker = { dropSession: vi.fn(() => true) };
     const ctx = createCtx({
       browserHandlers,
       workflowHandlers,
@@ -333,6 +334,7 @@ describe('MCPServer.transport', () => {
       graphqlHandlers,
       collector,
       proxyHandlers,
+      circuitBreaker,
       getDomainInstance: vi.fn((key: string) =>
         key === 'browserSessionCoordinator' ? coordinator : pool,
       ),
@@ -343,6 +345,7 @@ describe('MCPServer.transport', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(coordinator.dropSession).toHaveBeenCalledWith(sessionId);
+    expect(circuitBreaker.dropSession).toHaveBeenCalledWith(sessionId);
     expect(browserHandlers.dropSessionState).toHaveBeenCalledWith(sessionId);
     expect(workflowHandlers.dropSessionState).toHaveBeenCalledWith(sessionId);
     expect(v8InspectorHandlers.dropSessionState).toHaveBeenCalledWith(sessionId);

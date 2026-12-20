@@ -13,6 +13,8 @@ export type CircuitBreakerEventHandler = (event: 'opened' | 'recovered', toolNam
 const FAILURE_THRESHOLD = 3;
 const RECOVERY_MS = 30_000;
 const HALF_OPEN_MAX_CALLS = 1;
+const DEFAULT_SESSION_ID = 'default';
+const SESSION_TOOL_KEY_SEPARATOR = '\u0000';
 /**
  * Deadline for an admitted half-open probe. The probe slot is consumed on
  * admission, so a call that never reaches recordSuccess/recordFailure (early
@@ -40,21 +42,38 @@ export class ToolCircuitBreaker {
   private readonly halfOpenStartedAt = new Map<string, number>();
   private readonly listeners = new Set<CircuitBreakerEventHandler>();
 
+  /**
+   * Build the composite map key scoping a tool breaker entry to the active session.
+   *
+   * @param toolName - Name of the MCP tool being tracked.
+   * @returns Session-qualified state key.
+   */
   private stateKey(toolName: string): string {
-    const sessionId = getToolRequestContext()?.sessionId ?? 'default';
-    return `${sessionId}\u0000${toolName}`;
+    const sessionId = getToolRequestContext()?.sessionId ?? DEFAULT_SESSION_ID;
+    return `${sessionId}${SESSION_TOOL_KEY_SEPARATOR}${toolName}`;
   }
 
+  /**
+   * Subscribe to circuit breaker state transition notifications.
+   *
+   * @param handler - Callback invoked when a session-scoped breaker opens or recovers.
+   */
   onChange(handler: CircuitBreakerEventHandler): void {
     this.listeners.add(handler);
   }
 
+  /**
+   * Notify registered listeners of a circuit breaker transition without propagating listener errors.
+   *
+   * @param event - Transition kind (`'opened'` or `'recovered'`).
+   * @param toolName - Name of the tool whose state transitioned.
+   */
   private emit(event: 'opened' | 'recovered', toolName: string): void {
     for (const handler of this.listeners) {
       try {
         handler(event, toolName);
-      } catch {
-        // listener errors must not break the breaker
+      } catch (error) {
+        logger.warn('[CircuitBreaker] state change listener failed:', error);
       }
     }
   }
@@ -189,12 +208,44 @@ export class ToolCircuitBreaker {
     return Array.from(this.states.values());
   }
 
+  /**
+   * Clear tracked circuit breaker state for a single tool in the current session context.
+   *
+   * @param toolName - Name of the MCP tool to reset.
+   */
   reset(toolName: string): void {
     const key = this.stateKey(toolName);
     this.states.delete(key);
     this.halfOpenCalls.delete(key);
+    this.halfOpenStartedAt.delete(key);
   }
 
+  /**
+   * Remove all circuit breaker tracking entries owned by a closed MCP session.
+   *
+   * @param sessionId - Identifier of the closed MCP session.
+   * @returns True if at least one tracked breaker entry was removed.
+   */
+  dropSession(sessionId: string): boolean {
+    if (!sessionId) return false;
+    const prefix = `${sessionId}${SESSION_TOOL_KEY_SEPARATOR}`;
+    let dropped = false;
+    for (const key of this.states.keys()) {
+      if (key.startsWith(prefix)) {
+        this.states.delete(key);
+        this.halfOpenCalls.delete(key);
+        this.halfOpenStartedAt.delete(key);
+        dropped = true;
+      }
+    }
+    return dropped;
+  }
+
+  /**
+   * Return the recovery window duration in milliseconds before an open breaker probes half-open.
+   *
+   * @returns Recovery window in milliseconds.
+   */
   getRecoveryMs(): number {
     return RECOVERY_MS;
   }
