@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cdpLimit } from '@utils/concurrency';
+import { pLimit } from '@utils/concurrency';
 import { TaskQueue } from '@utils/parallel';
 
 describe('Cursor queue slot release under continuous non-empty load', () => {
@@ -53,11 +53,14 @@ describe('Cursor queue slot release under continuous non-empty load', () => {
   });
 
   it('preserves FIFO order in concurrency limiter across sustained overlapping compactions', async () => {
+    // Deterministic concurrency below the 6 pipelined tasks so the wait queue
+    // actually accumulates consumed cursor slots and hits the compaction threshold.
+    const limiter = pLimit(2);
     const gates: Array<() => void> = [];
     const order: number[] = [];
 
     const enqueue = (id: number): Promise<number> =>
-      cdpLimit(
+      limiter(
         () =>
           new Promise<number>((resolve) => {
             order.push(id);
@@ -70,7 +73,9 @@ describe('Cursor queue slot release under continuous non-empty load', () => {
     for (let i = 0; i < 6; i++) {
       promises.push(enqueue(i));
     }
+    expect(limiter.queueStats().waiting).toBe(4);
 
+    let observedCompaction = false;
     for (let i = 6; i < total; i++) {
       const nextGate = gates.shift();
       expect(nextGate).toBeDefined();
@@ -80,7 +85,15 @@ describe('Cursor queue slot release under continuous non-empty load', () => {
         setImmediate(resolve);
       });
       promises.push(enqueue(i));
+
+      const stats = limiter.queueStats();
+      expect(stats.retainedConsumed).toBe(0);
+      expect(stats.length).toBeLessThan(1100);
+      if (stats.head === 0 && stats.length <= 8) {
+        observedCompaction = true;
+      }
     }
+    expect(observedCompaction).toBe(true);
 
     while (gates.length > 0) {
       const gate = gates.shift();
@@ -96,5 +109,11 @@ describe('Cursor queue slot release under continuous non-empty load', () => {
     expect(order[0]).toBe(0);
     expect(order[1024]).toBe(1024);
     expect(order[total - 1]).toBe(total - 1);
+    expect(limiter.queueStats()).toEqual({
+      length: 0,
+      head: 0,
+      waiting: 0,
+      retainedConsumed: 0,
+    });
   });
 });

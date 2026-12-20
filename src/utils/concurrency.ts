@@ -10,7 +10,23 @@ import { readEnvInteger } from '@src/config/environment';
 
 // Lightweight p-limit compatible concurrency limiter
 
-type LimitFunction = <T>(fn: () => Promise<T> | T) => Promise<T>;
+/** Snapshot of a limiter's cursor queue, for diagnostics and tests. */
+export interface LimitQueueStats {
+  /** Backing array length (includes the cleared/consumed prefix). */
+  length: number;
+  /** Head cursor: index of the first waiting entry. */
+  head: number;
+  /** Entries still waiting to dispatch. */
+  waiting: number;
+  /** Consumed-prefix slots that still hold a reference (must stay 0). */
+  retainedConsumed: number;
+}
+
+type LimitFunction = {
+  <T>(fn: () => Promise<T> | T): Promise<T>;
+  /** Snapshot cursor-queue state (diagnostics/tests). */
+  queueStats(): LimitQueueStats;
+};
 
 /** Default concurrency per resource category. */
 const IO_CONCURRENCY_DEFAULT = 4;
@@ -51,7 +67,10 @@ class ConcurrencyQueueFullError extends Error {
  * @returns Limiter wrapper function that schedules async/sync work.
  * @throws {RangeError} When `concurrency` is not an integer >= 1.
  */
-function pLimit(concurrency: number, maxQueue: number = Number.POSITIVE_INFINITY): LimitFunction {
+export function pLimit(
+  concurrency: number,
+  maxQueue: number = Number.POSITIVE_INFINITY,
+): LimitFunction {
   if (!Number.isInteger(concurrency) || concurrency < 1) {
     throw new RangeError('concurrency must be an integer >= 1');
   }
@@ -115,7 +134,20 @@ function pLimit(concurrency: number, maxQueue: number = Number.POSITIVE_INFINITY
     });
   }
 
-  return run;
+  return Object.assign(run, {
+    queueStats: (): LimitQueueStats => {
+      let retainedConsumed = 0;
+      for (let i = 0; i < head; i++) {
+        if (queue[i] !== undefined) retainedConsumed++;
+      }
+      return {
+        length: queue.length,
+        head,
+        waiting: queue.length - head,
+        retainedConsumed,
+      };
+    },
+  });
 }
 
 const MAX_QUEUE = readEnvInteger('JSHOOK_MAX_QUEUE', DEFAULT_MAX_QUEUE, { min: 1 });
