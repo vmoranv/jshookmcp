@@ -90,6 +90,30 @@ describe('BrowserLifecycleManager idle reclamation', () => {
     await vi.advanceTimersByTimeAsync(25);
     expect(browser.close).toHaveBeenCalledOnce();
   });
+
+  it('keeps the browser alive while an activity lease is held', async () => {
+    const { BrowserLifecycleManager } = await import('@modules/collector/BrowserLifecycleManager');
+    const browser = createBrowser();
+    const manager = new BrowserLifecycleManager(
+      { headless: true, timeout: 30_000 } as any,
+      { width: 1280, height: 720 },
+      vi.fn(),
+      { idleTimeoutMs: 100 },
+    );
+    (manager as any).browser = browser;
+
+    manager.touch();
+    const release = manager.acquireActivityLease();
+    // Exceed the idle timeout and touch repeatedly while pinned: the lease must win.
+    await vi.advanceTimersByTimeAsync(250);
+    manager.touch();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(browser.close).not.toHaveBeenCalled();
+
+    release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(browser.close).toHaveBeenCalledOnce();
+  });
 });
 
 describe('BrowserLifecycleManager launch error enrichment', () => {

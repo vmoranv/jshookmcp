@@ -28,6 +28,7 @@ describe('CodeCollector uncached collect browser resolution', () => {
     } as unknown as Browser;
 
     const collector = new CodeCollector({ headless: true, timeout: 30_000 });
+    collector.cacheEnabled = false;
     expect(Object.prototype.hasOwnProperty.call(collector, 'browser')).toBe(false);
 
     vi.spyOn(collector, 'init').mockResolvedValue(undefined);

@@ -123,6 +123,7 @@ interface CollectorInternals {
     newPage(): Promise<Page>;
     createBrowserContext?: () => Promise<TemporaryBrowserContext>;
   } | null;
+  acquireActivityLease?: () => () => void;
   browser?: {
     newPage(): Promise<Page>;
     createBrowserContext?: () => Promise<TemporaryBrowserContext>;
@@ -761,7 +762,16 @@ export async function collectInnerImpl(
     throw new Error('Browser not initialized');
   }
 
-  const setup = await resolveCollectionPage(self);
+  const releaseBrowserLease =
+    typeof self.acquireActivityLease === 'function' ? self.acquireActivityLease() : () => undefined;
+
+  let setup: CollectionPageSetup;
+  try {
+    setup = await resolveCollectionPage(self);
+  } catch (error) {
+    releaseBrowserLease();
+    throw error;
+  }
   const { page } = setup;
 
   try {
@@ -839,6 +849,10 @@ export async function collectInnerImpl(
     logger.error('Code collection failed', error);
     throw error;
   } finally {
-    await releaseCollectionPage(self, setup);
+    try {
+      await releaseCollectionPage(self, setup);
+    } finally {
+      releaseBrowserLease();
+    }
   }
 }

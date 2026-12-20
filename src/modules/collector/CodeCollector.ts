@@ -807,6 +807,14 @@ export class CodeCollector {
     return this.lifecycleManager.getBrowser();
   }
 
+  /**
+   * Pin the browser against idle reclamation for the duration of an in-flight
+   * collection. Call the returned release function in a `finally` block.
+   */
+  acquireActivityLease(): () => void {
+    return this.lifecycleManager.acquireActivityLease();
+  }
+
   getBrowserTargetSessionManager(): BrowserTargetSessionManager {
     if (!this.browserTargetSessionManager) {
       this.browserTargetSessionManager = new BrowserTargetSessionManager(() => this.getBrowser());
