@@ -75,6 +75,15 @@ describe('assembleAsm (fallback engine)', () => {
       expect(result.byteLength).toBe(10);
     });
 
+    it('assembles MOV r8..r15, imm64 with REX.WB (0x49) and preserves full 64-bit precision', async () => {
+      const r8Result = await assembleAsm('mov r8, 0x1122334455667788');
+      expect(r8Result.bytes).toEqual([0x49, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+      expect(r8Result.byteLength).toBe(10);
+
+      const r15Result = await assembleAsm('mov r15, 0xfedcba9876543210');
+      expect(r15Result.bytes).toEqual([0x49, 0xbf, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]);
+    });
+
     it('assembles PUSH rax', async () => {
       const result = await assembleAsm('push rax');
       expect(result.bytes).toEqual([0x50]);
@@ -275,6 +284,32 @@ describe('AssembleHandlers (handler-level)', () => {
     // Audit call preserved through the provider migration.
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({ operation: 'assemble_at', result: 'success', pid: 1234 }),
+    );
+  });
+
+  it('preserves >53-bit targetAddress and immediate precision in assemble_at', async () => {
+    const handle = { pid: 1234, writeAccess: true };
+    factoryState.openProcess.mockReturnValue(handle);
+    factoryState.writeMemory.mockClear();
+    factoryState.writeMemory.mockResolvedValue({ bytesWritten: 10 });
+
+    const { AssembleHandlers } =
+      await import('../../../../../src/server/domains/memory/handlers/assemble');
+    handlers = new AssembleHandlers();
+
+    const response = await handlers.handleAssemble({
+      action: 'assemble_at',
+      code: 'mov r8, 0x1122334455667788',
+      targetAddress: '0x7FFFFFFFFFFF1234',
+      pid: 1234,
+    });
+    const parsed = parseResponse(response);
+
+    expect(parsed.success).toBe(true);
+    expect(factoryState.writeMemory).toHaveBeenCalledTimes(1);
+    expect(factoryState.writeMemory.mock.calls[0]![1]).toBe(0x7fffffffffff1234n);
+    expect(factoryState.writeMemory.mock.calls[0]![2]).toEqual(
+      Buffer.from([0x49, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]),
     );
   });
 });

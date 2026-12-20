@@ -29,6 +29,21 @@ const MAX_INSTRUCTIONS = 256;
 /** Maximum assembled byte length. */
 const MAX_ASSEMBLED_BYTES = 4096;
 
+/** Maximum unsigned 64-bit integer value. */
+const MAX_UINT64 = 0xffffffffffffffffn;
+
+/** REX.W prefix for 64-bit operand size on registers rax..rdi. */
+const REX_W_PREFIX = 0x48;
+
+/** REX.W | REX.B prefix for 64-bit operand size on extended registers r8..r15. */
+const REX_WB_PREFIX = 0x49;
+
+/** Base opcode for MOV reg64, imm64. */
+const OPCODE_MOV_REG64_IMM64 = 0xb8;
+
+/** Extended register threshold (r8..r15 start at index 8). */
+const EXTENDED_REG_START = 8;
+
 // ── Keystone FFI binding ──
 
 interface KeystoneEngine {
@@ -36,7 +51,7 @@ interface KeystoneEngine {
   ks_asm(
     ks: number,
     code: string,
-    address: number,
+    address: number | bigint,
   ): { encoding: Uint8Array; count: number; size: number };
   ks_close(ks: number): void;
   ks_errno(ks: number): number;
@@ -68,7 +83,7 @@ async function tryLoadKeystone(): Promise<KeystoneEngine | null> {
     const ks_asm = lib.ks_asm as (
       ks: number,
       code: string,
-      address: number,
+      address: number | bigint,
     ) => { encoding: Uint8Array; count: number; size: number };
     const ks_close = lib.ks_close as (ks: number) => void;
     const ks_errno = lib.ks_errno as (ks: number) => number;
@@ -143,11 +158,11 @@ const FALLBACK_TABLE: FallbackEntry[] = [
     pattern:
       /^mov\s+(rax|rcx|rdx|rbx|rsp|rbp|rsi|rdi|r8|r9|r10|r11|r12|r13|r14|r15)\s*,\s*(0x[0-9a-fA-F]+|\d+)$/i,
     encode: (m) => {
-      const reg = m[1]!;
-      const imm = BigInt(parseInt(m[2]!, 0));
+      const reg = String(m[1]);
+      const imm = parseUint64Immediate(String(m[2]));
       const regIdx = regIndex64(reg);
-      const rexW = regIdx >= 8 ? 0x41 : 0x48;
-      const opcode = 0xb8 + (regIdx % 8);
+      const rexW = regIdx >= EXTENDED_REG_START ? REX_WB_PREFIX : REX_W_PREFIX;
+      const opcode = OPCODE_MOV_REG64_IMM64 + (regIdx % EXTENDED_REG_START);
       const bytes: number[] = [rexW, opcode];
       writeInt64LE(bytes, imm);
       return bytes;
@@ -286,6 +301,40 @@ function modrmRexW(opcode: number, reg: number, rm: number): number[] {
   return [rex, opcode, 0xc0 + ((reg % 8) << 3) + (rm % 8)];
 }
 
+/**
+ * Parse a 64-bit unsigned immediate literal directly via BigInt without Number precision loss.
+ *
+ * @param literal - Hex (`0x...`) or decimal immediate string.
+ * @returns Parsed 64-bit unsigned BigInt value.
+ */
+function parseUint64Immediate(literal: string): bigint {
+  const value = BigInt(literal);
+  if (value < 0n || value > MAX_UINT64) {
+    throw new Error(`${TOOL_NAME}: 64-bit immediate out of range: ${literal}`);
+  }
+  return value;
+}
+
+/**
+ * Normalize an optional base address into a non-negative 64-bit BigInt.
+ *
+ * @param address - Optional address as number, bigint, or hex/decimal string.
+ * @returns Normalized BigInt base address.
+ */
+function normalizeBaseAddress(address?: number | bigint | string): bigint {
+  if (address === undefined) return 0n;
+  if (typeof address === 'bigint') return address;
+  if (typeof address === 'number') {
+    if (!Number.isFinite(address) || address < 0) {
+      throw new Error(`${TOOL_NAME}: invalid base address: ${String(address)}`);
+    }
+    return BigInt(Math.trunc(address));
+  }
+  const trimmed = address.trim();
+  const normalizedHex = /^0x/i.test(trimmed) ? trimmed : `0x${trimmed}`;
+  return parseUint64Immediate(normalizedHex);
+}
+
 /** Write a 64-bit little-endian value into a byte array (mutates array). */
 function writeInt64LE(bytes: number[], value: bigint): void {
   for (let i = 0; i < 8; i += 1) {
@@ -310,7 +359,17 @@ export interface AssembleResult {
   warnings?: string[];
 }
 
-export async function assembleAsm(code: string, address?: number): Promise<AssembleResult> {
+/**
+ * Assemble x64 assembly instructions into machine code bytes.
+ *
+ * @param code - Semicolon- or newline-delimited x64 assembly instructions.
+ * @param address - Optional base virtual address (number or bigint) for relative encodings.
+ * @returns Assembled bytes, hex representation, and engine metadata.
+ */
+export async function assembleAsm(
+  code: string,
+  address?: number | bigint,
+): Promise<AssembleResult> {
   // Split instructions by semicolon or newline
   const instructions = code
     .split(/[;\n]/)
@@ -330,17 +389,25 @@ export async function assembleAsm(code: string, address?: number): Promise<Assem
   // Try Keystone first
   const ks = await tryLoadKeystone();
   if (ks) {
-    return assembleWithKeystone(ks, instructions, address ?? 0);
+    return assembleWithKeystone(ks, instructions, normalizeBaseAddress(address));
   }
 
   // Fallback: built-in opcode table
   return assembleWithFallback(instructions);
 }
 
+/**
+ * Assemble instructions using the Keystone native engine with 64-bit BigInt base addresses.
+ *
+ * @param ks - Loaded Keystone FFI bindings.
+ * @param instructions - Normalized instruction strings.
+ * @param baseAddr - 64-bit base virtual address.
+ * @returns Assembled machine code result.
+ */
 function assembleWithKeystone(
   ks: KeystoneEngine,
   instructions: string[],
-  baseAddr: number,
+  baseAddr: bigint,
 ): AssembleResult {
   const KS_ARCH_X86 = 3;
   const KS_MODE_64 = 4;
@@ -354,7 +421,7 @@ function assembleWithKeystone(
   try {
     const allBytes: number[] = [];
     for (let i = 0; i < instructions.length; i += 1) {
-      const instrAddr = baseAddr + allBytes.length;
+      const instrAddr = baseAddr + BigInt(allBytes.length);
       const code = instructions[i]!;
       try {
         const result = ks.ks_asm(handle, code, instrAddr);
@@ -503,9 +570,21 @@ export class AssembleHandlers {
     });
   }
 
+  /**
+   * Assemble instructions without modifying any target process.
+   *
+   * @param args - Tool input arguments containing `code` and optional `address`.
+   * @returns Assembled machine code payload.
+   */
   private async handleAssembleOnly(args: Record<string, unknown>) {
     const code = requireStringArg(args.code, 'code', TOOL_NAME);
-    const address = typeof args.address === 'number' ? args.address : undefined;
+    const rawAddress = args.address;
+    const address =
+      typeof rawAddress === 'number' || typeof rawAddress === 'bigint'
+        ? rawAddress
+        : typeof rawAddress === 'string' && rawAddress.trim().length > 0
+          ? normalizeBaseAddress(rawAddress)
+          : undefined;
 
     const result = await assembleAsm(code, address);
 
@@ -518,13 +597,20 @@ export class AssembleHandlers {
     };
   }
 
+  /**
+   * Assemble instructions at a 64-bit target virtual address and optionally write them to a process.
+   *
+   * @param args - Tool input arguments containing `pid`, `targetAddress`, `code`, and optional `dryRun`.
+   * @returns Preview payload on dry run or write confirmation payload.
+   */
   private async handleAssembleAt(args: Record<string, unknown>) {
     const pid = await this.resolvePid(args.pid);
     const targetAddress = validateHexAddress(args.targetAddress, 'targetAddress');
     const code = requireStringArg(args.code, 'code', TOOL_NAME);
     const dryRun = argBool(args, 'dryRun', false);
+    const addrBig = normalizeBaseAddress(targetAddress);
 
-    const result = await assembleAsm(code, parseInt(targetAddress.replace(/^0x/i, ''), 16));
+    const result = await assembleAsm(code, addrBig);
 
     if (dryRun) {
       return {
@@ -552,7 +638,6 @@ export class AssembleHandlers {
       const { createPlatformProvider } = await import('@native/platform/factory.js');
       const provider = createPlatformProvider();
       const memBuf = Buffer.from(result.bytes);
-      const addrBig = BigInt(targetAddress.startsWith('0x') ? targetAddress : `0x${targetAddress}`);
       const handle = provider.openProcess(pid, true);
       try {
         await provider.writeMemory(handle, addrBig, memBuf);
