@@ -214,6 +214,9 @@ export class TaskManager {
           } else if (task.status === 'cancelled') {
             logger.warn(`Task ${taskId} (${options.name}) rejected after cancellation:`, err);
           }
+        } finally {
+          this.abortControllers.delete(taskId);
+          this.pruneExpiredTasks();
         }
       })();
     }
@@ -258,6 +261,7 @@ export class TaskManager {
     this.abortControllers.get(taskId)?.abort();
     this.abortControllers.delete(taskId);
     this.emitTaskUpdate(task);
+    this.pruneExpiredTasks();
     return true;
   }
 
@@ -298,14 +302,17 @@ export class TaskManager {
     task.status = 'cancelled';
     task.lastUpdatedAt = new Date().toISOString();
     this.abortControllers.get(taskId)?.abort();
+    this.abortControllers.delete(taskId);
     this.emitTaskUpdate(task);
 
-    if (task.cancelHandler) {
-      try {
+    try {
+      if (task.cancelHandler) {
         await task.cancelHandler();
-      } catch (e) {
-        logger.warn(`Error in cancelHandler for task ${taskId}:`, e);
       }
+    } catch (e) {
+      logger.warn(`Error in cancelHandler for task ${taskId}:`, e);
+    } finally {
+      this.pruneExpiredTasks();
     }
     return true;
   }

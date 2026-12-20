@@ -37,8 +37,77 @@ const RESULT_POLL_INTERVAL_MS = 10;
 const RESULT_POLL_MAX_INTERVAL_MS = 100;
 const TERMINAL_STATUSES = new Set<TaskRecord['status']>(['completed', 'failed', 'cancelled']);
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+interface RequestAbortCarrier {
+  signal?: AbortSignal;
+  mcpReq?: {
+    signal?: AbortSignal;
+  };
+  http?: {
+    req?: {
+      signal?: AbortSignal;
+    };
+  };
+}
+
+/**
+ * Resolve the request cancellation signal from an MCP SDK v2 `ServerContext`
+ * (`ctx.mcpReq.signal` / `ctx.http?.req?.signal`) or a top-level `{ signal }` context.
+ *
+ * @param ctx - Protocol request handler context.
+ * @returns Active request `AbortSignal`, if present.
+ */
+function resolveRequestSignal(ctx: unknown): AbortSignal | undefined {
+  if (!ctx || typeof ctx !== 'object') {
+    return undefined;
+  }
+  const carrier = ctx as RequestAbortCarrier;
+  return carrier.mcpReq?.signal ?? carrier.signal ?? carrier.http?.req?.signal;
+}
+
+/**
+ * Throw a protocol error if the caller's RPC request signal has already aborted.
+ *
+ * @param signal - Optional request abort signal from the protocol layer.
+ * @param taskId - Target task identifier for diagnostics.
+ */
+function throwIfRequestAborted(signal: AbortSignal | undefined, taskId: string): void {
+  if (signal?.aborted) {
+    throw new ProtocolError(
+      ProtocolErrorCode.InternalError,
+      `Task result request aborted while waiting for task: ${taskId}`,
+    );
+  }
+}
+
+/**
+ * Sleep for `ms` milliseconds or abort immediately when `signal` fires.
+ *
+ * @param ms - Poll backoff duration in milliseconds.
+ * @param signal - Optional request abort signal from the protocol context.
+ * @param taskId - Target task identifier for diagnostics.
+ */
+async function sleepWithAbort(
+  ms: number,
+  signal: AbortSignal | undefined,
+  taskId: string,
+): Promise<void> {
+  throwIfRequestAborted(signal, taskId);
+  await new Promise<void>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const unrefable = timer as { unref?: () => void };
+    if (typeof unrefable.unref === 'function') {
+      unrefable.unref();
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  throwIfRequestAborted(signal, taskId);
 }
 
 function invalidTask(taskId: string): ProtocolError {
@@ -78,11 +147,14 @@ export class TaskStoreAdapter {
       'tasks/result',
       { params: TaskIdParamsSchema, result: GetTaskPayloadResultSchema },
       async (params, ctx) => {
+        const requestSignal = resolveRequestSignal(ctx);
+        throwIfRequestAborted(requestSignal, params.taskId);
         const deadline = Date.now() + MAX_RESULT_WAIT_MS;
         let payload = this.taskManager.getTaskPayload(params.taskId, ctx?.sessionId);
         let pollIntervalMs = RESULT_POLL_INTERVAL_MS;
         while (payload && !TERMINAL_STATUSES.has(payload.status) && Date.now() < deadline) {
-          await sleep(pollIntervalMs);
+          await sleepWithAbort(pollIntervalMs, requestSignal, params.taskId);
+          throwIfRequestAborted(requestSignal, params.taskId);
           pollIntervalMs = Math.min(RESULT_POLL_MAX_INTERVAL_MS, pollIntervalMs * 2);
           payload = this.taskManager.getTaskPayload(params.taskId, ctx?.sessionId);
         }
