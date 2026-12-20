@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { MOJO_MONITOR_TIMEOUT_MS, MOJO_FRIDA_PROBE_TIMEOUT_MS } from '@src/constants';
 import { readEnvBoolean, readEnvInteger } from '@src/config/environment';
+import { ProcessRegistry } from '@utils/ProcessRegistry';
 
 /**
  * Hard cap on buffered Mojo messages. The monitor is a domain-level singleton
@@ -10,6 +11,18 @@ import { readEnvBoolean, readEnvInteger } from '@src/config/environment';
  * `getDroppedMessageCount()`) (b6-01).
  */
 export const MOJO_MAX_MESSAGES = readEnvInteger('JSHOOK_MOJO_MAX_MESSAGES', 10_000, { min: 1 });
+
+/** Hard cap on tracked Mojo interface entries to prevent unbounded Map growth. */
+export const MOJO_MAX_INTERFACES = readEnvInteger('JSHOOK_MOJO_MAX_INTERFACES', 1_024, { min: 8 });
+
+/** Maximum buffered characters for an unterminated Frida stdout line chunk. */
+const MOJO_MAX_STDOUT_LINE_CHARS = 1024 * 1024;
+
+interface OptionalStreamLike {
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  setEncoding?: (encoding: BufferEncoding) => unknown;
+  end?: (data?: string) => unknown;
+}
 
 /**
  * Best-effort message direction inferred from the header flags byte
@@ -141,6 +154,10 @@ async function probeFridaCli(): Promise<string | null> {
     let stdout = '';
     child.stdout?.on('data', (chunk: Buffer) => {
       stdout += chunk.toString();
+    });
+    const probeStderr = child.stderr as OptionalStreamLike | null | undefined;
+    probeStderr?.on?.('data', () => {
+      // Drain stderr to avoid pipe backpressure deadlock during probe.
     });
 
     child.on('close', (code) => {
@@ -315,16 +332,22 @@ if (!target) {
 `;
 }
 
+export interface MojoMonitorOptions {
+  /** Maximum tracked Mojo interface entries before oldest idle entries are evicted. */
+  maxInterfaces?: number;
+}
+
 export class MojoMonitor {
   private active = false;
   private simulationMode = false;
   private fridaProbeSucceeded = false;
   private deviceId?: string;
-  private fridaChild?: import('node:child_process').ChildProcess;
+  private fridaChild?: ChildProcess;
   private readonly messages: MojoMessage[] = [];
   private droppedMessages = 0;
   private readonly interfaces = new Map<string, MojoInterfaceState>();
   private readonly observedInterfaceNames = new Set<string>();
+  private readonly maxInterfaces: number;
   private availability: MojoMonitorAvailability = {
     available: false,
     fridaAvailable: false,
@@ -332,7 +355,13 @@ export class MojoMonitor {
     reason: 'Not yet initialized. Call start() to probe availability.',
   };
 
-  constructor() {
+  /**
+   * Create a Mojo IPC monitor instance with bounded message and interface catalogs.
+   *
+   * @param options - Optional capacity configuration.
+   */
+  constructor(options?: MojoMonitorOptions) {
+    this.maxInterfaces = Math.max(4, Math.trunc(options?.maxInterfaces ?? MOJO_MAX_INTERFACES));
     this.resetInterfaces();
   }
 
@@ -382,7 +411,16 @@ export class MojoMonitor {
     return this.deviceId;
   }
 
+  /**
+   * Start Mojo IPC monitoring on the target device/process, stopping any
+   * previously active Frida capture subprocess before spawning a new one.
+   *
+   * @param deviceId - Optional target process or device identifier.
+   */
   async start(deviceId?: string): Promise<void> {
+    if (this.active || this.fridaChild) {
+      await this.stop();
+    }
     this.deviceId = deviceId;
     this.availability = await detectAvailability();
     this.resetInterfaces();
@@ -403,13 +441,33 @@ export class MojoMonitor {
     }
   }
 
+  /**
+   * Stop Mojo IPC monitoring, terminate and unregister any active Frida child
+   * process, and reset buffered state.
+   */
   async stop(): Promise<void> {
     this.active = false;
     this.deviceId = undefined;
     this.fridaProbeSucceeded = false;
-    this.fridaChild?.kill();
-    this.fridaChild = undefined;
+    this.stopFridaProcess();
     this.resetInterfaces();
+  }
+
+  /**
+   * Terminate and unregister the active Frida child process if one is running.
+   */
+  private stopFridaProcess(): void {
+    const child = this.fridaChild;
+    if (!child) {
+      return;
+    }
+    this.fridaChild = undefined;
+    ProcessRegistry.unregister(child);
+    try {
+      child.kill();
+    } catch {
+      // Child may have already exited.
+    }
   }
 
   async captureMessages(filter: MojoMessageFilter = {}): Promise<MojoMessage[]> {
@@ -683,6 +741,13 @@ export class MojoMonitor {
     };
   }
 
+  /**
+   * Record a captured Mojo message into the bounded ring buffer and update
+   * interface statistics within `maxInterfaces` capacity bounds.
+   *
+   * @param message - Mojo message record to store.
+   * @param version - Mojo interface version (defaults to 1).
+   */
   recordMessage(message: MojoMessage, version = 1): void {
     if (!this.active) {
       return;
@@ -697,21 +762,74 @@ export class MojoMonitor {
       this.droppedMessages += 1;
     }
     this.messages.push(normalized);
-    this.observedInterfaceNames.add(normalized.interfaceName);
-    const existing = this.interfaces.get(normalized.interfaceName);
+    this.upsertInterfaceCount(normalized.interfaceName, version);
+  }
+
+  /**
+   * Insert or increment an interface entry while enforcing `maxInterfaces`
+   * capacity bounds by evicting the oldest idle (or oldest overall) entry.
+   *
+   * @param interfaceName - Observed Mojo interface name.
+   * @param version - Mojo interface version.
+   */
+  private upsertInterfaceCount(interfaceName: string, version: number): void {
+    this.observedInterfaceNames.add(interfaceName);
+    const existing = this.interfaces.get(interfaceName);
     if (existing) {
       existing.pendingMessages += 1;
       return;
     }
 
-    this.interfaces.set(normalized.interfaceName, {
-      name: normalized.interfaceName,
+    while (this.interfaces.size >= this.maxInterfaces) {
+      let candidateKey: string | undefined;
+      for (const [key, item] of this.interfaces.entries()) {
+        if (item.pendingMessages === 0) {
+          candidateKey = key;
+          break;
+        }
+      }
+      if (candidateKey === undefined) {
+        candidateKey = this.interfaces.keys().next().value;
+      }
+      if (candidateKey === undefined) {
+        break;
+      }
+      this.interfaces.delete(candidateKey);
+      this.observedInterfaceNames.delete(candidateKey);
+    }
+
+    this.interfaces.set(interfaceName, {
+      name: interfaceName,
       version,
       pendingMessages: 1,
     });
   }
 
+  /**
+   * Parse and dispatch a single newline-delimited Frida stdout line.
+   *
+   * @param rawLine - Raw stdout line without trailing newline.
+   */
+  private processFridaStdoutLine(rawLine: string): void {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      return;
+    }
+    const parsed = parseFridaMessage(line);
+    if (parsed) {
+      this.handleFridaMessage(parsed);
+    }
+  }
+
+  /**
+   * Spawn the Frida CLI capture script, register the subprocess in
+   * `ProcessRegistry`, drain `stderr` to prevent pipe deadlocks, and assemble
+   * line-buffered JSON messages across fragmented `stdout` chunks.
+   *
+   * @param deviceId - Optional target process name (defaults to `'chromium'`).
+   */
   async captureWithFrida(deviceId?: string): Promise<void> {
+    this.stopFridaProcess();
     const targetProcess = deviceId ?? 'chromium';
     const script = buildFridaScript();
     // Stay in simulation until a real Mojo message arrives from the script.
@@ -723,6 +841,10 @@ export class MojoMonitor {
         windowsHide: true,
       });
       this.fridaChild = child;
+      const trackableChild = child as Partial<Pick<ChildProcess, 'once'>>;
+      if (typeof trackableChild.once === 'function') {
+        ProcessRegistry.register(child);
+      }
 
       let resolved = false;
       const finish = (): void => {
@@ -734,30 +856,65 @@ export class MojoMonitor {
       // Don't block start() forever on the first message — give Frida time to
       // attach, then resolve so the monitor stays usable while capture continues.
       const probeTimeout = setTimeout(finish, MOJO_MONITOR_TIMEOUT_MS);
+      if (typeof (probeTimeout as { unref?: () => void }).unref === 'function') {
+        probeTimeout.unref();
+      }
 
-      child.stdout?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: Buffer | string) => {
-        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-        for (const rawLine of text.split('\n')) {
-          const line = rawLine.trim();
-          if (line.length === 0) continue;
-          const parsed = parseFridaMessage(line);
-          if (parsed) {
-            this.handleFridaMessage(parsed);
-          }
+      let stdoutRemainder = '';
+      const childStdout = child.stdout as OptionalStreamLike | null | undefined;
+      childStdout?.setEncoding?.('utf8');
+      childStdout?.on?.('data', (chunk: unknown) => {
+        const text =
+          typeof chunk === 'string'
+            ? chunk
+            : Buffer.isBuffer(chunk)
+              ? chunk.toString('utf8')
+              : String(chunk);
+        const combined = stdoutRemainder + text;
+        let startIndex = 0;
+        let newlineIndex = combined.indexOf('\n', startIndex);
+        while (newlineIndex !== -1) {
+          this.processFridaStdoutLine(combined.slice(startIndex, newlineIndex));
+          startIndex = newlineIndex + 1;
+          newlineIndex = combined.indexOf('\n', startIndex);
+        }
+        stdoutRemainder = combined.slice(startIndex);
+        if (stdoutRemainder.length > MOJO_MAX_STDOUT_LINE_CHARS) {
+          stdoutRemainder = '';
         }
       });
 
-      child.on('error', () => {
-        clearTimeout(probeTimeout);
-        finish();
-      });
-      child.on('close', () => {
-        clearTimeout(probeTimeout);
-        finish();
+      const childStderr = child.stderr as OptionalStreamLike | null | undefined;
+      childStderr?.on?.('data', () => {
+        // Drain stderr continuously so Frida diagnostic output never blocks on a full pipe.
       });
 
-      child.stdin?.end(script);
+      const childStdin = child.stdin as OptionalStreamLike | null | undefined;
+      childStdin?.on?.('error', () => {
+        // Guard against EPIPE if Frida exits before consuming the full hook script.
+      });
+
+      const handleChildTerminate = (): void => {
+        ProcessRegistry.unregister(child);
+        if (this.fridaChild === child) {
+          this.fridaChild = undefined;
+        }
+        clearTimeout(probeTimeout);
+        finish();
+      };
+
+      child.on('error', () => {
+        handleChildTerminate();
+      });
+      child.on('close', () => {
+        if (stdoutRemainder.length > 0) {
+          this.processFridaStdoutLine(stdoutRemainder);
+          stdoutRemainder = '';
+        }
+        handleChildTerminate();
+      });
+
+      childStdin?.end?.(script);
     });
   }
 
@@ -792,17 +949,7 @@ export class MojoMonitor {
     this.resetPendingCounts();
 
     for (const message of this.messages) {
-      this.observedInterfaceNames.add(message.interfaceName);
-      const item = this.interfaces.get(message.interfaceName);
-      if (item) {
-        item.pendingMessages += 1;
-      } else {
-        this.interfaces.set(message.interfaceName, {
-          name: message.interfaceName,
-          version: 1,
-          pendingMessages: 1,
-        });
-      }
+      this.upsertInterfaceCount(message.interfaceName, 1);
     }
   }
 
