@@ -280,4 +280,42 @@ describe('FetchStreamHandlers', () => {
     const state = freshWin.__jshookFetchStreamMonitor as { events: unknown[] };
     expect(state.events).toEqual([]);
   });
+
+  it('dynamically updates urlFilterRegex on shared state when re-enabled after an unfiltered patch', async () => {
+    await handlers.handleFetchStreamMonitorEnable({ action: 'enable' });
+    env.routes.set('chat', { ct: 'text/event-stream', chunks: ['data: chat-msg\n\n'] });
+    env.routes.set('metrics', { ct: 'text/event-stream', chunks: ['data: metric-msg\n\n'] });
+
+    // Re-enable on the already-patched window with a dynamic urlFilter.
+    const reEnable = JSON.parse(
+      (
+        await handlers.handleFetchStreamMonitorEnable({
+          action: 'enable',
+          urlFilter: '/v1/chat',
+        })
+      ).content[0]!.text,
+    );
+    expect(reEnable.success).toBe(true);
+
+    await env.win.fetch('https://stream-host/v1/chat');
+    await env.win.fetch('https://stream-host/v1/metrics');
+    await drain();
+
+    const filtered = JSON.parse(
+      (await handlers.handleFetchStreamGetEvents({ fullData: true })).content[0]!.text,
+    );
+    expect(filtered.events).toHaveLength(1);
+    expect(filtered.events[0].data).toBe('chat-msg');
+
+    // Clearing urlFilter on a third enable restores unfiltered capture.
+    await handlers.handleFetchStreamMonitorEnable({ action: 'enable' });
+    await env.win.fetch('https://stream-host/v1/metrics');
+    await drain();
+
+    const unfiltered = JSON.parse(
+      (await handlers.handleFetchStreamGetEvents({ fullData: true })).content[0]!.text,
+    );
+    expect(unfiltered.events).toHaveLength(2);
+    expect(unfiltered.events[1].data).toBe('metric-msg');
+  });
 });

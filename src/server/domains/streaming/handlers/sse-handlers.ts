@@ -57,6 +57,7 @@ type InternalSseMonitorState = {
   patched: boolean;
   maxEvents: number;
   urlFilterRaw?: string;
+  urlFilterRegex?: RegExp | null;
   events: InternalSseEvent[];
   sources: Record<string, InternalSseSource>;
   originalEventSource?: typeof EventSource;
@@ -126,10 +127,12 @@ function sseInjectionFn(config: {
     }
   }
 
+  state.urlFilterRegex = urlFilterRegex;
+
   const shouldCapture = (sourceUrl: string): boolean => {
     if (!state.urlFilterRaw) return true;
-    if (!urlFilterRegex) return false;
-    return urlFilterRegex.test(sourceUrl);
+    if (!state.urlFilterRegex) return false;
+    return state.urlFilterRegex.test(sourceUrl);
   };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- runs in browser context via evaluateWithTimeout/evaluateOnNewDocument

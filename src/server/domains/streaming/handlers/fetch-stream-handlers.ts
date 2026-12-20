@@ -76,6 +76,7 @@ function fetchStreamInjectionFn(config: {
     patched: boolean;
     maxEvents: number;
     urlFilterRaw?: string;
+    urlFilterRegex?: RegExp | null;
     events: FsEvent[];
     sources: Record<string, FsSource>;
     originalFetch?: typeof fetch;
@@ -142,10 +143,12 @@ function fetchStreamInjectionFn(config: {
     }
   }
 
+  state.urlFilterRegex = urlFilterRegex;
+
   const shouldCapture = (sourceUrl: string): boolean => {
     if (!state.urlFilterRaw) return true;
-    if (!urlFilterRegex) return false;
-    return urlFilterRegex.test(sourceUrl);
+    if (!state.urlFilterRegex) return false;
+    return state.urlFilterRegex.test(sourceUrl);
   };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- runs serialized in the browser; must stay nested so it is captured by String(fn).
