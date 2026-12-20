@@ -156,32 +156,40 @@ export class TokenBudgetManager {
 
   /**
    * Fast path for common MCP tool response envelopes:
-   *   { content: [{ type: 'text', text: string }], isError?: boolean }
+   *   { content: [{ type: 'text', text: string }, ...], isError?: boolean }
    *
-   * Avoids full recursive normalization by estimating size directly from
-   * the text payload with the same truncation semantics.
+   * Accounts for every text item in `content` (falling back to general
+   * estimation if any item is non-text) and avoids full recursive normalization.
+   *
+   * @param data - Candidate tool response payload.
+   * @returns Estimated byte size, or `null` when the payload does not match the text-envelope shape.
    */
   private tryEstimateMcpEnvelope(data: unknown): number | null {
     if (!this.isRecord(data)) return null;
     const content = data['content'];
     if (!Array.isArray(content) || content.length === 0) return null;
 
-    const first = content[0] as unknown;
-    if (!this.isRecord(first)) return null;
-    if (first['type'] !== 'text' || typeof first['text'] !== 'string') return null;
+    const baseOverheadBytes = 14 + (data['isError'] === true ? 14 : 0);
+    const perItemOverheadBytes = 28;
+    let totalBytes = baseOverheadBytes;
 
-    const text = first['text'] as string;
-    // Apply same string truncation as normalizeForSizeEstimate
-    const truncated =
-      text.length > this.MAX_ESTIMATION_STRING_LENGTH
-        ? `${text.slice(0, this.MAX_ESTIMATION_STRING_LENGTH)}...[truncated:${text.length}]`
-        : text;
+    for (const item of content) {
+      if (!this.isRecord(item)) return null;
+      if (item['type'] !== 'text' || typeof item['text'] !== 'string') return null;
 
-    // Build minimal envelope skeleton for size estimation
-    // ~40 bytes overhead for {"content":[{"type":"text","text":""}]}
-    const overhead = 42 + (data['isError'] === true ? 14 : 0);
-    const textBytes = Buffer.byteLength(truncated, 'utf8');
-    return Math.min(overhead + textBytes, this.MAX_ESTIMATION_BYTES);
+      const text = item['text'] as string;
+      const truncated =
+        text.length > this.MAX_ESTIMATION_STRING_LENGTH
+          ? `${text.slice(0, this.MAX_ESTIMATION_STRING_LENGTH)}...[truncated:${text.length}]`
+          : text;
+
+      totalBytes += perItemOverheadBytes + Buffer.byteLength(truncated, 'utf-8');
+      if (totalBytes >= this.MAX_ESTIMATION_BYTES) {
+        return this.MAX_ESTIMATION_BYTES;
+      }
+    }
+
+    return Math.min(totalBytes, this.MAX_ESTIMATION_BYTES);
   }
 
   private calculateSize(data: unknown): number {
@@ -515,7 +523,7 @@ export class TokenBudgetManager {
       .map(([tool, tokens]) => ({
         tool,
         tokens,
-        percentage: Math.round((tokens / this.currentUsage) * 100),
+        percentage: this.currentUsage > 0 ? Math.round((tokens / this.currentUsage) * 100) : 0,
       }))
       .toSorted((a, b) => b.tokens - a.tokens)
       .slice(0, 10);
