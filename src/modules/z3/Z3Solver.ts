@@ -105,7 +105,10 @@ export async function withZ3<T>(
 
   // Serialize: claim a place in the mutex chain, wait for the previous holder
   // to release, then run. `mutex` always points at the *current tail* (the
-  // gate the next caller will wait on).
+  // gate the next caller will wait on). Critically, `release()` is bound to the
+  // underlying `fn(api)` promise settlement rather than the outer timeout race,
+  // so a timed-out call cannot let the next caller enter Z3 WASM concurrently
+  // while the previous callback is still executing on the WASM heap.
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -114,13 +117,22 @@ export async function withZ3<T>(
   mutex = gate; // subsequent callers chain onto this gate
   await prev;
 
+  let released = false;
+  const releaseOnce = (): void => {
+    if (!released) {
+      released = true;
+      release();
+    }
+  };
+
+  const taskPromise = Promise.resolve().then(() => fn(api));
+  void taskPromise.then(releaseOnce, releaseOnce);
+
   try {
-    return await withTimeout(fn(api), timeoutMs);
+    return await withTimeout(taskPromise, timeoutMs);
   } catch (err) {
     logger.warn(`[z3] withZ3 callback failed: ${stringifyErr(err)}`);
     return null;
-  } finally {
-    release();
   }
 }
 
@@ -141,6 +153,9 @@ function withInitTimeout<T>(p: Promise<T>): Promise<T> {
     const timer = setTimeout(() => {
       reject(new Error(`Z3 init timed out after ${Z3_INIT_TIMEOUT_MS}ms`));
     }, Z3_INIT_TIMEOUT_MS);
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      timer.unref();
+    }
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -160,6 +175,9 @@ function withTimeout<T>(p: Promise<T>, timeoutMs?: number): Promise<T> {
     const timer = setTimeout(() => {
       reject(new Error(`Z3 call timed out after ${timeoutMs}ms`));
     }, timeoutMs);
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      timer.unref();
+    }
     p.then(
       (v) => {
         clearTimeout(timer);
