@@ -1,3 +1,5 @@
+const INITIAL_BUFFER_CAPACITY = 64;
+
 /**
  * Fixed-capacity ring buffer with O(1) push/shift.
  * Drop-in replacement for arrays used as bounded FIFO queues.
@@ -9,9 +11,20 @@ export class RingBuffer<T> {
   private tail = 0;
   private count = 0;
 
+  /**
+   * Create a bounded FIFO ring buffer with lazy backing array growth up to `capacity`.
+   *
+   * @param capacity - Maximum number of elements retained; must be a positive integer.
+   * @throws {RangeError} When `capacity` is not a positive integer.
+   */
   constructor(capacity: number) {
+    if (!Number.isInteger(capacity) || capacity <= 0) {
+      throw new RangeError('RingBuffer capacity must be a positive integer');
+    }
     this.capacity = capacity;
-    this.buf = Array.from<T | undefined>({ length: capacity });
+    this.buf = Array.from<T | undefined>({
+      length: Math.min(INITIAL_BUFFER_CAPACITY, capacity),
+    });
   }
 
   get length(): number {
@@ -56,8 +69,13 @@ export class RingBuffer<T> {
     return this.buf[this.head];
   }
 
+  /**
+   * Remove all elements and shrink the backing array back to the initial chunk size.
+   */
   clear(): void {
-    this.buf = Array.from<T | undefined>({ length: Math.min(64, this.capacity) });
+    this.buf = Array.from<T | undefined>({
+      length: Math.min(INITIAL_BUFFER_CAPACITY, this.capacity),
+    });
     this.head = 0;
     this.tail = 0;
     this.count = 0;
