@@ -210,6 +210,26 @@ function parseArgumentsWrapper(value: unknown): {
     : { toolArgs: {}, wrapperError: 'arguments must be a JSON object or a JSON string' };
 }
 
+function mergeCallToolMeta(
+  outerMeta: unknown,
+  innerMeta: unknown,
+): Record<string, unknown> | undefined {
+  const entries = new Map<string, unknown>();
+  const collectSafeEntries = (source: unknown): void => {
+    const record = asArgsObject(source);
+    if (!record) return;
+    for (const [key, value] of Object.entries(record)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      if (value !== undefined) {
+        entries.set(key, value);
+      }
+    }
+  };
+  collectSafeEntries(innerMeta);
+  collectSafeEntries(outerMeta);
+  return entries.size > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function resolveCallToolArgs(args: Record<string, unknown>): {
   toolArgs: Record<string, unknown>;
   wrapperError: string | null;
@@ -219,28 +239,44 @@ function resolveCallToolArgs(args: Record<string, unknown>): {
 
   const argsObject = asArgsObject(args.args);
   if (argsObject) {
-    toolArgs = argsObject;
+    toolArgs = { ...argsObject };
   } else if ('args' in args) {
-    // Present but unusable (array/number/null): report instead of silently
-    // invoking the tool with empty arguments.
     wrapperError = 'args must be a JSON object';
   } else if (args.parameters !== undefined) {
     ({ toolArgs, wrapperError } = parseParametersWrapper(args.parameters));
+    if (!wrapperError) {
+      toolArgs = { ...toolArgs };
+    }
   } else if (args.arguments !== undefined) {
     ({ toolArgs, wrapperError } = parseArgumentsWrapper(args.arguments));
+    if (!wrapperError) {
+      toolArgs = { ...toolArgs };
+    }
   }
 
-  // Format 4 only applies when none of the three wrappers was provided.
   if (
     Object.keys(toolArgs).length === 0 &&
     !('args' in args) &&
     !('parameters' in args) &&
     !('arguments' in args)
   ) {
+    const passthrough = new Map<string, unknown>();
     for (const [k, v] of Object.entries(args)) {
-      if (k !== 'name') {
-        toolArgs[k] = v;
+      if (k !== 'name' && k !== '_meta') {
+        passthrough.set(k, v);
       }
+    }
+    toolArgs = Object.fromEntries(passthrough);
+  }
+
+  if (!wrapperError) {
+    const mergedMeta = mergeCallToolMeta(args['_meta'], toolArgs['_meta']);
+    if (mergedMeta !== undefined) {
+      toolArgs = { ...toolArgs, _meta: mergedMeta };
+    } else if ('_meta' in toolArgs) {
+      const { _meta: _discarded, ...rest } = toolArgs;
+      void _discarded;
+      toolArgs = rest;
     }
   }
 
@@ -536,12 +572,17 @@ export async function handleCallTool(
 
   // Dispatch to the actual tool handler via executeToolWithTracking
   try {
+    const mergedMeta = mergeCallToolMeta(args['_meta'], toolArgs['_meta']);
     const validatedArgs = validateToolArgsAgainstSchema(
       name,
       getToolInputSchema(name, ctx),
       toolArgs,
     );
-    const response = await ctx.executeToolWithTracking(name, validatedArgs);
+    const dispatchArgs =
+      mergedMeta !== undefined && validatedArgs['_meta'] === undefined
+        ? { ...validatedArgs, _meta: mergedMeta }
+        : validatedArgs;
+    const response = await ctx.executeToolWithTracking(name, dispatchArgs);
 
     // Search-engine feedback (vector weight + recency) and quality
     // association are recorded inside executeToolWithTracking — the same

@@ -55,9 +55,33 @@ export function validateToolArgsAgainstSchema(
   return runParse(toolName, compiled, args);
 }
 
-function runParse(toolName: string, validator: z.ZodType, args: Record<string, unknown>) {
+function extractPreservedMeta(args: Record<string, unknown>): Record<string, unknown> | undefined {
+  const rawMeta = args['_meta'];
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    return undefined;
+  }
+  const entries = new Map<string, unknown>();
+  for (const [key, value] of Object.entries(rawMeta as Record<string, unknown>)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (value !== undefined) {
+      entries.set(key, value);
+    }
+  }
+  return entries.size > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function runParse(
+  toolName: string,
+  validator: z.ZodType,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const preservedMeta = extractPreservedMeta(args);
   try {
-    return validator.parse(args) as Record<string, unknown>;
+    const parsed = validator.parse(args) as Record<string, unknown>;
+    if (preservedMeta !== undefined && parsed['_meta'] === undefined) {
+      return { ...parsed, _meta: preservedMeta };
+    }
+    return parsed;
   } catch (error) {
     if (error instanceof ZodError) {
       throw new Error(`Invalid arguments for "${toolName}": ${normalizeMessage(error)}`, {
