@@ -52,7 +52,7 @@ pnpm run audit:tools
 pnpm run treewarden:check
 ```
 
-`pnpm run treewarden:check` 校验仓库结构策略（`treewarden.json`）：允许的顶层路径、`src/modules` 模块隔离、`src/server/domains/*` 目录契约、分层依赖方向、目录命名、无悬空 import、无运行时 import 循环等；同时 `pnpm check` 与 CI 都会运行它。策略改完后运行 `pnpm run treewarden:sync` 重新生成 `.claude/hooks/treewarden-guard.mjs` 与 `AGENTS.md` 的生成块。`.claude/settings.json` 注册了 PreToolUse 写前 guard（仓库所有者已确认提交）：在 Claude 会话里写入越界路径/跨模块新依赖会被直接拒绝，存量的 51 条跨模块 import 冻结在 `.treewarden/baseline.json`（`treewarden check --verbose` 可查看）。
+`pnpm run treewarden:check` 校验仓库结构策略（`treewarden.json`）：允许的顶层路径、`src/modules` 模块公共 API 边界（跨模块只能 `import '@modules/<module>'`（其 `index.*`），禁止 deep import 内部文件）、`src/server/domains/*` 目录契约、分层依赖方向、目录命名、无悬空 import、无运行时 import 循环等；同时 `pnpm check` 与 CI 都会运行它。策略改完后运行 `pnpm run treewarden:sync` 重新生成 `.claude/hooks/treewarden-guard.mjs` 与 `AGENTS.md` 的生成块。`.claude/settings.json` 注册了 PreToolUse 写前 guard（仓库所有者已确认提交）：在 Claude 会话里写入越界路径/跨模块 deep import 会被直接拒绝；存量的 50 处 deep import 冻结在 `.treewarden/baseline.json`（`treewarden check --verbose` 可查看），新增 deep import 会被拒绝/CI 拦截；新代码应通过目标模块 `index.*`（或先补齐其 public API）引用。
 
 如果你在处理依赖/桥接问题，可额外运行：
 

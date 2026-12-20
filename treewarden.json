@@ -93,7 +93,7 @@
   },
   "modules": {
     "root": "src/modules",
-    "isolated": true
+    "isolated": "public-api"
   },
   "guard": {
     "protected": [".treewarden/**", ".claude/hooks/treewarden-guard.mjs", ".claude/settings.json"]

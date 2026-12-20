@@ -121,7 +121,9 @@ const RESULT = (() => {
     const cross = modulesExcepted ? null : crossModuleImport(rel, content);
     if (cross) {
       return deny(
-        `${rel} (module "${cross.from}") imports "${cross.spec}" from module "${cross.to}". Modules under ${POLICY.modules.root}/ must not import each other; extract shared code or call through a public boundary.`,
+        cross.deep
+          ? `${rel} (module "${cross.from}") deep-imports "${cross.spec}" inside module "${cross.to}". Import the module public API ("@modules/${cross.to}" → index.*) instead of internal files.`
+          : `${rel} (module "${cross.from}") imports "${cross.spec}" from module "${cross.to}". Modules under ${POLICY.modules.root}/ must not import each other; extract shared code or call through a public boundary.`,
       );
     }
     // Warnings are non-blocking; retain them for optional stderr reporting in Claude mode.
@@ -244,7 +246,7 @@ function loadGuardPolicy() {
         typeof modules.root === 'string' && modules.root.trim()
           ? normalizeImportPath(modules.root.trim().replace(/\\/g, '/'))
           : 'src/modules',
-      isolated: modules.isolated !== false,
+      isolated: modules.isolated === 'public-api' ? 'public-api' : modules.isolated !== false,
       aliases,
     },
     guard: { protected: stringList(guard.protected) },
@@ -597,6 +599,7 @@ function forbiddenLayerImport(rel, content, rule) {
 }
 function crossModuleImport(rel, content) {
   if (!POLICY.modules || POLICY.modules.isolated === false) return null;
+  const publicApi = POLICY.modules.isolated === 'public-api';
   const prefix = POLICY.modules.root + '/';
   if (!rel.startsWith(prefix)) return null;
   const tail = rel.slice(prefix.length);
@@ -617,7 +620,15 @@ function crossModuleImport(rel, content) {
     }
     if (target === null || !target.startsWith(prefix)) continue;
     const to = target.slice(prefix.length).split('/')[0];
-    if (to && to !== from) return { from, to, spec };
+    if (!to || to === from) continue;
+    if (publicApi) {
+      const rest = target.slice(prefix.length + to.length + 1);
+      // Cross-module imports must hit the target module's public entry (index.* or the
+      // module directory itself).
+      if (rest === '' || /^index(?:\.[cm]?[jt]sx?)?$/.test(rest)) continue;
+      return { from, to, spec, deep: true };
+    }
+    return { from, to, spec };
   }
   return null;
 }
