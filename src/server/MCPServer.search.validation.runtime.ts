@@ -78,8 +78,19 @@ function runParse(
   const preservedMeta = extractPreservedMeta(args);
   try {
     const parsed = validator.parse(args) as Record<string, unknown>;
-    if (preservedMeta !== undefined && parsed['_meta'] === undefined) {
-      return { ...parsed, _meta: preservedMeta };
+    if (preservedMeta !== undefined) {
+      const parsedMeta = parsed['_meta'];
+      if (parsedMeta === undefined) {
+        return { ...parsed, _meta: preservedMeta };
+      }
+      if (typeof parsedMeta === 'object' && parsedMeta !== null && !Array.isArray(parsedMeta)) {
+        // A schema that declares `_meta` as a partial object strips undeclared
+        // request metadata; merge the preserved keys back under the parsed ones.
+        return {
+          ...parsed,
+          _meta: { ...preservedMeta, ...(parsedMeta as Record<string, unknown>) },
+        };
+      }
     }
     return parsed;
   } catch (error) {

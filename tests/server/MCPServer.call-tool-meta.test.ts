@@ -72,4 +72,53 @@ describe('call_tool and schema validation _meta preservation', () => {
       },
     });
   });
+
+  it('ignores sessionId supplied inside nested tool args', async () => {
+    const executeToolWithTracking = vi.fn(async () => ({
+      content: [{ type: 'text' as const, text: JSON.stringify({ ok: true }) }],
+    }));
+    const fakeCtx = {
+      router: { has: (name: string) => name === 'demo_ping' },
+      executeToolWithTracking,
+    } as unknown as MCPServerContext;
+
+    await handleCallTool(
+      fakeCtx,
+      {
+        name: 'demo_ping',
+        args: { target: 'alpha', _meta: { sessionId: 'spoofed-session', clientTag: 'v2' } },
+        _meta: { progressToken: 'prog-9' },
+      },
+      { getMetaToolHandler: () => undefined },
+    );
+
+    expect(executeToolWithTracking).toHaveBeenCalledWith('demo_ping', {
+      target: 'alpha',
+      _meta: { clientTag: 'v2', progressToken: 'prog-9' },
+    });
+  });
+
+  it('merges preserved request metadata when the schema declares a partial _meta object', () => {
+    const schema = {
+      type: 'object' as const,
+      properties: {
+        url: { type: 'string' },
+        _meta: {
+          type: 'object',
+          properties: { clientTag: { type: 'string' } },
+        },
+      },
+      required: ['url'],
+    };
+
+    const validated = validateToolArgsAgainstSchema('demo_partial_meta', schema, {
+      url: 'https://example.com',
+      _meta: { progressToken: 'tok-1', sessionId: 'sess-a', clientTag: 'v2' },
+    });
+
+    expect(validated).toEqual({
+      url: 'https://example.com',
+      _meta: { progressToken: 'tok-1', sessionId: 'sess-a', clientTag: 'v2' },
+    });
+  });
 });

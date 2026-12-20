@@ -215,18 +215,21 @@ function mergeCallToolMeta(
   innerMeta: unknown,
 ): Record<string, unknown> | undefined {
   const entries = new Map<string, unknown>();
-  const collectSafeEntries = (source: unknown): void => {
+  const collectSafeEntries = (source: unknown, allowSession: boolean): void => {
     const record = asArgsObject(source);
     if (!record) return;
     for (const [key, value] of Object.entries(record)) {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      // `sessionId` is execution attribution, not tool input: only the outer
+      // (request-context merged) metadata may set it, never nested args.
+      if (key === 'sessionId' && !allowSession) continue;
       if (value !== undefined) {
         entries.set(key, value);
       }
     }
   };
-  collectSafeEntries(innerMeta);
-  collectSafeEntries(outerMeta);
+  collectSafeEntries(innerMeta, false);
+  collectSafeEntries(outerMeta, true);
   return entries.size > 0 ? Object.fromEntries(entries) : undefined;
 }
 
