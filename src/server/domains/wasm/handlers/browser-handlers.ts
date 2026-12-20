@@ -27,7 +27,7 @@ import type {
  *
  * ES5 syntax on purpose: this runs in the page before any site script.
  */
-const WASM_CAPTURE_SCRIPT = `(function () {
+export const WASM_CAPTURE_SCRIPT = `(function () {
   if (typeof WebAssembly === 'undefined') return;
   window.__wasmModuleStorage = [];
   window.__aiHooks = window.__aiHooks || {};
@@ -60,7 +60,9 @@ const WASM_CAPTURE_SCRIPT = `(function () {
   var origInstStream = WebAssembly.instantiateStreaming;
   if (origInstStream) {
     WebAssembly.instantiateStreaming = function (source, importObject) {
-      return fetch(source).then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
+      return Promise.resolve(source).then(function (r) {
+        return (typeof r.clone === 'function' ? r.clone() : r).arrayBuffer();
+      }).then(function (buf) {
         return WebAssembly.instantiate(buf, importObject);
       });
     };
@@ -79,7 +81,9 @@ const WASM_CAPTURE_SCRIPT = `(function () {
   var origCompileStream = WebAssembly.compileStreaming;
   if (origCompileStream) {
     WebAssembly.compileStreaming = function (source) {
-      return fetch(source).then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
+      return Promise.resolve(source).then(function (r) {
+        return (typeof r.clone === 'function' ? r.clone() : r).arrayBuffer();
+      }).then(function (buf) {
         return WebAssembly.compile(buf);
       });
     };

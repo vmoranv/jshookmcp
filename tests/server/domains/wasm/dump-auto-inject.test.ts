@@ -8,7 +8,9 @@
  */
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WASM_CAPTURE_SCRIPT } from '@server/domains/wasm/handlers/browser-handlers';
 import {
   createCodeCollectorMock,
   createPageMock,
@@ -104,5 +106,72 @@ describe('wasm_dump autoInject', () => {
     expect(body.error).toBeDefined();
     expect(page.evaluateOnNewDocument).toHaveBeenCalledOnce();
     expect(reloadMock).toHaveBeenCalledOnce();
+  });
+
+  it('captures Promise<Response> via r.clone().arrayBuffer() in instantiateStreaming and compileStreaming without calling fetch(source)', async () => {
+    // Minimal valid WebAssembly module: "\0asm" + version 1
+    const minimalWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const wasmShim = {
+      instantiate: WebAssembly.instantiate.bind(WebAssembly),
+      compile: WebAssembly.compile.bind(WebAssembly),
+      instantiateStreaming: WebAssembly.instantiateStreaming
+        ? WebAssembly.instantiateStreaming.bind(WebAssembly)
+        : async () => {
+            throw new Error('original instantiateStreaming stub');
+          },
+      compileStreaming: WebAssembly.compileStreaming
+        ? WebAssembly.compileStreaming.bind(WebAssembly)
+        : async () => {
+            throw new Error('original compileStreaming stub');
+          },
+    };
+    const fakeWindow: {
+      __wasmModuleStorage?: number[][];
+      __aiHooks?: Record<string, Array<{ type: string; size: number }>>;
+    } = {};
+
+    const fetchMustNotBeCalled = vi.fn(() => {
+      throw new Error('fetch(source) must never be called on streaming Response/Promise');
+    });
+
+    runInNewContext(WASM_CAPTURE_SCRIPT, {
+      window: fakeWindow,
+      WebAssembly: wasmShim,
+      fetch: fetchMustNotBeCalled,
+      Promise,
+      ArrayBuffer,
+      Uint8Array,
+      Array,
+      Object,
+      Date,
+    });
+
+    const respForInst = new Response(minimalWasm, {
+      headers: { 'content-type': 'application/wasm' },
+    });
+    const instResult = await (
+      wasmShim.instantiateStreaming as (
+        src: Promise<Response>,
+        imports?: Record<string, Record<string, WebAssembly.ImportValue>>,
+      ) => Promise<WebAssembly.WebAssemblyInstantiatedSource>
+    )(Promise.resolve(respForInst), {});
+
+    expect(instResult.instance).toBeDefined();
+    expect(respForInst.bodyUsed).toBe(false);
+
+    const respForCompile = new Response(minimalWasm, {
+      headers: { 'content-type': 'application/wasm' },
+    });
+    const compiledMod = await (
+      wasmShim.compileStreaming as (src: Promise<Response>) => Promise<WebAssembly.Module>
+    )(Promise.resolve(respForCompile));
+
+    expect(compiledMod).toBeInstanceOf(WebAssembly.Module);
+    expect(respForCompile.bodyUsed).toBe(false);
+    expect(fetchMustNotBeCalled).not.toHaveBeenCalled();
+    expect(fakeWindow.__wasmModuleStorage).toEqual([
+      [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+      [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+    ]);
   });
 });
