@@ -279,12 +279,25 @@ function shouldOffloadString(value: string, threshold: number): boolean {
   return DATA_URI_RE.test(value) || value.length > threshold;
 }
 
-async function sanitizeValue(
+/**
+ * Walk and sanitize an arbitrary value graph with active-stack cycle breaking
+ * (`seen`) and cross-branch DAG memoization (`memo`), scheduling any required
+ * disk writes into `pendingWrites`.
+ *
+ * @param value - Input value to sanitize.
+ * @param opts - Resolved sanitizer options.
+ * @param seen - Active ancestor set for circular reference detection.
+ * @param memo - Cross-branch memoization map preventing O(2^D) shared-DAG blowup.
+ * @param pendingWrites - Collector array for asynchronous offload disk writes.
+ * @returns Sanitized value (identical reference when unchanged).
+ */
+function sanitizeValue(
   value: unknown,
   opts: Required<SanitizeOptions>,
   seen: WeakSet<object>,
+  memo: WeakMap<object, unknown>,
   pendingWrites: Promise<void>[],
-): Promise<unknown> {
+): unknown {
   if (typeof value === 'string') {
     return shouldOffloadString(value, opts.threshold)
       ? offloadString(value, opts, pendingWrites)
@@ -300,44 +313,52 @@ async function sanitizeValue(
     return value;
   }
 
-  // Cycle guard (stack-scoped): if this object is an ancestor of itself we've hit
-  // a cycle — return the reference to break it. We delete on exit (below) rather
-  // than keeping a persistent "seen" set, so that a shared object referenced from
-  // two distinct branches (a DAG, which JSON.stringify would expand anyway) is
-  // sanitized at every occurrence instead of leaking the original at the second.
+  // Cycle guard (stack-scoped): break ancestor cycles immediately.
   if (seen.has(value)) {
     return value;
   }
+
+  // Cross-branch DAG memoization: reuse already-sanitized shared subgraphs so
+  // deep shared-reference DAGs run in O(V + E) instead of O(2^D) and write at
+  // most one offload file per distinct shared node.
+  if (memo.has(value)) {
+    return memo.get(value);
+  }
+
   seen.add(value);
 
   if (Array.isArray(value)) {
     let mutated = false;
     const result: unknown[] = [];
-    for (let i = 0; i < value.length; i++) {
-      const sanitized = await sanitizeValue(value[i], opts, seen, pendingWrites);
-      if (sanitized !== value[i]) mutated = true;
+    for (const element of value) {
+      const sanitized = sanitizeValue(element, opts, seen, memo, pendingWrites);
+      if (sanitized !== element) mutated = true;
       result.push(sanitized);
     }
     seen.delete(value);
-    return mutated ? result : value;
+    const finalArray = mutated ? result : value;
+    memo.set(value, finalArray);
+    return finalArray;
   }
 
   let mutated = false;
   let skippedUnsafe = false;
-  const result: Record<string, unknown> = {};
+  const entries: Array<[string, unknown]> = [];
   for (const [key, item] of Object.entries(value)) {
     if (UNSAFE_KEYS.has(key)) {
       skippedUnsafe = true;
       continue;
     }
-    const sanitized = await sanitizeValue(item, opts, seen, pendingWrites);
+    const sanitized = sanitizeValue(item, opts, seen, memo, pendingWrites);
     if (sanitized !== item) mutated = true;
-    result[key] = sanitized;
+    entries.push([key, sanitized]);
   }
   seen.delete(value);
   // An unsafe key forces a fresh copy even when nothing else mutated, so the
   // original object (with its hostile own key) is never returned as-is.
-  return mutated || skippedUnsafe ? result : value;
+  const finalObject = mutated || skippedUnsafe ? Object.fromEntries(entries) : value;
+  memo.set(value, finalObject);
+  return finalObject;
 }
 
 /** True when `target` resolves to `base` or a directory inside it. */
@@ -384,10 +405,16 @@ export async function sanitizeForCache<T>(data: T, options: SanitizeOptions = {}
     maxFiles: options.maxFiles ?? OFFLOAD_MAX_FILES,
   };
   const pendingWrites: Promise<void>[] = [];
-  const result = (await sanitizeValue(data, opts, new WeakSet<object>(), pendingWrites)) as T;
-  // Wait for every offload write before returning so the placeholders all carry
-  // a real, readable path (same guarantee as before, now written concurrently).
-  await Promise.all(pendingWrites);
+  const result = sanitizeValue(
+    data,
+    opts,
+    new WeakSet<object>(),
+    new WeakMap<object, unknown>(),
+    pendingWrites,
+  ) as T;
+  if (pendingWrites.length > 0) {
+    await Promise.all(pendingWrites);
+  }
   return result;
 }
 
