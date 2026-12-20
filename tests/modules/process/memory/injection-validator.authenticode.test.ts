@@ -39,8 +39,9 @@ import {
 describe.runIf(process.platform === 'win32')(
   'InjectionValidator Windows PowerShell 5.1 Authenticode integration',
   () => {
-    it('verifies Microsoft Authenticode signature on C:\\Windows\\System32\\kernel32.dll via powershell.exe', async () => {
-      const kernel32Path = 'C:\\Windows\\System32\\kernel32.dll';
+    it('verifies Microsoft Authenticode signature on kernel32.dll via powershell.exe', async () => {
+      const windowsRoot = process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows';
+      const kernel32Path = join(windowsRoot, 'System32', 'kernel32.dll');
       expect(existsSync(kernel32Path)).toBe(true);
 
       processState.name = 'signed-host.exe';

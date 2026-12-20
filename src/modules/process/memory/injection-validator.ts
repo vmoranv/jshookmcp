@@ -372,6 +372,10 @@ export class InjectionValidator {
 
       if (targetValidation.isSigned === false) {
         reasons.push('target process is not digitally signed');
+      } else if (targetValidation.signatureValid !== true) {
+        // Signed-but-invalid (HashMismatch / NotTrusted / unknown status) must
+        // not bypass strict confirmation: fail closed whenever validity is unproven.
+        reasons.push('target process signature is not valid');
       }
 
       if (targetValidation.warnings.length > 0) {
