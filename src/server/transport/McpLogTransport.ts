@@ -16,6 +16,8 @@ const FLUSH_DEBOUNCE_MS = 100;
 /** Hard caps so a burst can never grow the buffer without bound. */
 const MAX_BUFFERED_LINES = 512;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
+/** Maximum combined buffered + in-flight async flush bytes before backpressure sheds new file log lines. */
+const MAX_INFLIGHT_FLUSH_BYTES = 4 * MAX_BUFFERED_BYTES;
 
 export type McpLogLevel = 'debug' | 'info' | 'warning' | 'error';
 
@@ -46,16 +48,35 @@ export class McpLogTransport {
   // shutdown never drops a buffered line. Only SIGKILL/power loss can lose them.
   private buffer: string[] = [];
   private bufferedBytes = 0;
+  private inFlightBytes = 0;
   private flushChain: Promise<void> = Promise.resolve();
   private flushTimer: NodeJS.Timeout | undefined;
-  private exitDrainRegistered = false;
+  private exitDrainListener: (() => void) | undefined;
 
   /**
-   * Bind to an MCP Server instance and enable/disable transport.
+   * Bind to an MCP Server instance and enable or disable notifications.
+   *
+   * @param server - Target MCP server instance used for `sendLoggingMessage`.
+   * @param enabled - Whether structured MCP log notifications are active.
    */
   attach(server: McpServer, enabled: boolean): void {
     this.server = server;
     this.enabled = enabled;
+  }
+
+  /**
+   * Detach the bound MCP server instance, synchronously drain any unscheduled
+   * buffer lines, and unregister the process `exit` listener so closed server
+   * instances can be garbage-collected.
+   */
+  detach(): void {
+    this.drainSync();
+    if (this.exitDrainListener) {
+      process.off('exit', this.exitDrainListener);
+      this.exitDrainListener = undefined;
+    }
+    this.server = null;
+    this.enabled = false;
   }
 
   /**
@@ -73,17 +94,21 @@ export class McpLogTransport {
   }
 
   /**
-   * Enable file logging — all log messages are appended to a timestamped file
-   * in the given directory. Failures are swallowed so the main flow is never blocked.
+   * Enable file logging so structured log lines are appended to a timestamped
+   * file in the given directory. Failures are absorbed so the main flow is never blocked.
+   *
+   * @param logDir - Directory where the timestamped log file should be created.
    */
   enableFileLogging(logDir: string): void {
     try {
       mkdirSync(logDir, { recursive: true });
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       this.filePath = join(logDir, `jshookmcp-${timestamp}.log`);
-      if (!this.exitDrainRegistered) {
-        this.exitDrainRegistered = true;
-        process.on('exit', () => this.drainSync());
+      if (!this.exitDrainListener) {
+        this.exitDrainListener = () => {
+          this.drainSync();
+        };
+        process.on('exit', this.exitDrainListener);
       }
     } catch {
       // File creation failure does not block the main flow
@@ -141,8 +166,14 @@ export class McpLogTransport {
       return;
     }
 
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    if (this.inFlightBytes + this.bufferedBytes + lineBytes > MAX_INFLIGHT_FLUSH_BYTES) {
+      // Shed excess file log lines under extreme I/O backpressure so flushChain cannot grow unbounded.
+      return;
+    }
+
     this.buffer.push(line);
-    this.bufferedBytes += line.length;
+    this.bufferedBytes += lineBytes;
     if (this.buffer.length >= MAX_BUFFERED_LINES || this.bufferedBytes >= MAX_BUFFERED_BYTES) {
       this.flush();
       return;
@@ -161,8 +192,10 @@ export class McpLogTransport {
    * Await every buffered and in-flight line reaching disk.
    *
    * `log()` is fire-and-forget by design, so callers that need durability
-   * before reading the file back (tests, an explicit checkpoint) must await
-   * this. It is a no-op when file logging is disabled or nothing is pending.
+   * before reading the file back (tests, shutdown, or an explicit checkpoint)
+   * must await this. It is a no-op when file logging is disabled or nothing is pending.
+   *
+   * @returns Promise that resolves once all queued log writes settle.
    */
   async flushPending(): Promise<void> {
     this.flush();
@@ -181,13 +214,18 @@ export class McpLogTransport {
     if (this.buffer.length === 0) return;
     const filePath = this.filePath;
     const chunk = this.buffer.join('');
+    const chunkBytes = this.bufferedBytes;
     this.buffer = [];
     this.bufferedBytes = 0;
+    this.inFlightBytes += chunkBytes;
     this.flushChain = this.flushChain
       .then(() => (filePath ? appendFile(filePath, chunk, 'utf8') : undefined))
-      // Write failure does not block the main flow; the rejection is swallowed
+      // Write failure does not block the main flow; the rejection is absorbed
       // here so it never surfaces as an unhandled rejection.
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        this.inFlightBytes = Math.max(0, this.inFlightBytes - chunkBytes);
+      });
   }
 
   /**

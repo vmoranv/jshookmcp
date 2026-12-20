@@ -691,6 +691,13 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
     if (traceFlushTimer !== undefined) clearTimeout(traceFlushTimer);
 
     try {
+      await ctx.mcpLog?.flushPending?.();
+      ctx.mcpLog?.detach?.();
+    } catch (error) {
+      logger.warn('MCP log flush on shutdown failed:', error);
+    }
+
+    try {
       await ctx.server.close();
     } catch (error) {
       logger.warn('MCP server close failed:', error);
