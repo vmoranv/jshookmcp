@@ -2,6 +2,99 @@ import { logger } from '@utils/logger';
 import { PACKER_SANDBOX_TIMEOUT_MS } from '@src/constants';
 import { ExecutionSandbox } from '@modules/security/ExecutionSandbox';
 
+/** Minimum valid Dean Edwards Packer base radix. */
+const MIN_PACKER_RADIX = 2;
+
+/** Maximum valid Dean Edwards Packer base radix (`0-9a-zA-Z`). */
+const MAX_PACKER_RADIX = 62;
+
+/** Digit alphabet used by Dean Edwards Packer base encoding. */
+const PACKER_DIGITS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** Matches maximal ASCII word tokens equivalent to `\\b<token>\\b` boundaries. */
+const ASCII_WORD_RE = /[0-9a-zA-Z_]+/gu;
+
+/** Matches the Dean Edwards Packer `eval(function(p,a,c,k,e,d){` header. */
+const PACKER_HEADER_RE =
+  /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)\s*\{/;
+
+/**
+ * Scan from an opening delimiter (`{` or `(`) to its matching closer while
+ * skipping string literals and JS comments so `)` inside payloads never truncates.
+ *
+ * @param text - Source code containing the delimiter pair.
+ * @param openIdx - Index of the opening delimiter.
+ * @param open - Opening delimiter character.
+ * @param close - Closing delimiter character.
+ * @returns Index of the matching closing delimiter, or `-1` if unbalanced.
+ */
+function scanBalancedDelimiter(text: string, openIdx: number, open: string, close: string): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (quote !== null) {
+      if (ch === '\\') {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '/' && text.charAt(i + 1) === '/') {
+      const nl = text.indexOf('\n', i + 2);
+      if (nl === -1) return -1;
+      i = nl;
+    } else if (ch === '/' && text.charAt(i + 1) === '*') {
+      const end = text.indexOf('*/', i + 2);
+      if (end === -1) return -1;
+      i = end + 1;
+    } else if (ch === open) {
+      depth++;
+    } else if (ch === close) {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Extract the argument list passed to the Dean Edwards Packer IIFE without
+ * truncating on `)` characters embedded inside quoted payload strings.
+ *
+ * @param code - Packed JavaScript source.
+ * @returns Raw argument list substring, or `null` if no valid wrapper is found.
+ */
+function extractPackerArgs(code: string): string | null {
+  const headerMatch = PACKER_HEADER_RE.exec(code);
+  if (!headerMatch) {
+    return null;
+  }
+  const openBraceIdx = headerMatch.index + headerMatch[0].length - 1;
+  const closeBraceIdx = scanBalancedDelimiter(code, openBraceIdx, '{', '}');
+  if (closeBraceIdx === -1) {
+    return null;
+  }
+  let openParenIdx = closeBraceIdx + 1;
+  while (openParenIdx < code.length && /\s/.test(code.charAt(openParenIdx))) {
+    openParenIdx++;
+  }
+  if (code.charAt(openParenIdx) !== '(') {
+    return null;
+  }
+  const closeParenIdx = scanBalancedDelimiter(code, openParenIdx, '(', ')');
+  if (closeParenIdx === -1) {
+    return null;
+  }
+  const args = code.slice(openParenIdx + 1, closeParenIdx);
+  return args.length > 0 ? args : null;
+}
+
 export interface PackerDeobfuscatorOptions {
   code: string;
   maxIterations?: number;
@@ -66,15 +159,10 @@ export class PackerDeobfuscator {
   }
 
   private async unpack(code: string): Promise<string> {
-    const match = code.match(
-      /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)\s*{([\s\S]*?)}\s*\((.*?)\)\s*\)/,
-    );
-
-    if (!match?.[2]) {
+    const args = extractPackerArgs(code);
+    if (!args) {
       return code;
     }
-
-    const args = match[2];
 
     const params = await this.parsePackerParams(args);
     if (!params) {
@@ -152,40 +240,39 @@ export class PackerDeobfuscator {
     let result = p;
 
     // Fast path: one O(n) tokenising pass over the payload instead of `c`
-    // full-string regex scans (each over a payload that grows as tokens are
-    // substituted). `\b<token>\b` is ASCII-word based, so a maximal
+    // full-string scans. `\b<token>\b` is ASCII-word based, so a maximal
     // [0-9a-zA-Z_] run that equals the token is exactly an occurrence.
     //
-    // The sequential `while (c--)` loop is only equivalent to a single pass
-    // when no replacement re-introduces a token that a LOWER-index pass would
-    // still rewrite (inserted text is always delimited by non-word characters,
-    // so any new whole-word token lies entirely inside a replacement), and
-    // when no replacement contains `$`, which `String#replace` would treat as
-    // a substitution pattern. Both are checked below; otherwise we fall back
-    // to the original loop so the output stays byte-for-byte identical.
+    // To stay 100% consistent with the descending `while (c--)` loop even under
+    // illegal radices (< 2, > 62, or non-integer, where every index maps to `'0'`),
+    // only the highest-index non-empty replacement claims a token, and we fall back
+    // to the sequential loop whenever a higher-index replacement re-introduces a
+    // token that a lower-index active entry would subsequently rewrite.
     const tokens: string[] = [];
+    const lowestActiveIndexByToken = new Map<string, number>();
     for (let i = 0; i < c; i++) {
-      tokens.push(this.base(i, a));
+      const token = this.base(i, a);
+      tokens.push(token);
+      if (k.at(i) && !lowestActiveIndexByToken.has(token)) {
+        lowestActiveIndexByToken.set(token, i);
+      }
     }
-    const indexByToken = new Map<string, number>();
-    for (let i = 0; i < c; i++) {
-      indexByToken.set(tokens[i]!, i);
-    }
+
     const replacements = new Map<string, string>();
     let singlePassSafe = true;
     for (let i = c - 1; i >= 0; i--) {
-      const replacement = k[i];
+      const replacement = k.at(i);
       if (!replacement) {
         continue;
       }
-      replacements.set(tokens[i]!, replacement);
-      if (replacement.includes('$')) {
-        singlePassSafe = false;
-        break;
+      const token = tokens.at(i) ?? '0';
+      if (replacements.has(token)) {
+        continue;
       }
-      for (const word of replacement.match(/[0-9a-zA-Z_]+/gu) ?? []) {
-        const j = indexByToken.get(word);
-        if (j !== undefined && j < i) {
+      replacements.set(token, replacement);
+      for (const word of replacement.match(ASCII_WORD_RE) ?? []) {
+        const lowestIdx = lowestActiveIndexByToken.get(word);
+        if (lowestIdx !== undefined && lowestIdx < i) {
           singlePassSafe = false;
           break;
         }
@@ -196,14 +283,14 @@ export class PackerDeobfuscator {
     }
 
     if (singlePassSafe) {
-      return p.replace(/[0-9a-zA-Z_]+/gu, (word) => replacements.get(word) ?? word);
+      return p.replace(ASCII_WORD_RE, (word) => replacements.get(word) ?? word);
     }
 
     while (c--) {
-      const replacement = k[c];
+      const replacement = k.at(c);
       if (replacement) {
-        const pattern = new RegExp('\\b' + this.base(c, a) + '\\b', 'g');
-        result = result.replace(pattern, replacement);
+        const token = this.base(c, a);
+        result = result.replace(ASCII_WORD_RE, (word) => (word === token ? replacement : word));
       }
     }
 
@@ -211,26 +298,24 @@ export class PackerDeobfuscator {
   }
 
   private base(num: number, radix: number): string {
-    const digits = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-
-    // Packer-supplied radix: radix 0/1 (or non-integers) makes the reduction
-    // loop diverge (`num / 1 === num`); the digit table supports up to 62.
-    if (!Number.isInteger(radix) || radix < 2 || radix > digits.length) {
+    // Packer-supplied radix: radix < 2, > 62, or non-integers make the reduction
+    // loop diverge or exceed the digit table; return `'0'` deterministically.
+    if (!Number.isInteger(radix) || radix < MIN_PACKER_RADIX || radix > MAX_PACKER_RADIX) {
       return '0';
     }
     if (!Number.isFinite(num) || num <= 0) {
       return '0';
     }
-    num = Math.floor(num);
+    let remaining = Math.floor(num);
 
-    if (num === 0) {
+    if (remaining === 0) {
       return '0';
     }
 
     let result = '';
-    while (num > 0) {
-      result = digits[num % radix] + result;
-      num = Math.floor(num / radix);
+    while (remaining > 0) {
+      result = PACKER_DIGITS.charAt(remaining % radix) + result;
+      remaining = Math.floor(remaining / radix);
     }
 
     return result || '0';
