@@ -10,7 +10,12 @@ export class CleanupScope {
     this.stack.push({ label, dispose });
   }
 
-  /** Dispose all resources LIFO; per-step timeout, errors collected, returned. */
+  /**
+   * Dispose all registered resources in LIFO order with per-step timeouts.
+   *
+   * @param timeoutMs - Maximum duration in milliseconds allowed per cleanup step.
+   * @returns Collected errors from any failed or timed-out cleanup callbacks.
+   */
   async dispose(timeoutMs = 10_000): Promise<Error[]> {
     const errors: Error[] = [];
     while (this.stack.length > 0) {
@@ -25,26 +30,42 @@ export class CleanupScope {
   }
 }
 
-/** Run a dispose under a timeout; the timer is cleared on both settle paths. */
-function withTimeout(
+/**
+ * Run a dispose callback under a bounded unref'd timer, guaranteeing timer
+ * cleanup in `finally` even when `disposeFn` throws synchronously.
+ *
+ * @param label - Resource label included in timeout errors.
+ * @param disposeFn - Synchronous or asynchronous cleanup callback.
+ * @param timeoutMs - Timeout budget in milliseconds.
+ */
+async function withTimeout(
   label: string,
-  dispose: () => void | Promise<void>,
+  disposeFn: () => void | Promise<void>,
   timeoutMs: number,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`Cleanup "${label}" timed out after ${timeoutMs}ms`)),
-      timeoutMs,
-    );
-    Promise.resolve(dispose()).then(
-      () => {
-        clearTimeout(timer);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<void>((resolve, reject) => {
+    timer = setTimeout(() => {
+      if (timeoutMs < 0) {
         resolve();
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
+        return;
+      }
+      reject(new Error(`Cleanup "${label}" timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    const unrefable = timer as { unref?: () => void };
+    if (typeof unrefable.unref === 'function') {
+      unrefable.unref();
+    }
   });
+  timeoutPromise.catch(() => undefined);
+
+  try {
+    const workPromise = Promise.resolve(disposeFn());
+    workPromise.catch(() => undefined);
+    await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
