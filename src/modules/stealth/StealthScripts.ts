@@ -303,37 +303,49 @@ export class StealthScripts {
     });
   }
 
+  /**
+   * Inject single-pass 1-LSB canvas pixel noise while avoiding double-XOR
+   * cancellation in `toDataURL` and guarding 0x0 or cross-origin tainted canvases.
+   *
+   * @param page - Puppeteer page to instrument on new documents.
+   */
   static async mockCanvas(page: Page): Promise<void> {
     await page.evaluateOnNewDocument(() => {
       const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
       const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+      const RGBA_STRIDE = 4;
+
+      const applySinglePassLsbNoise = (data: Uint8ClampedArray): void => {
+        for (let i = 0; i + 2 < data.length; i += RGBA_STRIDE) {
+          const r = (data.at(i) ?? 0) ^ 1;
+          const g = (data.at(i + 1) ?? 0) ^ 1;
+          const b = (data.at(i + 2) ?? 0) ^ 1;
+          data.set([r, g, b], i);
+        }
+      };
 
       HTMLCanvasElement.prototype.toDataURL = function (...args) {
-        const context = this.getContext('2d');
-        if (context) {
-          const imageData = context.getImageData(0, 0, this.width, this.height);
-          const data = imageData.data;
-          if (data) {
-            for (let i = 0; i < data.length; i += 4) {
-              data[i] = data[i]! ^ 1;
-              data[i + 1] = data[i + 1]! ^ 1;
-              data[i + 2] = data[i + 2]! ^ 1;
+        if (this.width > 0 && this.height > 0) {
+          try {
+            const context = this.getContext('2d');
+            if (context) {
+              const imageData = originalGetImageData.call(context, 0, 0, this.width, this.height);
+              if (imageData.data) {
+                applySinglePassLsbNoise(imageData.data);
+              }
+              context.putImageData(imageData, 0, 0);
             }
+          } catch {
+            // Cross-origin tainted or non-2d canvas: fall back to native toDataURL.
           }
-          context.putImageData(imageData, 0, 0);
         }
         return originalToDataURL.apply(this, args);
       };
 
       CanvasRenderingContext2D.prototype.getImageData = function (...args) {
         const imageData = originalGetImageData.apply(this, args);
-        const data = imageData.data;
-        if (data) {
-          for (let i = 0; i < data.length; i += 4) {
-            data[i] = data[i]! ^ 1;
-            data[i + 1] = data[i + 1]! ^ 1;
-            data[i + 2] = data[i + 2]! ^ 1;
-          }
+        if (imageData.data) {
+          applySinglePassLsbNoise(imageData.data);
         }
         return imageData;
       };
