@@ -76,6 +76,23 @@ const DEFAULT_CHUNK = BINARY_SECRETS_MAX_CHUNK_BYTES;
 
 const MIN_PRINTABLE = 0x20;
 const MAX_PRINTABLE = 0x7e;
+const BYTE_ALPHABET_SIZE = 256;
+const MAX_BYTE_ENTROPY_BITS = 8;
+
+export function resolveEffectiveMinEntropy(
+  configuredMinEntropy: number,
+  windowLength: number,
+  scaleFromEightBitDefault = false,
+): number {
+  if (windowLength <= 1 || configuredMinEntropy <= 0) {
+    return 0;
+  }
+  const maxTheoreticalEntropy = Math.log2(Math.min(windowLength, BYTE_ALPHABET_SIZE));
+  if (scaleFromEightBitDefault || configuredMinEntropy > maxTheoreticalEntropy) {
+    return (configuredMinEntropy / MAX_BYTE_ENTROPY_BITS) * maxTheoreticalEntropy;
+  }
+  return configuredMinEntropy;
+}
 
 export class KeyExtractor {
   /**
@@ -224,6 +241,7 @@ interface NormalizedConfig {
   readonly maxRawWindow: number;
   readonly minRawWindow: number;
   readonly minEntropy: number;
+  readonly minEntropyIsDefault: boolean;
   readonly formats: ReadonlySet<KeyFormat>;
   /** Compiled custom patterns (empty unless `formats` includes 'custom'). */
   readonly customPatterns: readonly CompiledCustomPattern[];
@@ -338,6 +356,7 @@ function normalizeOptions(opts: ExtractKeysOptions): NormalizedConfig {
     maxRawWindow: Math.max(...keyLengths),
     minRawWindow: Math.min(...keyLengths),
     minEntropy,
+    minEntropyIsDefault: opts.minEntropy === undefined,
     formats,
     customPatterns,
     includeContext,
@@ -361,8 +380,9 @@ function scanChunk(
   if (cfg.formats.has('raw')) {
     for (const w of cfg.keyLengths) {
       if (w > combined.length) continue;
+      const effectiveFloor = resolveEffectiveMinEntropy(cfg.minEntropy, w, cfg.minEntropyIsDefault);
       for (const [offset, entropy] of slidingEntropy(combined, w)) {
-        if (entropy < cfg.minEntropy) continue;
+        if (entropy < effectiveFloor) continue;
         const slice = combined.subarray(offset, offset + w);
         emit({
           absOffset: baseOffset + offset,
