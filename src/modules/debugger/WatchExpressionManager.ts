@@ -223,18 +223,37 @@ export class WatchExpressionManager {
     return watch ? watch.valueHistory : null;
   }
 
-  private deepEqual(a: unknown, b: unknown): boolean {
+  /**
+   * Deeply compare two watch values with cycle tracking so circular object
+   * graphs do not trigger call-stack overflow.
+   *
+   * @param a - First value to compare.
+   * @param b - Second value to compare.
+   * @param seen - Optional pair-tracking map guarding cyclic references.
+   * @returns `true` when `a` and `b` are structurally equal.
+   */
+  private deepEqual(
+    a: unknown,
+    b: unknown,
+    seen: WeakMap<object, WeakSet<object>> = new WeakMap(),
+  ): boolean {
     if (a === b) return true;
     if (a === null || a === undefined || b === null || b === undefined) return false;
+    if (typeof a !== 'object' || typeof b !== 'object') return false;
 
-    // Non-plain containers need explicit comparisons — Object.keys() on a Map
-    // or RegExp is empty, which used to make any two instances "equal" and
-    // silently suppressed valueChanged notifications. Each container kind is
-    // tried in a fixed order; the first one whose type guard accepts BOTH
-    // operands owns the verdict.
+    const seenForA = seen.get(a);
+    if (seenForA?.has(b)) {
+      return true;
+    }
+    if (seenForA) {
+      seenForA.add(b);
+    } else {
+      seen.set(a, new WeakSet([b]));
+    }
+
     const container = CONTAINER_COMPARATORS.find((c) => c.matches(a) && c.matches(b));
     if (container) {
-      return container.equal(a, b, (x, y) => this.deepEqual(x, y));
+      return container.equal(a, b, (x, y) => this.deepEqual(x, y, seen));
     }
 
     if (!this.isRecord(a) || !this.isRecord(b)) return false;
@@ -245,8 +264,8 @@ export class WatchExpressionManager {
     if (keysA.length !== keysB.length) return false;
 
     for (const key of keysA) {
-      if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
-      if (!this.deepEqual(a[key], b[key])) return false;
+      if (!Object.hasOwn(b, key)) return false;
+      if (!this.deepEqual(Reflect.get(a, key), Reflect.get(b, key), seen)) return false;
     }
 
     return true;
