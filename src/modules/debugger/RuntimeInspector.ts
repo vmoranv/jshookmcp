@@ -64,12 +64,38 @@ export class RuntimeInspector {
   private collector: CodeCollector;
   private debuggerManager: DebuggerManager;
   private cdpSession: CDPSession | null = null;
+  private ownsCdpSession = false;
   private enabled = false;
   private initPromise?: Promise<void>;
 
   constructor(collector: CodeCollector, debuggerManager: DebuggerManager) {
     this.collector = collector;
     this.debuggerManager = debuggerManager;
+  }
+
+  /**
+   * Resolve the active CDP session owned by `DebuggerManager`, when enabled.
+   * `RemoteObjectId` handles emitted inside `Debugger.paused` scope chains are
+   * bound to the debugger's CDP session and cannot be queried from a separate session.
+   *
+   * @returns DebuggerManager's active CDPSession, or null if unavailable.
+   */
+  private resolveDebuggerCDPSession(): CDPSession | null {
+    const candidate = this.debuggerManager as {
+      isSessionConnected?: () => boolean;
+      getCDPSession?: () => CDPSession;
+    };
+    if (typeof candidate.getCDPSession !== 'function') {
+      return null;
+    }
+    if (typeof candidate.isSessionConnected === 'function' && !candidate.isSessionConnected()) {
+      return null;
+    }
+    try {
+      return candidate.getCDPSession();
+    } catch {
+      return null;
+    }
   }
 
   async init(): Promise<void> {
@@ -91,8 +117,15 @@ export class RuntimeInspector {
 
   private async doInit(): Promise<void> {
     try {
-      const page = await this.collector.getActivePage();
-      this.cdpSession = await page.createCDPSession();
+      const sharedDebuggerSession = this.resolveDebuggerCDPSession();
+      if (sharedDebuggerSession) {
+        this.cdpSession = sharedDebuggerSession;
+        this.ownsCdpSession = false;
+      } else {
+        const page = await this.collector.getActivePage();
+        this.cdpSession = await page.createCDPSession();
+        this.ownsCdpSession = true;
+      }
 
       await this.cdpSession.send('Runtime.enable');
       this.enabled = true;
@@ -109,12 +142,13 @@ export class RuntimeInspector {
   }
 
   async enableAsyncStackTraces(maxDepth: number = 32): Promise<void> {
-    if (!this.enabled || !this.cdpSession) {
+    const activeSession = this.resolveDebuggerCDPSession() ?? this.cdpSession;
+    if (!this.enabled || !activeSession) {
       throw new PrerequisiteError('Runtime inspector not enabled. Call init() or enable() first.');
     }
 
     try {
-      await this.cdpSession.send('Debugger.setAsyncCallStackDepth', {
+      await activeSession.send('Debugger.setAsyncCallStackDepth', {
         maxDepth,
       });
 
@@ -126,12 +160,13 @@ export class RuntimeInspector {
   }
 
   async disableAsyncStackTraces(): Promise<void> {
-    if (!this.enabled || !this.cdpSession) {
+    const activeSession = this.resolveDebuggerCDPSession() ?? this.cdpSession;
+    if (!this.enabled || !activeSession) {
       throw new PrerequisiteError('Runtime inspector not enabled');
     }
 
     try {
-      await this.cdpSession.send('Debugger.setAsyncCallStackDepth', {
+      await activeSession.send('Debugger.setAsyncCallStackDepth', {
         maxDepth: 0,
       });
 
@@ -151,8 +186,11 @@ export class RuntimeInspector {
       await this.cdpSession.send('Runtime.disable');
       this.enabled = false;
 
-      await this.cdpSession.detach();
+      if (this.ownsCdpSession) {
+        await this.cdpSession.detach();
+      }
       this.cdpSession = null;
+      this.ownsCdpSession = false;
 
       logger.info('Runtime inspector disabled and cleaned up');
     } catch (error) {
@@ -203,8 +241,15 @@ export class RuntimeInspector {
     }
   }
 
+  /**
+   * Retrieve scope variables for a paused call frame, preferring `DebuggerManager`'s active CDP session.
+   *
+   * @param callFrameId - Paused call frame identifier from `Debugger.paused`.
+   * @returns Scope variables grouped by scope chain entry.
+   */
   async getScopeVariables(callFrameId: string): Promise<ScopeVariables[]> {
-    if (!this.enabled || !this.cdpSession) {
+    const activeSession = this.resolveDebuggerCDPSession() ?? this.cdpSession;
+    if (!this.enabled || !activeSession) {
       throw new PrerequisiteError(
         'Runtime inspector is not enabled. Call init() or enable() first.',
       );
@@ -274,8 +319,16 @@ export class RuntimeInspector {
     return await this.getScopeVariables(topFrame.callFrameId);
   }
 
+  /**
+   * Query own properties for a remote `objectId`, preferring `DebuggerManager`'s active CDP session
+   * so scope object handles emitted on `Debugger.paused` resolve in their owning CDP context.
+   *
+   * @param objectId - CDP `RemoteObjectId` to inspect.
+   * @returns Formatted variable descriptors.
+   */
   async getObjectProperties(objectId: string): Promise<VariableInfo[]> {
-    if (!this.enabled || !this.cdpSession) {
+    const activeSession = this.resolveDebuggerCDPSession() ?? this.cdpSession;
+    if (!this.enabled || !activeSession) {
       throw new PrerequisiteError(
         'Runtime inspector is not enabled. Call init() or enable() first.',
       );
@@ -286,7 +339,7 @@ export class RuntimeInspector {
     }
 
     try {
-      const result = (await this.cdpSession.send('Runtime.getProperties', {
+      const result = (await activeSession.send('Runtime.getProperties', {
         objectId,
         ownProperties: true,
         accessorPropertiesOnly: false,
@@ -359,7 +412,8 @@ export class RuntimeInspector {
   }
 
   async evaluateGlobal(expression: string): Promise<unknown> {
-    if (!this.enabled || !this.cdpSession) {
+    const activeSession = this.cdpSession ?? this.resolveDebuggerCDPSession();
+    if (!this.enabled || !activeSession) {
       throw new PrerequisiteError(
         'Runtime inspector is not enabled. Call init() or enable() first.',
       );
@@ -370,7 +424,7 @@ export class RuntimeInspector {
     }
 
     try {
-      const result = (await this.cdpSession.send('Runtime.evaluate', {
+      const result = (await activeSession.send('Runtime.evaluate', {
         expression,
         returnByValue: true,
       })) as RuntimeEvaluateResponse;
@@ -428,8 +482,11 @@ export class RuntimeInspector {
     }
 
     if (this.cdpSession) {
-      await this.cdpSession.detach();
+      if (this.ownsCdpSession) {
+        await this.cdpSession.detach();
+      }
       this.cdpSession = null;
+      this.ownsCdpSession = false;
     }
 
     logger.info('Runtime inspector closed');
