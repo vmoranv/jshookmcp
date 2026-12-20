@@ -16,6 +16,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { requireKoffi, type KoffiLibraryHandle } from '../koffi-loader';
+import { normalizePtraceResult } from './linux/LinuxPtraceHelper';
 import { BREAKPOINT_HIT_TIMEOUT_MS, BREAKPOINT_TRACE_MAX_HITS } from '@src/constants';
 import type {
   BreakpointAccess,
@@ -120,7 +121,7 @@ function waitpidFn(): KoffiFunc {
 
 function ptrace(req: number, pid: number, addr: number, data: bigint): bigint {
   // PTRACE_POKEUSER takes the offset as addr (int) and the value as data (void*).
-  return ptraceFn()(BigInt(req), pid, addr, data) as bigint;
+  return normalizePtraceResult(ptraceFn()(BigInt(req), pid, addr, data), 'LinuxBP');
 }
 
 function peekUser(pid: number, offset: number): bigint {
@@ -137,7 +138,14 @@ function pokeUser(pid: number, offset: number, value: bigint): void {
 
 function getRegs(pid: number): Buffer {
   const buf = Buffer.alloc(REGS_SIZE);
-  ptraceFn()(BigInt(PTRACE_GETREGS), pid, 0, requireKoffi().address(buf) as bigint);
+  if (
+    normalizePtraceResult(
+      ptraceFn()(BigInt(PTRACE_GETREGS), pid, 0, requireKoffi().address(buf) as bigint),
+      'LinuxBP',
+    ) !== 0n
+  ) {
+    throw new Error(`LinuxBP: PTRACE_GETREGS failed for pid ${pid}`);
+  }
   return buf;
 }
 

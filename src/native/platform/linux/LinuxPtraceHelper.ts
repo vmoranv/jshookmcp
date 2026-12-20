@@ -155,6 +155,8 @@ export function remoteSyscall(
   const saved = Buffer.alloc(REGS_SIZE);
   let attached = false;
   let regsSaved = false;
+  let result: PtraceResult | undefined;
+  let cleanupFailure: unknown = null;
 
   try {
     // Attach — ptrace returns 0 on success and -1 on failure.
@@ -215,23 +217,40 @@ export function remoteSyscall(
     const rax = regs.readBigUInt64LE(OFF_RAX);
 
     const isErr = rax >= 0xfffffffffffff000n;
-    return { rax, error: isErr };
+    result = { rax, error: isErr };
   } finally {
+    // Cleanup runs in `finally`, but any failure is captured rather than
+    // thrown here (throwing in `finally` would mask the body error).
     if (attached) {
       if (regsSaved) {
         try {
-          ptrace(PTRACE_SETREGS, pid, null, requireKoffi().address(saved));
-        } catch {
-          // ensure PTRACE_DETACH still runs if register restore throws
+          if (ptrace(PTRACE_SETREGS, pid, null, requireKoffi().address(saved)) !== 0n) {
+            cleanupFailure = new Error(
+              `LinuxPtrace: PTRACE_SETREGS (restore) failed for pid ${pid}`,
+            );
+          }
+        } catch (error) {
+          cleanupFailure = error;
         }
       }
-      try {
-        ptrace(PTRACE_DETACH, pid, null, null);
-      } catch {
-        // best-effort detach
+      if (cleanupFailure === null) {
+        // Only detach after a successful register restore: detaching would
+        // resume the tracee with our injected registers. A failed restore
+        // leaves it stopped, which is the safer state.
+        try {
+          if (ptrace(PTRACE_DETACH, pid, null, null) !== 0n) {
+            cleanupFailure = new Error(`LinuxPtrace: PTRACE_DETACH failed for pid ${pid}`);
+          }
+        } catch (error) {
+          cleanupFailure = error;
+        }
       }
     }
   }
+  if (cleanupFailure !== null) {
+    throw cleanupFailure;
+  }
+  return result!;
 }
 
 /**

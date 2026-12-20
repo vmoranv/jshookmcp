@@ -31,6 +31,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { requireKoffi, type KoffiLibraryHandle } from '../../koffi-loader';
+import { normalizePtraceResult } from './LinuxPtraceHelper';
 import { BREAKPOINT_HIT_TIMEOUT_MS } from '@src/constants';
 import type { AccessBreakpointEngine } from '@native/platform/AccessBreakpointEngine';
 import type {
@@ -131,7 +132,7 @@ function waitpidFn(): KoffiFunc {
 // ── ptrace helpers ──────────────────────────────────────────────────────
 
 function ptrace(req: number, pid: number, addr: bigint, data: bigint): bigint {
-  return ptraceFn()(BigInt(req), pid, addr, data) as bigint;
+  return normalizePtraceResult(ptraceFn()(BigInt(req), pid, addr, data), 'LinuxInt3');
 }
 
 /** PTRACE_PEEKTEXT: read one 8-byte word at `addr` (throws on ptrace error). */
@@ -154,13 +155,17 @@ function pokeWord(pid: number, addr: bigint, word: bigint): void {
 /** PTRACE_GETREGS: read the arch's register set into a fresh buffer. */
 function getRegs(pid: number): Buffer {
   const buf = Buffer.alloc(ARCH.regsSize);
-  ptrace(PTRACE_GETREGS, pid, 0n, requireKoffi().address(buf) as bigint);
+  if (ptrace(PTRACE_GETREGS, pid, 0n, requireKoffi().address(buf) as bigint) !== 0n) {
+    throw new Error(`LinuxInt3: PTRACE_GETREGS failed for pid ${pid}`);
+  }
   return buf;
 }
 
 /** PTRACE_SETREGS: write a register-set buffer back to the tracee. */
 function setRegs(pid: number, buf: Buffer): void {
-  ptrace(PTRACE_SETREGS, pid, 0n, requireKoffi().address(buf) as bigint);
+  if (ptrace(PTRACE_SETREGS, pid, 0n, requireKoffi().address(buf) as bigint) !== 0n) {
+    throw new Error(`LinuxInt3: PTRACE_SETREGS failed for pid ${pid}`);
+  }
 }
 
 // ── waitpid helpers ─────────────────────────────────────────────────────
