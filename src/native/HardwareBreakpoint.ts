@@ -266,8 +266,17 @@ export class HardwareBreakpointEngine {
         bp.lastHit = Date.now();
 
         // Clear debug-register hit state (DR6 on AMD64; no-op on ARM64).
+        // For fault-class instruction execution breakpoints on AMD64, set EFLAGS.RF (0x10000)
+        // so resuming the thread steps past the breakpoint instruction instead of re-trapping.
         if (!IS_ARM64_WINDOWS) {
-          ctxBuf.writeBigUInt64LE(0n, 0x68);
+          const x64Dr6Offset = 0x68;
+          const x64EflagsOffset = 0x44;
+          const x64EflagsResumeFlag = 0x00010000;
+          ctxBuf.writeBigUInt64LE(0n, x64Dr6Offset);
+          if (bp.access === 'execute') {
+            const currentEflags = ctxBuf.readUInt32LE(x64EflagsOffset);
+            ctxBuf.writeUInt32LE((currentEflags | x64EflagsResumeFlag) >>> 0, x64EflagsOffset);
+          }
         }
         SetThreadContext(hThread, ctxBuf);
 
