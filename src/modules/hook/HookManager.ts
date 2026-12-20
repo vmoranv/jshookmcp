@@ -205,12 +205,18 @@ export class HookManager {
     return Array.from(this.hookScripts.keys());
   }
 
+  /**
+   * Record one hook invocation while enforcing per-hook and global record caps.
+   *
+   * @param hookId - Identifier of the invoked hook.
+   * @param record - Captured hook invocation record.
+   */
   recordHookCall(hookId: string, record: HookRecord): void {
-    if (!this.hooks.has(hookId)) {
-      this.hooks.set(hookId, []);
+    let records = this.hooks.get(hookId);
+    if (!records) {
+      records = [];
+      this.hooks.set(hookId, records);
     }
-
-    const records = this.hooks.get(hookId)!;
 
     if (records.length >= this.MAX_HOOK_RECORDS) {
       records.shift();
@@ -231,28 +237,37 @@ export class HookManager {
     }
   }
 
+  /**
+   * Evict at least one oldest record from the hook holding the earliest timestamp
+   * when total stored records exceed `MAX_TOTAL_RECORDS`.
+   */
   private cleanupOldestRecords(): void {
     let oldestHookId: string | null = null;
     let oldestTimestamp = Infinity;
 
     for (const [hookId, records] of this.hooks.entries()) {
-      if (records.length > 0) {
-        const firstRecord = records[0];
-        if (firstRecord && firstRecord.timestamp < oldestTimestamp) {
-          oldestTimestamp = firstRecord.timestamp;
-          oldestHookId = hookId;
-        }
+      const firstRecord = records.at(0);
+      if (firstRecord && firstRecord.timestamp < oldestTimestamp) {
+        oldestTimestamp = firstRecord.timestamp;
+        oldestHookId = hookId;
       }
     }
 
-    if (oldestHookId) {
-      const records = this.hooks.get(oldestHookId)!;
-      const removeCount = Math.floor(records.length / 2);
-      records.splice(0, removeCount);
-      logger.warn(
-        `Cleaned up ${removeCount} old records from ${oldestHookId} (total records exceeded limit)`,
-      );
+    if (oldestHookId === null) {
+      return;
     }
+    const records = this.hooks.get(oldestHookId);
+    if (!records || records.length === 0) {
+      return;
+    }
+    const removeCount = Math.max(1, Math.floor(records.length / 2));
+    records.splice(0, removeCount);
+    if (records.length === 0) {
+      this.hooks.delete(oldestHookId);
+    }
+    logger.warn(
+      `Cleaned up ${removeCount} old records from ${oldestHookId} (total records exceeded limit)`,
+    );
   }
 
   getHookRecordsStats(): {
