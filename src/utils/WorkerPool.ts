@@ -13,6 +13,8 @@ export interface WorkerPoolOptions {
   minWorkers?: number;
   maxWorkers?: number;
   idleTimeoutMs?: number;
+  maxQueueSize?: number;
+  maxStartupFailures?: number;
   resourceLimits?: ResourceLimits;
 }
 
@@ -42,15 +44,22 @@ interface PooledWorker {
   busy: boolean;
   activeJobId: number | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  completedJobs: number;
+  startupFailureRecorded: boolean;
 }
 
 const DEFAULT_MIN_WORKERS = WORKER_POOL_MIN_WORKERS;
 const DEFAULT_MAX_WORKERS = WORKER_POOL_MAX_WORKERS;
 const DEFAULT_IDLE_TIMEOUT_MS = WORKER_POOL_IDLE_TIMEOUT_MS;
 const DEFAULT_JOB_TIMEOUT_MS = WORKER_POOL_JOB_TIMEOUT_MS;
+/** Default maximum number of waiting jobs allowed in a pool queue. */
+const DEFAULT_MAX_QUEUE_SIZE = 4096;
+/** Consecutive zero-completion worker crashes before tripping startup circuit breaker. */
+const DEFAULT_MAX_STARTUP_FAILURES = 3;
 
 /**
- * Generic worker pool with O(1) dispatch, idle eviction, and graceful shutdown.
+ * Generic worker pool with bounded queue, startup-crash circuit breaker,
+ * unref'd idle eviction timers, and graceful shutdown.
  */
 export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
   private readonly name: string;
@@ -58,6 +67,8 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
   private readonly minWorkers: number;
   private readonly maxWorkers: number;
   private readonly idleTimeoutMs: number;
+  private readonly maxQueueSize: number;
+  private readonly maxStartupFailures: number;
   private readonly resourceLimits?: ResourceLimits;
 
   private readonly workers = new Map<number, PooledWorker>();
@@ -67,6 +78,8 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
   private nextWorkerId = 1;
   private nextJobId = 1;
   private closed = false;
+  private consecutiveStartupFailures = 0;
+  private startupCircuitBroken = false;
 
   constructor(options: WorkerPoolOptions) {
     this.name = options.name ?? 'worker-pool';
@@ -74,6 +87,8 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
     this.minWorkers = options.minWorkers ?? DEFAULT_MIN_WORKERS;
     this.maxWorkers = options.maxWorkers ?? DEFAULT_MAX_WORKERS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    this.maxQueueSize = options.maxQueueSize ?? DEFAULT_MAX_QUEUE_SIZE;
+    this.maxStartupFailures = options.maxStartupFailures ?? DEFAULT_MAX_STARTUP_FAILURES;
     this.resourceLimits = options.resourceLimits;
 
     if (!this.workerScript || this.workerScript.trim().length === 0) {
@@ -88,13 +103,38 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
     if (this.minWorkers > this.maxWorkers) {
       throw this.toError('minWorkers cannot be greater than maxWorkers');
     }
+    if (!Number.isInteger(this.maxQueueSize) || this.maxQueueSize < 1) {
+      throw this.toError('maxQueueSize must be an integer >= 1');
+    }
+    if (!Number.isInteger(this.maxStartupFailures) || this.maxStartupFailures < 1) {
+      throw this.toError('maxStartupFailures must be an integer >= 1');
+    }
 
     this.ensureMinWorkers();
   }
 
+  /**
+   * Submit a payload for execution on a pooled worker thread.
+   *
+   * @param payload - Serializable job input sent to the worker.
+   * @param timeoutMs - Per-job execution timeout in milliseconds.
+   * @returns Promise resolving with the worker's response payload.
+   */
   submit(payload: TPayload, timeoutMs = DEFAULT_JOB_TIMEOUT_MS): Promise<TResult> {
     if (this.closed) {
       return Promise.reject(this.toError('pool is closed'));
+    }
+    if (this.startupCircuitBroken && this.workers.size === 0) {
+      return Promise.reject(
+        this.toError(
+          `worker startup circuit breaker open after ${this.consecutiveStartupFailures} consecutive startup failures`,
+        ),
+      );
+    }
+    if (this.queuedJobs.length >= this.maxQueueSize) {
+      return Promise.reject(
+        this.toError(`worker queue is full (maxQueueSize=${this.maxQueueSize})`),
+      );
     }
 
     return new Promise<TResult>((resolve, reject) => {
@@ -158,7 +198,7 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
 
   private ensureMinWorkers(): void {
     /* v8 ignore next */
-    if (this.closed) return;
+    if (this.closed || this.startupCircuitBroken) return;
     while (this.workers.size < this.minWorkers) {
       this.spawnWorker();
     }
@@ -171,7 +211,7 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
     while (this.queuedJobs.length > 0) {
       let worker = this.findIdleWorker();
       if (!worker) {
-        if (this.workers.size < this.maxWorkers) {
+        if (!this.startupCircuitBroken && this.workers.size < this.maxWorkers) {
           worker = this.spawnWorker();
         } else {
           return;
@@ -209,6 +249,8 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
       busy: false,
       activeJobId: null,
       idleTimer: null,
+      completedJobs: 0,
+      startupFailureRecorded: false,
     };
 
     worker.on('message', (message: unknown) => this.handleWorkerMessage(id, message));
@@ -270,6 +312,9 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
 
     const worker = this.workers.get(workerId);
     if (worker) {
+      worker.completedJobs += 1;
+      this.consecutiveStartupFailures = 0;
+      this.startupCircuitBroken = false;
       worker.busy = false;
       worker.activeJobId = null;
       this.armIdleTimer(worker);
@@ -286,10 +331,45 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
     this.pumpQueue();
   }
 
+  /**
+   * Record a worker crash when the thread has never completed any job and trip
+   * the circuit breaker once `maxStartupFailures` consecutive startup crashes occur.
+   *
+   * @param worker - Failing pooled worker entry.
+   */
+  private recordStartupFailureIfNeeded(worker: PooledWorker): void {
+    if (worker.completedJobs > 0 || worker.startupFailureRecorded) {
+      return;
+    }
+    worker.startupFailureRecorded = true;
+    this.consecutiveStartupFailures += 1;
+    if (this.consecutiveStartupFailures >= this.maxStartupFailures) {
+      this.startupCircuitBroken = true;
+      if (this.workers.size === 0) {
+        this.rejectQueuedOnStartupCircuit();
+      }
+    }
+  }
+
+  /**
+   * Drain queued jobs when no live workers remain and the startup circuit breaker is open.
+   */
+  private rejectQueuedOnStartupCircuit(): void {
+    const breakerError = this.toError(
+      `worker startup circuit breaker open after ${this.consecutiveStartupFailures} consecutive startup failures`,
+    );
+    while (this.queuedJobs.length > 0) {
+      const job = this.queuedJobs.shift();
+      job?.reject(breakerError);
+    }
+  }
+
   private handleWorkerFailure(workerId: number, error: Error): void {
     const worker = this.workers.get(workerId);
     /* v8 ignore next */
     if (!worker) return;
+
+    this.recordStartupFailureIfNeeded(worker);
 
     const activeJobId = worker.activeJobId;
     if (activeJobId !== null) {
@@ -302,6 +382,10 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
     }
 
     void this.terminateWorker(workerId).then(() => {
+      if (this.startupCircuitBroken && this.workers.size === 0) {
+        this.rejectQueuedOnStartupCircuit();
+        return;
+      }
       this.ensureMinWorkers();
       this.pumpQueue();
     });
@@ -315,6 +399,7 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
     const activeJobId = worker.activeJobId;
     this.workers.delete(workerId);
     if (worker.idleTimer) clearTimeout(worker.idleTimer);
+    this.recordStartupFailureIfNeeded(worker);
 
     if (activeJobId !== null) {
       const activeJob = this.activeJobs.get(activeJobId);
@@ -323,6 +408,11 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
         this.activeJobs.delete(activeJobId);
         activeJob.reject(this.toError(`worker exited unexpectedly with code ${code}`));
       }
+    }
+
+    if (this.startupCircuitBroken && this.workers.size === 0) {
+      this.rejectQueuedOnStartupCircuit();
+      return;
     }
 
     this.ensureMinWorkers();
@@ -350,6 +440,9 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
       if (!current || current.busy || this.workers.size <= this.minWorkers) return;
       void this.terminateWorker(worker.id);
     }, this.idleTimeoutMs);
+    if (typeof (worker.idleTimer as { unref?: () => void }).unref === 'function') {
+      worker.idleTimer.unref();
+    }
   }
 
   private async terminateWorker(workerId: number): Promise<void> {
