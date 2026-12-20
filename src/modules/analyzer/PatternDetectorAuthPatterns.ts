@@ -157,19 +157,33 @@ function collectHeaderSignatures(req: NetworkRequest, patterns: SignaturePattern
   }
 }
 
+/**
+ * Narrow an unknown parsed JSON value to a non-null, non-array plain object.
+ *
+ * @param value - Result returned by `JSON.parse`.
+ * @returns `true` if `value` is safe to inspect with `Object.entries`.
+ */
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** Signature candidates carried in a JSON or form-encoded POST body. */
 function collectBodySignatures(req: NetworkRequest, patterns: SignaturePattern[]): void {
   if (!req.postData || req.postData.length === 0) return;
 
-  let bodyData: Record<string, unknown>;
+  let parsedBody: unknown;
   try {
-    bodyData = JSON.parse(req.postData) as Record<string, unknown>;
+    parsedBody = JSON.parse(req.postData) as unknown;
   } catch {
     collectFormBodySignatures(req, patterns);
     return;
   }
 
-  for (const [key, value] of Object.entries(bodyData)) {
+  if (!isPlainJsonObject(parsedBody)) {
+    return;
+  }
+
+  for (const [key, value] of Object.entries(parsedBody)) {
     const keyLower = key.toLowerCase();
     const isSignatureField = SIGNATURE_KEYWORDS.some((keyword) => keyLower.includes(keyword));
     if (!isSignatureField || typeof value !== 'string') continue;
@@ -179,7 +193,7 @@ function collectBodySignatures(req: NetworkRequest, patterns: SignaturePattern[]
     patterns.push({
       type: signType,
       location: `${req.url} (POST body: ${key})`,
-      parameters: Object.keys(bodyData).filter((k) => k !== key),
+      parameters: Object.keys(parsedBody).filter((k) => k !== key),
       confidence,
     });
   }
@@ -353,8 +367,11 @@ function collectBodyTokens(req: NetworkRequest): TokenPattern[] {
   }
   const patterns: TokenPattern[] = [];
   try {
-    const bodyData = JSON.parse(req.postData);
-    for (const [key, value] of Object.entries(bodyData)) {
+    const parsedBody = JSON.parse(req.postData) as unknown;
+    if (!isPlainJsonObject(parsedBody)) {
+      return patterns;
+    }
+    for (const [key, value] of Object.entries(parsedBody)) {
       const isTokenField = hasKeyword(key.toLowerCase(), TOKEN_BODY_KEYWORDS);
       if (!isTokenField || typeof value !== 'string' || value.length <= PATTERN_TOKEN_MIN_LENGTH) {
         continue;
