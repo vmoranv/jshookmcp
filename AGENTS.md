@@ -10,6 +10,11 @@ Policy: `treewarden.json` — jshookmcp repository structure policy — one MCP 
 - Rule `max-src-depth`: max path depth 8 for `src/**`
 - Rule `domain-contract`: require `manifest.ts`, `definitions.ts` in `src/server/domains/*` (excluding `src/server/domains/shared`)
 - Rule `leaf-layers`: forbid imports from `src/config/**, src/errors/**, src/types/**, src/constants/**, src/utils/**` to `src/server/**, src/modules/**, src/native/**, src/cli/**, packages/**`
+- Rule `require-core-dirs`: require directories `src/server/domains`, `src/modules`, `src/native`, `tests`, `packages/extension-sdk/src`
+- Rule `src-dir-naming`: naming in `src/**` — dirPattern `^[a-z0-9][a-z0-9._-]*$`
+- Rule `domain-root-files`: files in `src/server/domains/*` must match `*.ts`
+- Rule `src-no-dangling-imports`: no dangling local imports under `src/**`
+- Rule `src-no-import-cycles`: no import cycles under `src/**`
 - Do not edit generated files (`.claude/**`, this block); change `treewarden.json` and run `treewarden sync`.
 - Verify with `treewarden check`; fix layout violations by moving files, not by adding exceptions.
 <!-- treewarden:end -->

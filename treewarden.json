@@ -140,6 +140,40 @@
         "src/utils/**"
       ],
       "forbid": ["src/server/**", "src/modules/**", "src/native/**", "src/cli/**", "packages/**"]
+    },
+    {
+      "id": "require-core-dirs",
+      "type": "require-dirs",
+      "dirs": [
+        "src/server/domains",
+        "src/modules",
+        "src/native",
+        "tests",
+        "packages/extension-sdk/src"
+      ]
+    },
+    {
+      "id": "src-dir-naming",
+      "type": "naming",
+      "scope": "src/**",
+      "dirPattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    {
+      "id": "domain-root-files",
+      "type": "allow-files",
+      "scope": "src/server/domains/*",
+      "allow": ["*.ts"],
+      "exclude": ["src/server/domains/shared/**"]
+    },
+    {
+      "id": "src-no-dangling-imports",
+      "type": "no-dangling-imports",
+      "scope": "src/**"
+    },
+    {
+      "id": "src-no-import-cycles",
+      "type": "no-import-cycles",
+      "scope": "src/**"
     }
   ]
 }
