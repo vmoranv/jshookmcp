@@ -70,6 +70,8 @@ const MAX_STEP_OUTCOMES_PER_RUN = 100;
 /** Truncation limits: summaries only, never full error payloads. */
 const MAX_ERROR_MESSAGE_CHARS = 500;
 const MAX_ERROR_SNIPPET_CHARS = 200;
+/** Default LRU cap on distinct workflow IDs retained in `lastSuccess`. */
+export const DEFAULT_MAX_LAST_SUCCESS_WORKFLOWS = 256;
 
 /** Snapshot payload persisted by the RuntimeSnapshotScheduler (stage-3 wiring). */
 export interface WorkflowRunStoreSnapshot {
@@ -84,13 +86,24 @@ export class WorkflowRunStore implements SnapshotSource {
   private readonly runs = new Map<string, WorkflowRunEntry>();
   // Only the latest successful run per workflow is retained, and only as a
   // summary (step-result KEYS) — never the raw step outputs — so a long-lived
-  // process cannot accumulate unbounded payloads here.
+  // process cannot accumulate unbounded payloads here. Bounded by maxLastSuccess (LRU).
   private readonly lastSuccess = new Map<string, WorkflowRunEntry>();
   private readonly maxRuns: number;
+  private readonly maxLastSuccess: number;
   private dirty = false;
 
-  constructor(maxRuns: number = WORKFLOW_MAX_RUNS) {
+  /**
+   * Create a bounded workflow run history store.
+   *
+   * @param maxRuns - Maximum total run entries retained across all workflows.
+   * @param maxLastSuccess - Maximum distinct workflow IDs retained in `lastSuccess` (LRU).
+   */
+  constructor(
+    maxRuns: number = WORKFLOW_MAX_RUNS,
+    maxLastSuccess: number = DEFAULT_MAX_LAST_SUCCESS_WORKFLOWS,
+  ) {
     this.maxRuns = Math.max(1, Math.trunc(maxRuns) || 1);
+    this.maxLastSuccess = Math.max(1, Math.trunc(maxLastSuccess) || 1);
   }
 
   recordSuccess(result: ExecuteWorkflowResult): void {
@@ -106,7 +119,7 @@ export class WorkflowRunStore implements SnapshotSource {
       fallbackCount: deriveFallbackCount(result.spans),
     };
     this.setRun(result.runId, entry);
-    this.lastSuccess.set(result.workflowId, entry);
+    this.setLastSuccess(result.workflowId, entry);
     this.markDirty();
     logger.debug(`workflow run recorded: ${result.runId} (${result.workflowId})`);
   }
@@ -146,8 +159,20 @@ export class WorkflowRunStore implements SnapshotSource {
     return this.runs.get(runId);
   }
 
+  /**
+   * Look up the most recent successful run summary for `workflowId` and refresh
+   * its LRU position in `lastSuccess`.
+   *
+   * @param workflowId - Workflow identifier to inspect.
+   * @returns Latest successful run summary, or `undefined` if none is retained.
+   */
   getLastSuccess(workflowId: string): WorkflowRunEntry | undefined {
-    return this.lastSuccess.get(workflowId);
+    const entry = this.lastSuccess.get(workflowId);
+    if (entry !== undefined) {
+      this.lastSuccess.delete(workflowId);
+      this.lastSuccess.set(workflowId, entry);
+    }
+    return entry;
   }
 
   listRuns(workflowId?: string, options: ListRunsOptions = {}): WorkflowRunEntry[] {
@@ -289,7 +314,7 @@ export class WorkflowRunStore implements SnapshotSource {
       for (const [workflowId, runId] of Object.entries(snapshot.lastSuccessByWorkflow)) {
         const entry = typeof runId === 'string' ? byRunId.get(runId) : undefined;
         if (entry && entry.status === 'success') {
-          this.lastSuccess.set(workflowId, entry);
+          this.setLastSuccess(workflowId, entry);
         }
       }
     }
@@ -315,6 +340,22 @@ export class WorkflowRunStore implements SnapshotSource {
       }
     }
     this.runs.set(runId, entry);
+  }
+
+  /**
+   * Insert or refresh a workflow's latest successful run summary in `lastSuccess`,
+   * evicting the least-recently-used workflow entry when `maxLastSuccess` is reached.
+   */
+  private setLastSuccess(workflowId: string, entry: WorkflowRunEntry): void {
+    if (this.lastSuccess.has(workflowId)) {
+      this.lastSuccess.delete(workflowId);
+    } else if (this.lastSuccess.size >= this.maxLastSuccess) {
+      const oldestWorkflowId = this.lastSuccess.keys().next().value;
+      if (oldestWorkflowId !== undefined) {
+        this.lastSuccess.delete(oldestWorkflowId);
+      }
+    }
+    this.lastSuccess.set(workflowId, entry);
   }
 
   /**
