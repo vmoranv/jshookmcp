@@ -66,8 +66,18 @@ function waitpidFn() {
 
 // ── helpers ─────────────────────────────────────────────────────────────
 
+export function normalizePtraceResult(raw: unknown, prefix = 'LinuxPtrace'): bigint {
+  if (typeof raw === 'bigint') {
+    return raw;
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return BigInt(Math.trunc(raw));
+  }
+  throw new Error(`${prefix}: unexpected ptrace return value: ${String(raw)}`);
+}
+
 function ptrace(req: number, pid: number, addr: unknown, data: unknown): bigint {
-  return ptraceFn()(BigInt(req), pid, addr as number, data as number) as bigint;
+  return normalizePtraceResult(ptraceFn()(BigInt(req), pid, addr as number, data as number));
 }
 
 function waitStop(pid: number): void {
@@ -190,23 +200,36 @@ export function remoteSyscall(
     // completion, when rax holds the return value). Stopping only once leaves
     // the tracee parked at enter-stop and reading rax yields the syscall
     // number (9 for mmap) instead of the result.
-    ptrace(PTRACE_SYSCALL, pid, null, null);
-    waitStop(pid); // syscall-enter-stop
-    ptrace(PTRACE_SYSCALL, pid, null, null);
-    waitStop(pid); // syscall-exit-stop — rax is now the syscall result
+    if (ptrace(PTRACE_SYSCALL, pid, null, null) !== 0n) {
+      throw new Error(`LinuxPtrace: PTRACE_SYSCALL (enter) failed for pid ${pid}`);
+    }
+    waitStop(pid);
+    if (ptrace(PTRACE_SYSCALL, pid, null, null) !== 0n) {
+      throw new Error(`LinuxPtrace: PTRACE_SYSCALL (exit) failed for pid ${pid}`);
+    }
+    waitStop(pid);
 
-    // Read result
-    ptrace(PTRACE_GETREGS, pid, null, requireKoffi().address(regs));
+    if (ptrace(PTRACE_GETREGS, pid, null, requireKoffi().address(regs)) !== 0n) {
+      throw new Error(`LinuxPtrace: PTRACE_GETREGS (result) failed for pid ${pid}`);
+    }
     const rax = regs.readBigUInt64LE(OFF_RAX);
 
-    const isErr = rax >= 0xfffffffffffff000n; // -4095 .. -1 in unsigned
+    const isErr = rax >= 0xfffffffffffff000n;
     return { rax, error: isErr };
   } finally {
-    // Only touch the tracee when the attach actually succeeded; a failed
-    // attach followed by SETREGS/DETACH would target an unrelated process.
     if (attached) {
-      if (regsSaved) ptrace(PTRACE_SETREGS, pid, null, requireKoffi().address(saved));
-      ptrace(PTRACE_DETACH, pid, null, null);
+      if (regsSaved) {
+        try {
+          ptrace(PTRACE_SETREGS, pid, null, requireKoffi().address(saved));
+        } catch {
+          // ensure PTRACE_DETACH still runs if register restore throws
+        }
+      }
+      try {
+        ptrace(PTRACE_DETACH, pid, null, null);
+      } catch {
+        // best-effort detach
+      }
     }
   }
 }
