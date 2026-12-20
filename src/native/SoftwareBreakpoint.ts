@@ -40,6 +40,7 @@ import {
   DebugSetProcessKillOnExit,
   WaitForDebugEvent,
   ContinueDebugEvent,
+  FlushInstructionCache,
   openThreadForDebug,
   parseContext,
   writeContext,
@@ -52,11 +53,15 @@ import {
   CloseHandle,
   openProcessForMemory,
   ReadProcessMemory,
+  VirtualProtectEx,
   WriteProcessMemory,
+  PAGE,
 } from './Win32API';
 
-const toHex = (v: bigint) => `0x${v.toString(16).toUpperCase()}`;
+const HEX_RADIX = 16;
+const toHex = (v: bigint): string => `0x${v.toString(HEX_RADIX).toUpperCase()}`;
 const INT3_BYTE = 0xcc;
+const SINGLE_BYTE_SIZE = 1;
 
 interface SavedByte {
   address: bigint;
@@ -72,6 +77,26 @@ interface ActiveSoftBreakpoint {
   enabled: boolean;
   savedBytes: SavedByte[];
   condition?: string;
+}
+
+/**
+ * Write one instruction byte into a target process code page, temporarily
+ * switching page protection to `PAGE_EXECUTE_READWRITE` and flushing I-cache.
+ *
+ * @param handle - Writable Win32 process handle.
+ * @param address - Target instruction virtual address.
+ * @param byteValue - Instruction byte to write (e.g. `0xCC` or saved byte).
+ */
+function writeProtectedInstructionByte(handle: bigint, address: bigint, byteValue: number): void {
+  const prot = VirtualProtectEx(handle, address, SINGLE_BYTE_SIZE, PAGE.EXECUTE_READWRITE);
+  try {
+    WriteProcessMemory(handle, address, Buffer.from([byteValue]));
+    FlushInstructionCache(handle, address, SINGLE_BYTE_SIZE);
+  } finally {
+    if (prot.success) {
+      VirtualProtectEx(handle, address, SINGLE_BYTE_SIZE, prot.oldProtect);
+    }
+  }
 }
 
 export class SoftwareBreakpointEngine {
@@ -130,15 +155,16 @@ export class SoftwareBreakpointEngine {
       );
     }
 
-    const targetAddr = BigInt(address.startsWith('0x') ? address : `0x${address}`);
-    const handle = openProcessForMemory(pid, false);
+    const normalized =
+      address.startsWith('0x') || address.startsWith('0X') ? address : `0x${address}`;
+    const targetAddr = BigInt(normalized);
+    const handle = openProcessForMemory(pid, true);
     const savedBytes: SavedByte[] = [];
 
     try {
-      const originalBuf = ReadProcessMemory(handle, targetAddr, 1);
-      const int3Buf = Buffer.from([INT3_BYTE]);
-      WriteProcessMemory(handle, targetAddr, int3Buf);
-      savedBytes.push({ address: targetAddr, original: originalBuf[0]! });
+      const originalBuf = ReadProcessMemory(handle, targetAddr, SINGLE_BYTE_SIZE);
+      writeProtectedInstructionByte(handle, targetAddr, INT3_BYTE);
+      savedBytes.push({ address: targetAddr, original: originalBuf.at(0) ?? 0 });
     } finally {
       CloseHandle(handle);
     }
@@ -262,10 +288,10 @@ export class SoftwareBreakpointEngine {
   // ── Private ──
 
   private restoreBytes(pid: number, bp: ActiveSoftBreakpoint): void {
-    const handle = openProcessForMemory(pid, false);
+    const handle = openProcessForMemory(pid, true);
     try {
       for (const saved of bp.savedBytes) {
-        WriteProcessMemory(handle, saved.address, Buffer.from([saved.original]));
+        writeProtectedInstructionByte(handle, saved.address, saved.original);
       }
     } finally {
       CloseHandle(handle);
@@ -299,16 +325,18 @@ export class SoftwareBreakpointEngine {
       return null;
     }
 
+    let threadSuspended = false;
     try {
       SuspendThread(hThread);
+      threadSuspended = true;
       const ctxBuf = GetThreadContext(hThread, CONTEXT_FLAGS.ALL);
       const ctx = parseContext(ctxBuf);
 
       // Restore original byte
-      const handle = openProcessForMemory(processId, false);
+      const handle = openProcessForMemory(processId, true);
       try {
         for (const saved of hitBp.savedBytes) {
-          WriteProcessMemory(handle, saved.address, Buffer.from([saved.original]));
+          writeProtectedInstructionByte(handle, saved.address, saved.original);
         }
       } finally {
         CloseHandle(handle);
@@ -320,6 +348,7 @@ export class SoftwareBreakpointEngine {
       writeContext(ctxBuf, { rip: excAddr, contextFlags: CONTEXT_FLAGS.ALL });
       SetThreadContext(hThread, ctxBuf);
       ResumeThread(hThread);
+      threadSuspended = false;
 
       const registers = {
         rax: toHex(ctx.rax),
@@ -353,32 +382,43 @@ export class SoftwareBreakpointEngine {
         registers,
       };
     } finally {
+      if (threadSuspended) {
+        try {
+          ResumeThread(hThread);
+        } catch {
+          /* best-effort resume when context/memory operation fails */
+        }
+      }
       CloseHandle(hThread);
     }
   }
 
   /**
    * On SINGLE_STEP: the original instruction has executed. Re-write 0xCC
-   * for all breakpoints whose address matches the current IP minus some
-   * small delta (the original instruction advanced RIP).
+   * across armed breakpoints owned by `processId` using a writable handle.
    */
-  private handleSingleStep(_threadId: number, _processId: number): void {
-    // After single-step, re-write 0xCC at all breakpoint addresses for this process.
-    // The simplest correct approach: iterate all breakpoints owned by this pid
-    // and re-write 0xCC. The restored original instruction has already executed.
-    for (const bp of this.breakpoints.values()) {
-      if (bp.pid !== _processId) continue;
-      const handle = openProcessForMemory(_processId, false);
-      try {
+  private handleSingleStep(threadId: number, processId: number): void {
+    void threadId;
+    const processBreakpoints = Array.from(this.breakpoints.values()).filter(
+      (bp) => bp.pid === processId,
+    );
+    if (processBreakpoints.length === 0) {
+      return;
+    }
+
+    const handle = openProcessForMemory(processId, true);
+    try {
+      for (const bp of processBreakpoints) {
         for (const saved of bp.savedBytes) {
-          const int3Buf = Buffer.from([INT3_BYTE]);
-          WriteProcessMemory(handle, saved.address, int3Buf);
+          try {
+            writeProtectedInstructionByte(handle, saved.address, INT3_BYTE);
+          } catch {
+            /* best effort */
+          }
         }
-      } catch {
-        /* best effort */
-      } finally {
-        CloseHandle(handle);
       }
+    } finally {
+      CloseHandle(handle);
     }
   }
 }
