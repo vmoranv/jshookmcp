@@ -32,6 +32,8 @@ export interface GPUCommandTrace {
     resolvedPasses?: number;
     pendingPasses?: number;
     overflow?: boolean;
+    /** True when the last readback stalled and was cancelled at the wait deadline. */
+    stalled?: boolean;
   };
 }
 
@@ -65,6 +67,7 @@ function hookScript(): void {
       results: {},
       overflow: false,
       resolving: false,
+      stalled: false,
       resolveStartedAt: 0,
       device: null,
     },
@@ -119,6 +122,9 @@ export async function installGPUCommandHook(
         results: {},
         overflow: false,
         resolving: false,
+        stalled: false,
+        cancelResolve: undefined,
+        resolveToken: undefined,
         resolveStartedAt: 0,
         device: null,
       };
@@ -141,6 +147,9 @@ export async function installGPUCommandHook(
         results: {},
         overflow: false,
         resolving: false,
+        stalled: false,
+        cancelResolve: undefined,
+        resolveToken: undefined,
         resolveStartedAt: 0,
         device: null,
       };
@@ -322,11 +331,13 @@ export async function installGPUCommandHook(
             if (pend) {
               pend.commandIndex = trace.commands.length - 1;
             } else {
-              // This pass was not recorded; drop its unbound slot so it cannot
-              // block/offset resolution for subsequent passes.
-              tsq.pending = tsq.pending.filter(
-                (p) => p.commandIndex !== null || p.begin !== slotMark.begin,
-              );
+              // Unsubmit a slot whose pass was never recorded so it does not
+              // take a query slot in the next resolve of an already-submitted
+              // command buffer (unsubmitted encoder slots are never resolved).
+              const unbound = tsq.pending.find((p) => p.begin === slotMark.begin);
+              if (unbound?.submitted) {
+                unbound.submitted = false;
+              }
             }
           }
         }
@@ -474,7 +485,7 @@ export async function installGPUCommandHook(
         const begin = tsq.next;
         const end = tsq.next + 1;
         tsq.next += 2;
-        tsq.pending.push({ commandIndex: null, begin, end });
+        tsq.pending.push({ commandIndex: null, begin, end, submitted: false });
         const newDesc = desc && typeof desc === 'object' ? { ...desc } : {};
         newDesc.timestampWrites = {
           querySet: tsq.querySet,
@@ -528,19 +539,49 @@ export async function installGPUCommandHook(
       const result = state.originalSubmit.call(this, commandBuffers);
 
       const tsq = state.timestampQuery;
+      if (tsq && tsq.supported) {
+        // Only timestamp writes that are actually part of a submitted command
+        // buffer hold GPU values; passes still sitting in an unsubmitted
+        // encoder have not written their slots yet.
+        for (const p of tsq.pending) {
+          if (p.commandIndex !== null) {
+            p.submitted = true;
+          }
+        }
+      }
       if (
         tsq &&
         tsq.supported &&
         !tsq.resolving &&
-        tsq.pending.some((p) => p.commandIndex !== null)
+        tsq.pending.some((p) => p.commandIndex !== null && p.submitted)
       ) {
-        tsq.resolving = true;
         tsq.resolveStartedAt = performance.now();
         const resolveCount = tsq.next;
         const deviceForTiming = tsq.device;
-        // Only resolve when this is the queue that owns the query set; a
-        // different device's queue cannot read these timestamps.
         if (deviceForTiming && deviceForTiming.queue === this) {
+          tsq.resolving = true;
+          const resolveToken = {};
+          tsq.resolveToken = resolveToken;
+          tsq.cancelResolve = () => {
+            if (tsq.resolveToken === resolveToken) {
+              tsq.resolveToken = undefined;
+              tsq.resolving = false;
+            }
+          };
+          const clearResolving = () => {
+            if (tsq.resolveToken !== resolveToken) {
+              return;
+            }
+            tsq.resolveToken = undefined;
+            tsq.resolving = false;
+            tsq.cancelResolve = undefined;
+            // Passes submitted while this resolve was in flight skipped
+            // scheduling; without a follow-up submission they would never get
+            // timings, so start another resolve for what is left.
+            if (tsq.pending.some((p) => p.commandIndex !== null && p.submitted)) {
+              state.originalSubmit.call(deviceForTiming.queue, []);
+            }
+          };
           const BYTES_PER_TIMESTAMP_SLOT = 8;
           const GPU_BUFFER_USAGE_MAP_READ = 0x0001;
           const GPU_BUFFER_USAGE_COPY_SRC = 0x0004;
@@ -548,106 +589,119 @@ export async function installGPUCommandHook(
           const GPU_BUFFER_USAGE_QUERY_RESOLVE = 0x0200;
           const GPU_MAP_MODE_READ = 0x0001;
 
+          const runResolve = async (): Promise<void> => {
+            const globals = globalThis as unknown as {
+              GPUBufferUsage?: {
+                MAP_READ?: number;
+                COPY_SRC?: number;
+                COPY_DST?: number;
+                QUERY_RESOLVE?: number;
+              };
+              GPUMapMode?: {
+                READ?: number;
+              };
+            };
+            const byteLength = resolveCount * BYTES_PER_TIMESTAMP_SLOT;
+            let queryResolveBuffer: { destroy: () => void } | null = null;
+            let dst: {
+              mapAsync: (mode: number) => Promise<void>;
+              getMappedRange: () => ArrayBuffer;
+              unmap?: () => void;
+              destroy: () => void;
+            } | null = null;
+
+            try {
+              if (tsq.resolveToken !== resolveToken) {
+                return;
+              }
+              queryResolveBuffer = deviceForTiming.createBuffer({
+                size: byteLength,
+                usage:
+                  (globals.GPUBufferUsage?.QUERY_RESOLVE ?? GPU_BUFFER_USAGE_QUERY_RESOLVE) |
+                  (globals.GPUBufferUsage?.COPY_SRC ?? GPU_BUFFER_USAGE_COPY_SRC),
+              });
+              dst = deviceForTiming.createBuffer({
+                size: byteLength,
+                usage:
+                  (globals.GPUBufferUsage?.COPY_DST ?? GPU_BUFFER_USAGE_COPY_DST) |
+                  (globals.GPUBufferUsage?.MAP_READ ?? GPU_BUFFER_USAGE_MAP_READ),
+              });
+
+              const resolveEncoder = state.originalCreateCommandEncoder.call(deviceForTiming);
+              const dstBuffer = dst;
+              if (tsq.resolveToken !== resolveToken) {
+                return;
+              }
+              resolveEncoder.resolveQuerySet(tsq.querySet, 0, resolveCount, queryResolveBuffer, 0);
+              resolveEncoder.copyBufferToBuffer(queryResolveBuffer, 0, dstBuffer, 0, byteLength);
+              state.originalSubmit.call(deviceForTiming.queue, [resolveEncoder.finish()]);
+
+              await deviceForTiming.queue.onSubmittedWorkDone();
+              if (tsq.resolveToken !== resolveToken) {
+                return;
+              }
+              await dstBuffer.mapAsync(globals.GPUMapMode?.READ ?? GPU_MAP_MODE_READ);
+              if (tsq.resolveToken !== resolveToken) {
+                return;
+              }
+
+              const arr = new BigUint64Array(dstBuffer.getMappedRange());
+              const period = tsq.timestampPeriod;
+              for (const p of tsq.pending) {
+                // Unsubmitted passes (paused in an open encoder) hold no
+                // timestamps yet; leave them for a later resolve.
+                if (p.commandIndex === null || !p.submitted) {
+                  continue;
+                }
+                if (p.begin >= resolveCount || p.end >= resolveCount) {
+                  continue;
+                }
+                const startTicks = Number(arr.at(p.begin) ?? 0n);
+                const endTicks = Number(arr.at(p.end) ?? 0n);
+                const startNs = startTicks * period;
+                const endNs = endTicks * period;
+                Reflect.set(tsq.results, p.commandIndex, {
+                  startNs,
+                  endNs,
+                  elapsedNs: Math.max(0, endNs - startNs),
+                });
+              }
+              tsq.pending = tsq.pending.filter(
+                (p) =>
+                  p.commandIndex === null ||
+                  !p.submitted ||
+                  p.begin >= resolveCount ||
+                  p.end >= resolveCount,
+              );
+              if (typeof dstBuffer.unmap === 'function') {
+                dstBuffer.unmap();
+              }
+            } finally {
+              if (queryResolveBuffer) {
+                try {
+                  queryResolveBuffer.destroy();
+                } catch {
+                  // best-effort cleanup on lost device
+                }
+              }
+              if (dst) {
+                try {
+                  dst.destroy();
+                } catch {
+                  // best-effort cleanup on lost device
+                }
+              }
+              clearResolving();
+            }
+          };
           deviceForTiming.queue
             .onSubmittedWorkDone()
-            .then(async () => {
-              const globals = globalThis as unknown as {
-                GPUBufferUsage?: {
-                  MAP_READ?: number;
-                  COPY_SRC?: number;
-                  COPY_DST?: number;
-                  QUERY_RESOLVE?: number;
-                };
-                GPUMapMode?: {
-                  READ?: number;
-                };
-              };
-              const byteLength = resolveCount * BYTES_PER_TIMESTAMP_SLOT;
-              let queryResolveBuffer: { destroy: () => void } | null = null;
-              let dst: {
-                mapAsync: (mode: number) => Promise<void>;
-                getMappedRange: () => ArrayBuffer;
-                unmap?: () => void;
-                destroy: () => void;
-              } | null = null;
-
-              try {
-                queryResolveBuffer = deviceForTiming.createBuffer({
-                  size: byteLength,
-                  usage:
-                    (globals.GPUBufferUsage?.QUERY_RESOLVE ?? GPU_BUFFER_USAGE_QUERY_RESOLVE) |
-                    (globals.GPUBufferUsage?.COPY_SRC ?? GPU_BUFFER_USAGE_COPY_SRC),
-                });
-                dst = deviceForTiming.createBuffer({
-                  size: byteLength,
-                  usage:
-                    (globals.GPUBufferUsage?.COPY_DST ?? GPU_BUFFER_USAGE_COPY_DST) |
-                    (globals.GPUBufferUsage?.MAP_READ ?? GPU_BUFFER_USAGE_MAP_READ),
-                });
-
-                const resolveEncoder = state.originalCreateCommandEncoder.call(deviceForTiming);
-                resolveEncoder.resolveQuerySet(
-                  tsq.querySet,
-                  0,
-                  resolveCount,
-                  queryResolveBuffer,
-                  0,
-                );
-                resolveEncoder.copyBufferToBuffer(queryResolveBuffer, 0, dst, 0, byteLength);
-                state.originalSubmit.call(deviceForTiming.queue, [resolveEncoder.finish()]);
-
-                await deviceForTiming.queue.onSubmittedWorkDone();
-                await dst.mapAsync(globals.GPUMapMode?.READ ?? GPU_MAP_MODE_READ);
-
-                const arr = new BigUint64Array(dst.getMappedRange());
-                const period = tsq.timestampPeriod;
-                for (const p of tsq.pending) {
-                  if (p.commandIndex === null) {
-                    continue;
-                  }
-                  if (p.begin >= resolveCount || p.end >= resolveCount) {
-                    continue;
-                  }
-                  const startTicks = Number(arr.at(p.begin) ?? 0n);
-                  const endTicks = Number(arr.at(p.end) ?? 0n);
-                  const startNs = startTicks * period;
-                  const endNs = endTicks * period;
-                  Reflect.set(tsq.results, p.commandIndex, {
-                    startNs,
-                    endNs,
-                    elapsedNs: Math.max(0, endNs - startNs),
-                  });
-                }
-                tsq.pending = tsq.pending.filter(
-                  (p) =>
-                    p.commandIndex === null || p.begin >= resolveCount || p.end >= resolveCount,
-                );
-                if (typeof dst.unmap === 'function') {
-                  dst.unmap();
-                }
-              } finally {
-                if (queryResolveBuffer) {
-                  try {
-                    queryResolveBuffer.destroy();
-                  } catch {
-                    // best-effort cleanup on lost device
-                  }
-                }
-                if (dst) {
-                  try {
-                    dst.destroy();
-                  } catch {
-                    // best-effort cleanup on lost device
-                  }
-                }
-                tsq.resolving = false;
-              }
-            })
+            .then(runResolve)
             .catch(() => {
-              tsq.resolving = false;
+              // Resolution failed (e.g. mapAsync rejected or device lost).
+              // Leave pending for the next submit; never throw.
+              clearResolving();
             });
-        } else {
-          tsq.resolving = false;
         }
       }
 
@@ -677,8 +731,12 @@ export async function uninstallGPUCommandHook(page: Page): Promise<void> {
     state.commandTrace = null;
     state.hooksInstalled = false;
     // Timestamp resolution chains reference the (now-restored) prototypes only
-    // via the stored device; mark resolving false so a later install is clean.
+    // via the stored device; detach it so its cleanup runs and a later install
+    // is clean.
     if (state.timestampQuery) {
+      if (typeof state.timestampQuery.cancelResolve === 'function') {
+        state.timestampQuery.cancelResolve();
+      }
       state.timestampQuery.resolving = false;
       // Destroy the querySet so GPU resources are released. The device may
       // already be lost, so best-effort via optional chaining.
@@ -712,6 +770,16 @@ export async function getGPUCommandTrace(page: Page): Promise<GPUCommandTrace> {
       while (tsq.resolving && performance.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
+      if (tsq.resolving) {
+        // The GPU never completed the readback (hung mapAsync / lost device):
+        // detach the chain so its buffers are destroyed and later submissions
+        // can resolve again instead of being blocked behind `resolving`.
+        if (typeof tsq.cancelResolve === 'function') {
+          tsq.cancelResolve();
+        }
+        tsq.resolving = false;
+        tsq.stalled = true;
+      }
     }
 
     const commands = t.commands.map((cmd: any, index: number) => {
@@ -739,6 +807,7 @@ export async function getGPUCommandTrace(page: Page): Promise<GPUCommandTrace> {
             resolvedPasses: Object.keys(tsq.results).length,
             pendingPasses: tsq.pending.length,
             overflow: tsq.overflow,
+            ...(tsq.stalled ? { stalled: true } : {}),
           }
         : { supported: false },
     };

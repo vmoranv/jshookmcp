@@ -46,13 +46,24 @@ export interface PageHookState {
     /** ns per GPU clock tick (device.limits.timestampPeriod). */
     timestampPeriod: number;
     /** Passes awaiting resolution: commandIndex is filled at pass end(). */
-    pending: Array<{ commandIndex: number | null; begin: number; end: number }>;
+    pending: Array<{
+      commandIndex: number | null;
+      begin: number;
+      end: number;
+      submitted?: boolean;
+    }>;
     /** Resolved per-command GPU timings keyed by command index (ns). */
     results: Record<number, { startNs: number; endNs: number; elapsedNs: number }>;
     /** True when the slot pool was exhausted (further passes untimed). */
     overflow: boolean;
     /** True while an async resolveQuerySet + mapAsync chain is in flight. */
     resolving: boolean;
+    /** True when the deadline in `getGPUCommandTrace` timed out the resolve. */
+    stalled?: boolean;
+    /** Identity of the in-flight resolve chain (stale chains discard their work). */
+    resolveToken?: object;
+    /** Detach the in-flight resolve chain (its result is discarded) so a new one can start. */
+    cancelResolve?: () => void;
     /** Timestamp of the most recent resolve kick-off (ms). */
     resolveStartedAt: number;
     /** Page device used for query resolution (null when unsupported). */

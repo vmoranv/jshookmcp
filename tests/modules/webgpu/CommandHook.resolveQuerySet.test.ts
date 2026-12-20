@@ -9,10 +9,17 @@ describe('CommandHook timestamp query resolution', () => {
     const mappedTicks = new BigUint64Array([100n, 350n]).buffer;
     const resolveQuerySetSpy = vi.fn();
     const copyBufferToBufferSpy = vi.fn();
+    const submittedCommandBuffers: unknown[] = [];
+    let readbackEncoder: { submitted: boolean } | null = null;
 
     class MockGPUQueue {
       submit(commandBuffers: unknown[]): void {
-        void commandBuffers;
+        for (const commandBuffer of commandBuffers) {
+          submittedCommandBuffers.push(commandBuffer);
+          if (commandBuffer === readbackEncoder) {
+            readbackEncoder.submitted = true;
+          }
+        }
       }
 
       onSubmittedWorkDone(): Promise<void> {
@@ -38,7 +45,11 @@ describe('CommandHook timestamp query resolution', () => {
         createdUsages.push(desc.usage);
         return {
           mapAsync: vi.fn(async () => undefined),
-          getMappedRange: () => mappedTicks,
+          getMappedRange: () => {
+            // Only a command buffer that was actually submitted can have
+            // resolved the queries; an unsubmitted readback yields zero ticks.
+            return readbackEncoder?.submitted ? mappedTicks : new BigUint64Array(2).buffer;
+          },
           unmap: vi.fn(),
           destroy: vi.fn(() => {
             destroyedUsages.push(desc.usage);
@@ -61,7 +72,14 @@ describe('CommandHook timestamp query resolution', () => {
           beginComputePass: vi.fn(() => ({ end: vi.fn() })),
           resolveQuerySet: resolveQuerySetSpy,
           copyBufferToBuffer: copyBufferToBufferSpy,
-          finish: vi.fn(() => ({ label: 'cmdBuf' })),
+          finish: vi.fn(() => {
+            const commandBuffer = { label: 'cmdBuf' };
+            if (resolveQuerySetSpy.mock.calls.length > 0) {
+              readbackEncoder = { submitted: false };
+              readbackEncoder = Object.assign(commandBuffer, readbackEncoder);
+            }
+            return commandBuffer;
+          }),
         };
       }
     }
@@ -101,6 +119,8 @@ describe('CommandHook timestamp query resolution', () => {
 
       expect(resolveQuerySetSpy).toHaveBeenCalledTimes(1);
       expect(copyBufferToBufferSpy).toHaveBeenCalledTimes(1);
+      expect(submittedCommandBuffers.length).toBeGreaterThanOrEqual(2);
+      expect(readbackEncoder?.submitted).toBe(true);
       expect(createdUsages).toEqual([0x0204, 0x0009]);
       expect(destroyedUsages).toEqual([0x0204, 0x0009]);
 
