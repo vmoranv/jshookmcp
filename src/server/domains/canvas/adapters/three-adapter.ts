@@ -29,6 +29,23 @@ import type {
 
 // ── Payload builders ──────────────────────────────────────────────────────────
 
+const DEFAULT_SCENE_MAX_DEPTH = 20;
+const MAX_SCENE_MAX_DEPTH = 200;
+const MAX_SCENE_TRAVERSAL_NODES = 5000;
+
+/**
+ * Sanitize an optional `maxDepth` dump option into a bounded non-negative integer.
+ *
+ * @param raw - Raw caller-supplied `maxDepth`.
+ * @returns Clamped integer depth limit.
+ */
+function sanitizeThreeMaxDepth(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return DEFAULT_SCENE_MAX_DEPTH;
+  }
+  return Math.min(Math.trunc(raw), MAX_SCENE_MAX_DEPTH);
+}
+
 /**
  * Generates a self-contained JS string that:
  *  1. Locates window.THREE
@@ -39,9 +56,9 @@ import type {
  * @param opts - Dump options (maxDepth, onlyInteractive, onlyVisible)
  */
 export function buildThreeSceneTreeDumpPayload(opts: DumpOpts): string {
-  const maxDepth = opts.maxDepth ?? 20;
-  const onlyInteractive = opts.onlyInteractive ?? false;
-  const onlyVisible = opts.onlyVisible ?? false;
+  const maxDepth = sanitizeThreeMaxDepth(opts.maxDepth);
+  const onlyInteractive = Boolean(opts.onlyInteractive);
+  const onlyVisible = Boolean(opts.onlyVisible);
 
   return `(function() {
   var THREE = window.THREE;
@@ -198,9 +215,12 @@ export function buildThreeSceneTreeDumpPayload(opts: DumpOpts): string {
   }
 
   var totalNodes = 0;
+  var maxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var dumpVisited = new Set();
 
   function traverse(obj, depth, path) {
-    if (!obj || depth > ${maxDepth}) return null;
+    if (!obj || depth > ${maxDepth} || totalNodes >= maxNodes || dumpVisited.has(obj)) return null;
+    dumpVisited.add(obj);
     totalNodes++;
 
     var visible = !!(safeProp(obj, 'visible', true));
@@ -407,8 +427,12 @@ export function buildThreeHitTestPayload(opts: PickOpts): string {
   var canvasX = sx, canvasY = sy;
   if (targetCanvas) {
     var rect = targetCanvas.getBoundingClientRect();
-    canvasX = (sx - rect.left) * (targetCanvas.width / rect.width);
-    canvasY = (sy - rect.top) * (targetCanvas.height / rect.height);
+    var scaleX = rect.width > 0 && targetCanvas.width > 0 ? targetCanvas.width / rect.width : 1;
+    var scaleY = rect.height > 0 && targetCanvas.height > 0 ? targetCanvas.height / rect.height : 1;
+    var rawCanvasX = (sx - rect.left) * scaleX;
+    var rawCanvasY = (sy - rect.top) * scaleY;
+    canvasX = Number.isFinite(rawCanvasX) ? rawCanvasX : sx;
+    canvasY = Number.isFinite(rawCanvasY) ? rawCanvasY : sy;
   }
 
   var candidates = [];
@@ -426,8 +450,10 @@ export function buildThreeHitTestPayload(opts: PickOpts): string {
         }
       }
       if (cam) {
-        var ndcX = (canvasX / (targetCanvas ? targetCanvas.width : window.innerWidth)) * 2 - 1;
-        var ndcY = -(canvasY / (targetCanvas ? targetCanvas.height : window.innerHeight)) * 2 + 1;
+        var viewportW = (targetCanvas && targetCanvas.width > 0) ? targetCanvas.width : (window.innerWidth > 0 ? window.innerWidth : 1);
+        var viewportH = (targetCanvas && targetCanvas.height > 0) ? targetCanvas.height : (window.innerHeight > 0 ? window.innerHeight : 1);
+        var ndcX = (canvasX / viewportW) * 2 - 1;
+        var ndcY = -(canvasY / viewportH) * 2 + 1;
         var ray = new THREE.Raycaster();
         ray.setFromCamera({ x: ndcX, y: ndcY }, cam);
         var hits = ray.intersectObjects(scene.children, true);
@@ -479,8 +505,15 @@ export function buildThreeHitTestPayload(opts: PickOpts): string {
     return { x: t.posX, y: t.posY, width: Math.abs(t.scaleX), height: Math.abs(t.scaleY) };
   }
 
+  var hitTestMaxDepth = ${DEFAULT_SCENE_MAX_DEPTH};
+  var hitTestMaxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var hitTestScanned = 0;
+  var hitTestVisited = new Set();
+
   function hitTestDfs(obj, depth, accPath) {
-    if (!obj) return;
+    if (!obj || depth > hitTestMaxDepth || hitTestScanned >= hitTestMaxNodes || hitTestVisited.has(obj)) return;
+    hitTestVisited.add(obj);
+    hitTestScanned++;
     var visible = safeProp(obj, 'visible', true);
     if (!visible) return;
 
@@ -791,8 +824,14 @@ function buildThreeGpuResourcesPayload(): string {
 
   var scene=findScene();
   if(scene){
-    (function walk(obj){
-      if(!obj) return;
+    var gpuVisited=new Set();
+    var gpuScanned=0;
+    var gpuMaxNodes=${MAX_SCENE_TRAVERSAL_NODES};
+    var gpuMaxDepth=${MAX_SCENE_MAX_DEPTH};
+    (function walk(obj,depth){
+      if(!obj||depth>gpuMaxDepth||gpuScanned>=gpuMaxNodes||gpuVisited.has(obj)) return;
+      gpuVisited.add(obj);
+      gpuScanned++;
       if(obj.isMesh&&obj.geometry){
         var g=obj.geometry, attrs=[];
         if(g.attributes){
@@ -804,8 +843,8 @@ function buildThreeGpuResourcesPayload(): string {
         var tc=g.index?Math.floor(g.index.count/3):Math.floor(vc/3);
         geometries.push({ name:obj.name||undefined, vertexCount:vc, triangleCount:tc, attributes:attrs });
       }
-      if(obj.children) for(var j=0;j<obj.children.length;j++) walk(obj.children[j]);
-    })(scene);
+      if(obj.children) for(var j=0;j<obj.children.length;j++){ if(gpuScanned>=gpuMaxNodes) break; walk(obj.children[j],depth+1); }
+    })(scene,0);
   }
 
   return { textures:textures, programs:programs, geometries:geometries };
