@@ -97,8 +97,15 @@ export class SchemaEnumHandlers {
       const typeName = argString(args, 'typeName', 'Query')?.trim() || 'Query';
       const parentType = argString(args, 'parentType', typeName)?.trim() || typeName;
       const maxDepthRaw = argNumber(args, 'maxDepth', 1) ?? 1;
-      const maxDepth = Math.min(Math.max(Math.trunc(maxDepthRaw), 1), 6);
+      const maxDepth = Number.isFinite(maxDepthRaw)
+        ? Math.min(Math.max(Math.trunc(maxDepthRaw), 1), 6)
+        : 1;
       const concurrencyRaw = argNumber(args, 'concurrency', 3) ?? 3;
+      // `NaN` passes `typeof === 'number'`; without the finite check the clamp
+      // yields NaN and `Array.from({ length: NaN })` starts zero workers.
+      if (!Number.isFinite(concurrencyRaw)) {
+        return toError(`Invalid concurrency: ${String(concurrencyRaw)}. Expected a finite number.`);
+      }
       const concurrency = Math.min(Math.max(Math.trunc(concurrencyRaw), 1), 10);
       const rootResponse = await postGraphqlJson(endpoint, headers, { query: buildProbeQuery([]) });
 
@@ -121,6 +128,7 @@ export class SchemaEnumHandlers {
           headers,
           parentType,
           maxDepth,
+          concurrency,
         );
         return buildEnumResponse({
           endpoint,
@@ -158,93 +166,101 @@ export class SchemaEnumHandlers {
       // changing what is discovered: each queued item is claimed exactly once
       // (`cursor++` is synchronous), path dedupe stays a synchronous reserve at
       // enqueue time, and `maxDepth` is still evaluated per item.
-      let cursor = 0;
+      let nextIndex = 0;
       let inFlight = 0;
-      let failed = false;
-      const failures = new Map<number, GraphqlJsonResponse>();
+      // Set once a probe fails or throws: no new work is claimed.
+      let aborted = false;
+      let failure: unknown = null;
       const waiters: Array<() => void> = [];
       const wakeWaiters = (): void => {
-        while (waiters.length > 0) {
-          const wake = waiters.pop();
-          if (wake) {
-            wake();
+        for (const wake of waiters.splice(0)) wake();
+      };
+      // Keyed by the stable queue index claimed before the request, so the
+      // reported failure is the lowest queue index (the serial loop's first
+      // failure) regardless of which response resolves first.
+      const failures = new Map<number, GraphqlJsonResponse>();
+
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (!aborted) {
+          if (nextIndex >= queue.length) {
+            if (inFlight === 0) return;
+            const { promise, resolve } = Promise.withResolvers<void>();
+            waiters.push(resolve);
+            await promise;
+            continue;
+          }
+          const idx = nextIndex++;
+          const current = queue[idx];
+          if (!current) {
+            continue;
+          }
+          inFlight += 1;
+          try {
+            const response = await postGraphqlJson(endpoint, headers, {
+              query: buildProbeQuery(current.path),
+            });
+            if (!response.ok) {
+              failures.set(idx, response);
+              aborted = true;
+              return;
+            }
+
+            const suggestions = this.extractSuggestions(response.errors);
+            if (!suggestions) {
+              discovered.set(current.typeName, []);
+              continue;
+            }
+
+            discovered.set(suggestions.typeName, suggestions.suggestions);
+
+            if (current.depth + 1 >= maxDepth) {
+              continue;
+            }
+
+            for (const field of suggestions.suggestions) {
+              const nextPath = [...current.path, field];
+              const dedupeKey = nextPath.join('.');
+              if (!reserved.has(dedupeKey)) {
+                reserved.add(dedupeKey);
+                discovered.set(dedupeKey, []);
+                queue.push({ path: nextPath, depth: current.depth + 1, typeName: field });
+              }
+            }
+          } catch (error) {
+            aborted = true;
+            failure = error;
+            return;
+          } finally {
+            inFlight -= 1;
+            wakeWaiters();
           }
         }
-      };
+      });
 
-      await Promise.all(
-        Array.from({ length: concurrency }, async () => {
-          while (!failed) {
-            if (cursor >= queue.length) {
-              if (inFlight === 0) {
-                wakeWaiters();
-                return;
-              }
-              await new Promise<void>((resolve) => {
-                waiters.push(resolve);
-              });
-              continue;
-            }
-
-            const idx = cursor++;
-            const current = queue.at(idx);
-            if (!current) {
-              continue;
-            }
-            inFlight += 1;
-            try {
-              const response = await postGraphqlJson(endpoint, headers, {
-                query: buildProbeQuery(current.path),
-              });
-              if (!response.ok) {
-                failures.set(idx, response);
-                failed = true;
-                return;
-              }
-
-              const suggestions = this.extractSuggestions(response.errors);
-              if (!suggestions) {
-                discovered.set(current.typeName, []);
-                continue;
-              }
-
-              discovered.set(suggestions.typeName, suggestions.suggestions);
-
-              if (current.depth + 1 >= maxDepth) {
-                continue;
-              }
-
-              for (const field of suggestions.suggestions) {
-                const nextPath = [...current.path, field];
-                const dedupeKey = nextPath.join('.');
-                if (!reserved.has(dedupeKey)) {
-                  reserved.add(dedupeKey);
-                  discovered.set(dedupeKey, []);
-                  queue.push({ path: nextPath, depth: current.depth + 1, typeName: field });
-                }
-              }
-            } finally {
-              inFlight -= 1;
-              wakeWaiters();
-            }
-          }
-        }),
-      );
+      // Buffered: a rejected probe stops new work and its error is rethrown
+      // only after every worker has settled, so no worker keeps probing after
+      // the handler returns.
+      const results = await Promise.allSettled(workers);
+      for (const entry of results) {
+        if (entry.status === 'rejected') {
+          throw entry.reason;
+        }
+      }
+      if (failure !== null) {
+        throw failure;
+      }
 
       if (failures.size > 0) {
-        const firstFailedIndex = Math.min(...failures.keys());
-        const response = failures.get(firstFailedIndex);
-        if (response) {
-          return toResponse({
-            success: false,
-            endpoint,
-            typeName,
-            parentType,
-            status: response.status,
-            statusText: response.statusText,
-            error: response.error ?? 'Schema enumeration request failed',
-          });
-        }
+        const response = failures.get(Math.min(...failures.keys()))!;
+        return toResponse({
+          success: false,
+          endpoint,
+          typeName,
+          parentType,
+          status: response.status,
+          statusText: response.statusText,
+          error: response.error ?? 'Schema enumeration request failed',
+        });
       }
 
       return buildEnumResponse({

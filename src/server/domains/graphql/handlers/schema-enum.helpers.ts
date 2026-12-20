@@ -234,39 +234,76 @@ export async function enumerateFieldsViaIntrospection(
   headers: Record<string, string>,
   rootType: string,
   maxDepth: number,
+  concurrency = 3,
 ): Promise<Map<string, string[]> | null> {
   const queue: Array<{ typeName: string; depth: number }> = [{ typeName: rootType, depth: 0 }];
   const discovered = new Map<string, string[]>();
   const visited = new Set<string>();
+  let nextIndex = 0;
+  let inFlight = 0;
+  let stopped = false;
+  let anyFetchFailed = false;
+  const waiters: Array<() => void> = [];
+  const wakeWaiters = (): void => {
+    for (const wake of waiters.splice(0)) wake();
+  };
 
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (visited.has(current.typeName)) {
-      continue;
-    }
-    visited.add(current.typeName);
-
-    const fields = await fetchTypeFieldsAdaptive(endpoint, headers, current.typeName);
-    if (!fields) {
-      return discovered.size > 0 ? discovered : null;
-    }
-    discovered.set(
-      current.typeName,
-      fields.map((field) => field.name?.trim() ?? '').filter((name) => name.length > 0),
-    );
-
-    if (current.depth + 1 >= maxDepth) {
-      continue;
-    }
-
-    for (const field of fields) {
-      const namedType = unwrapNamedType(field.type);
-      if (!namedType.name || !isTraversableType(namedType.kind) || visited.has(namedType.name)) {
+  // Concurrency is bounded; a probe that yields no fields stops claiming new
+  // work, and already-discovered types are kept (matching the serial loop).
+  const runWorker = async (): Promise<void> => {
+    while (!stopped) {
+      if (nextIndex >= queue.length) {
+        if (inFlight === 0) return;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        waiters.push(resolve);
+        await promise;
         continue;
       }
-      queue.push({ typeName: namedType.name, depth: current.depth + 1 });
+      const current = queue[nextIndex++]!;
+      if (visited.has(current.typeName)) {
+        continue;
+      }
+      visited.add(current.typeName);
+      inFlight += 1;
+      try {
+        const fields = await fetchTypeFieldsAdaptive(endpoint, headers, current.typeName);
+        if (!fields) {
+          stopped = true;
+          return;
+        }
+        discovered.set(
+          current.typeName,
+          fields.map((field) => field.name?.trim() ?? '').filter((name) => name.length > 0),
+        );
+        if (current.depth + 1 >= maxDepth) {
+          continue;
+        }
+        for (const field of fields) {
+          const namedType = unwrapNamedType(field.type);
+          if (
+            !namedType.name ||
+            !isTraversableType(namedType.kind) ||
+            visited.has(namedType.name)
+          ) {
+            continue;
+          }
+          queue.push({ typeName: namedType.name, depth: current.depth + 1 });
+        }
+      } catch {
+        anyFetchFailed = true;
+        stopped = true;
+        return;
+      } finally {
+        inFlight -= 1;
+        wakeWaiters();
+      }
     }
-  }
+  };
 
+  const workerCount = Math.max(1, Math.trunc(concurrency) || 1);
+  await Promise.allSettled(Array.from({ length: workerCount }, runWorker));
+  if (anyFetchFailed) {
+    return discovered.size > 0 ? discovered : null;
+  }
   return discovered;
 }

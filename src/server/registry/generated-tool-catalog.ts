@@ -14112,7 +14112,8 @@ export const GENERATED_TOOL_CATALOG = [
           },
           concurrency: {
             type: 'number',
-            description: 'Reserved concurrency hint for future expansion',
+            description:
+              'Max concurrent probe requests (applies to suggestion and introspection probes)',
             default: 3,
             minimum: 1,
             maximum: 10,

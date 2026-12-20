@@ -9309,7 +9309,7 @@
         "properties": {
           "concurrency": {
             "default": 3,
-            "description": "Reserved concurrency hint for future expansion",
+            "description": "Max concurrent probe requests (applies to suggestion and introspection probes)",
             "maximum": 10,
             "minimum": 1,
             "type": "number"

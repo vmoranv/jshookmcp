@@ -104,11 +104,15 @@ export const graphqlTools: Tool[] = [
       .string('typeName', 'Root type name to report', { default: 'Query' })
       .string('parentType', 'Type name to probe fields on')
       .number('maxDepth', 'Maximum enumeration depth', { default: 1, minimum: 1, maximum: 6 })
-      .number('concurrency', 'Reserved concurrency hint for future expansion', {
-        default: 3,
-        minimum: 1,
-        maximum: 10,
-      })
+      .number(
+        'concurrency',
+        'Max concurrent probe requests (applies to suggestion and introspection probes)',
+        {
+          default: 3,
+          minimum: 1,
+          maximum: 10,
+        },
+      )
       .prop('headers', {
         type: 'object',
         description: 'Custom request headers',
