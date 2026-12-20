@@ -62,6 +62,11 @@ export const MAX_CAPTURED_EVENTS = 100_000;
 export const SYSCALL_TRACE_KILL_GRACE_MS = 1_000;
 
 /**
+ * Timeout in milliseconds when stopping a Windows kernel ETW session via `logman stop -ets`.
+ */
+const ETW_SESSION_STOP_TIMEOUT_MS = 5_000;
+
+/**
  * Named ETW kernel providers (Windows) beyond the legacy "NT Kernel Logger"
  * session. Each surfaces a class of events that the single `0x10000` flag masks:
  * Process lifecycle (with command line + exit code), network connect/sendto/
@@ -572,8 +577,21 @@ export class SyscallMonitor {
       return;
     }
 
-    // Attempt real subprocess capture
+    // Attempt real subprocess capture. Initialize activeState and resetCapture()
+    // BEFORE spawning the collector subprocess so startup events emitted during
+    // spawn/attach are retained and captureWithETW reads the requested etwProviders.
     const pid = options?.pid ?? process.pid;
+    this.activeState = {
+      backend: requestedBackend,
+      pid: options?.pid,
+      startedAt,
+      generatedEvents: 0,
+      etwProviders: requestedBackend === 'etw' ? options?.etwProviders : undefined,
+    };
+    this.lastBackend = requestedBackend;
+    this.subprocessError = undefined;
+    this.resetCapture();
+
     let subprocess: ChildProcess | undefined;
 
     try {
@@ -600,26 +618,33 @@ export class SyscallMonitor {
       return;
     }
 
-    this.activeState = {
-      backend: requestedBackend,
-      pid: options?.pid,
-      startedAt,
-      generatedEvents: 0,
-      subprocess,
-      etwProviders: requestedBackend === 'etw' ? options?.etwProviders : undefined,
-    };
-    this.lastBackend = requestedBackend;
-    this.resetCapture();
-    this.subprocessError = undefined;
+    const currentState = this.getActiveState();
+    if (currentState) {
+      currentState.subprocess = subprocess;
+    }
   }
 
+  /**
+   * Stop the active syscall monitoring session, terminating any attached tracer
+   * subprocess and shutting down the Windows ETW kernel trace session (`-ets`) if started.
+   */
   async stop(): Promise<void> {
+    const state = this.activeState;
+    const hadLiveEtwSession =
+      state?.backend === 'etw' && state.subprocess !== undefined && !this.externalIngest;
+    const etwSessionPid = state?.pid ?? process.pid;
+
     this.externalIngest = false;
-    if (this.activeState?.subprocess) {
-      this.activeState.subprocess.kill('SIGTERM');
-      this.activeState.subprocess = undefined;
+    if (state?.subprocess) {
+      state.subprocess.kill('SIGTERM');
+      state.subprocess = undefined;
     }
     this.activeState = undefined;
+    this.dtracePendingEntries.clear();
+
+    if (hadLiveEtwSession) {
+      await this.stopEtwKernelSession(etwSessionPid);
+    }
   }
 
   /**
@@ -942,10 +967,60 @@ export class SyscallMonitor {
     this.capturedEvents.push(event);
   }
 
-  /** Clear retained events and the drop counter for a fresh session. */
+  /** Return the current active session state without stale control-flow narrowing across awaits. */
+  private getActiveState(): MonitorState | undefined {
+    return this.activeState;
+  }
+
+  /** Clear retained events, drop counter, and buffered dtrace entries for a fresh session. */
   private resetCapture(): void {
     this.capturedEvents.clear();
     this.droppedEvents = 0;
+    this.dtracePendingEntries.clear();
+  }
+
+  /**
+   * Shut down a Windows kernel ETW session (`JSHookETW_<pid>`) via `logman stop <name> -ets`.
+   * Best-effort: failures (non-elevated or already stopped) are safely ignored so `stop()`
+   * never throws when tearing down a session.
+   */
+  private async stopEtwKernelSession(pid: number): Promise<void> {
+    try {
+      const { spawn } = await import('node:child_process');
+      const sessionName = `JSHookETW_${pid}`;
+      const stopper = spawn('logman', ['stop', sessionName, '-ets'], {
+        stdio: ['ignore', 'ignore', 'ignore'],
+        windowsHide: true,
+      });
+
+      const isRealChildProcess = typeof (stopper as { unref?: unknown }).unref === 'function';
+      if (!isRealChildProcess) {
+        await Promise.resolve();
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          try {
+            stopper.kill('SIGTERM');
+          } catch {
+            // Best-effort timeout termination
+          }
+          finish();
+        }, ETW_SESSION_STOP_TIMEOUT_MS);
+        stopper.once('error', finish);
+        stopper.once('exit', finish);
+      });
+    } catch {
+      // Best-effort cleanup when logman is unavailable or already stopped
+    }
   }
 
   /**
