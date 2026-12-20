@@ -15,6 +15,7 @@ interface ExecutionCoreContext {
   pauseOnExceptionsState: PauseOnExceptionsState;
   pausedState: PausedState | null;
   pausedResolvers: Array<(state: PausedState) => void>;
+  persistentPausedWaiters: Array<(state: PausedState) => void>;
 }
 
 interface EvaluateOnCallFrameResult {
@@ -172,20 +173,33 @@ export async function waitForPausedCore(
     return coreCtx.pausedState;
   }
 
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const index = coreCtx.pausedResolvers.indexOf(resolve);
-      if (index > -1) {
-        coreCtx.pausedResolvers.splice(index, 1);
-      }
-      reject(new Error('Timeout waiting for paused event'));
-    }, timeout);
-
-    coreCtx.pausedResolvers.push((state: PausedState) => {
-      clearTimeout(timer);
-      resolve(state);
-    });
-  });
+  const { promise, resolve, reject } = Promise.withResolvers<PausedState>();
+  const removeWaiter = (waiter: (state: PausedState) => void): void => {
+    const index = coreCtx.pausedResolvers.indexOf(waiter);
+    if (index > -1) {
+      coreCtx.pausedResolvers.splice(index, 1);
+    }
+    const persistentIndex = coreCtx.persistentPausedWaiters.indexOf(waiter);
+    if (persistentIndex > -1) {
+      coreCtx.persistentPausedWaiters.splice(persistentIndex, 1);
+    }
+  };
+  const timer = setTimeout(() => {
+    removeWaiter(waiter);
+    reject(new Error('Timeout waiting for paused event'));
+  }, timeout);
+  // Registered in both lists: a pause on the current session resolves via
+  // `pausedResolvers`, while a session rebuild that drops `pausedResolvers`
+  // (and settles them empty) still lets a pause on the replacement session
+  // resolve this waiter through `persistentPausedWaiters`.
+  const waiter = (state: PausedState): void => {
+    clearTimeout(timer);
+    removeWaiter(waiter);
+    resolve(state);
+  };
+  coreCtx.pausedResolvers.push(waiter);
+  coreCtx.persistentPausedWaiters.push(waiter);
+  return promise;
 }
 
 export async function evaluateOnCallFrameCore(

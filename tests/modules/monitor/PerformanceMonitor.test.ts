@@ -505,7 +505,10 @@ describe('PerformanceMonitor', () => {
 
   it('recreates an unresponsive CDP session before starting heap sampling', async () => {
     const staleSession = createSession((method) => {
-      if (method === 'Runtime.evaluate') {
+      // Zombie socket: session health probes hang; other calls resolve so the
+      // first profiling start (which happens before the session goes zombie)
+      // can complete.
+      if (method === 'DOM.getDocument') {
         return new Promise(() => {});
       }
       return {};

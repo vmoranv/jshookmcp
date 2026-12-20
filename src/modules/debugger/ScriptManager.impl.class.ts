@@ -1,5 +1,6 @@
 import type { CDPSession } from 'rebrowser-puppeteer-core';
 import type { CodeCollector } from '@modules/collector/CodeCollector';
+import { detachZombieSession, probeCdpSession } from '@modules/browser/cdp-probe';
 import { setImmediate as waitForImmediate } from 'node:timers/promises';
 import {
   buildSearchRegex,
@@ -316,27 +317,10 @@ export class ScriptManager {
     const probed = this.cdpSession;
 
     this.ensureSessionPromise = (async () => {
-      let probeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const probeCommand = probed.send('DOM.getDocument', { depth: 0 });
-        void probeCommand.catch(() => undefined);
-        await Promise.race([
-          probeCommand,
-          new Promise<never>((unusedResolve, reject) => {
-            void unusedResolve;
-            probeTimer = setTimeout(() => {
-              reject(new Error('session_unreachable'));
-            }, 3000);
-            probeTimer.unref();
-          }),
-        ]);
+        await probeCdpSession(probed);
         this.lastHealthProbeAt = Date.now();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (/DOM\.getDocument.*wasn't found/i.test(message)) {
-          this.lastHealthProbeAt = Date.now();
-          return;
-        }
+      } catch {
         logger.warn('ScriptManager CDP session unresponsive (zombie), reinitializing...');
         // Re-check before wiping: another caller may have already rebuilt or
         // replaced the session we probed.
@@ -357,14 +341,8 @@ export class ScriptManager {
         this.indexGeneration++;
         this.scriptChunks.clear();
         this.scriptChunkBytes = 0;
-        await Promise.resolve((probed as { detach?: () => unknown }).detach?.()).catch(
-          () => undefined,
-        );
+        await detachZombieSession(probed);
         await this.init();
-      } finally {
-        if (probeTimer !== undefined) {
-          clearTimeout(probeTimer);
-        }
       }
     })();
 

@@ -2,6 +2,11 @@ import type { CDPSession } from 'rebrowser-puppeteer-core';
 import type { CodeCollector } from '@modules/collector/CodeCollector';
 import { logger } from '@utils/logger';
 import { DEBUGGER_WAIT_FOR_PAUSED_TIMEOUT_MS } from '@src/constants';
+import {
+  CDP_HEALTH_PROBE_TIMEOUT_MS,
+  detachZombieSession,
+  probeCdpSession,
+} from '@modules/browser/cdp-probe';
 import type {
   ScopeVariable,
   BreakpointHitCallback,
@@ -122,38 +127,7 @@ export interface ObjectPropertyInfo {
   description?: string;
 }
 
-const SESSION_HEALTH_PROBE_TIMEOUT_MS = 3000;
-const ZOMBIE_DETACH_TIMEOUT_MS = 500;
-
-/**
- * Detach an unresponsive CDP session on a best-effort basis without blocking indefinitely on a dead socket.
- *
- * @param session - CDP session to detach before rebuilding.
- */
-async function detachZombieSession(session: { detach?: () => unknown }): Promise<void> {
-  const detachFn = session.detach;
-  if (typeof detachFn !== 'function') {
-    return;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const detachPromise = Promise.resolve().then(() => detachFn.call(session));
-    void detachPromise.catch(() => undefined);
-    await Promise.race([
-      detachPromise,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ZOMBIE_DETACH_TIMEOUT_MS);
-        timer.unref();
-      }),
-    ]);
-  } catch {
-    // Best-effort detach before recreating session.
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
-}
+const SESSION_HEALTH_PROBE_TIMEOUT_MS = CDP_HEALTH_PROBE_TIMEOUT_MS;
 
 export class DebuggerManager {
   private collector: CodeCollector;
@@ -166,6 +140,13 @@ export class DebuggerManager {
 
   private pausedState: PausedState | null = null;
   private pausedResolvers: Array<(state: PausedState) => void> = [];
+  /**
+   * Waiters registered by `waitForPaused()` that keep waiting across a session
+   * rebuild. A disconnect settles the per-session `pausedResolvers` (callers
+   * waiting on the dead session) but not these, so a pause on the replacement
+   * session still resolves them instead of letting them time out.
+   */
+  private persistentPausedWaiters: Array<(state: PausedState) => void> = [];
 
   private breakpointHitCallbacks: Set<BreakpointHitCallback> = new Set();
 
@@ -267,7 +248,7 @@ export class DebuggerManager {
         this.enabled = false;
         this.cdpSession = null;
         this.pausedState = null;
-        this.pausedResolvers = [];
+        this.settlePausedResolvers();
         this.advancedFeatureSession = null;
         this.xhrManager = null;
         this.eventManager = null;
@@ -311,25 +292,9 @@ export class DebuggerManager {
     const probed = this.cdpSession;
 
     this.ensureSessionPromise = (async () => {
-      let probeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const probeCommand = probed.send('DOM.getDocument', { depth: 0 });
-        void probeCommand.catch(() => undefined);
-        await Promise.race([
-          probeCommand,
-          new Promise<never>((unusedResolve, reject) => {
-            void unusedResolve;
-            probeTimer = setTimeout(() => {
-              reject(new Error('session_unreachable'));
-            }, SESSION_HEALTH_PROBE_TIMEOUT_MS);
-            probeTimer.unref();
-          }),
-        ]);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (/DOM\.getDocument.*wasn't found/i.test(message)) {
-          return;
-        }
+        await probeCdpSession(probed, SESSION_HEALTH_PROBE_TIMEOUT_MS);
+      } catch {
         logger.warn('Debugger CDP session unresponsive (zombie), reinitializing...');
         if (this.cdpSession !== probed) {
           return;
@@ -337,7 +302,7 @@ export class DebuggerManager {
         this.enabled = false;
         this.cdpSession = null;
         this.pausedState = null;
-        this.pausedResolvers = [];
+        this.settlePausedResolvers();
         this.advancedFeatureSession = null;
         this.xhrManager = null;
         this.eventManager = null;
@@ -345,10 +310,6 @@ export class DebuggerManager {
         this.watchManager = null;
         await detachZombieSession(probed);
         await this.init();
-      } finally {
-        if (probeTimer !== undefined) {
-          clearTimeout(probeTimer);
-        }
       }
     })();
 
@@ -468,6 +429,7 @@ export class DebuggerManager {
       this.breakpoints.clear();
       this.pausedState = null;
       this.pausedResolvers = [];
+      this.persistentPausedWaiters = [];
       this.advancedFeatureSession = null;
 
       if (this.cdpSession) {
@@ -609,6 +571,27 @@ export class DebuggerManager {
 
   private async handlePaused(params: unknown): Promise<void> {
     return handlePausedCore(this, this.normalizePausedEventParams(params));
+  }
+
+  /**
+   * Resolve every pending pause waiter (both per-session and persistent ones)
+   * with the latest paused state. Used when the paused state becomes
+   * unreachable so callers do not hang until their timeout.
+   */
+  private settlePausedResolvers(): void {
+    const state = this.pausedState;
+    if (!state) {
+      this.pausedResolvers = [];
+      return;
+    }
+    for (const resolver of this.pausedResolvers) {
+      resolver(state);
+    }
+    this.pausedResolvers = [];
+    for (const resolver of this.persistentPausedWaiters) {
+      resolver(state);
+    }
+    this.persistentPausedWaiters = [];
   }
 
   private handleResumed(): void {

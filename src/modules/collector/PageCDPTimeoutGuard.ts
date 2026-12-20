@@ -1,4 +1,5 @@
 import type { CDPSession, Page } from 'rebrowser-puppeteer-core';
+import { detachZombieSession } from '@modules/browser/cdp-probe';
 import { setTimeout as asyncSetTimeout } from 'node:timers/promises';
 
 const DEFAULT_CDP_OPERATION_TIMEOUT_MS = 30_000;
@@ -154,8 +155,19 @@ const lastHealthProbeAt = new WeakMap<Page, number>();
 /** Single-flight in-progress probe per page so concurrent callers share the live check. */
 const inFlightHealthProbes = new WeakMap<Page, Promise<void>>();
 
+function cdpUnreachableError(cause: unknown): Error {
+  return new Error(
+    'CDP session unresponsive — the debugger may be blocking page evaluation. ' +
+      "Call debugger_lifecycle({ action: 'disable' })() before this tool, or run it before " +
+      "debugger_lifecycle({ action: 'enable' })().",
+    { cause },
+  );
+}
+
 /**
- * Execute one pause-safe protocol-level CDP health probe for a Puppeteer Page.
+ * Run one pause-safe protocol-level CDP health probe for a Puppeteer Page.
+ * Each probe owns its own session and deadline; the single-flight layer in
+ * {@link checkPageCDPHealth} only shares that outcome across concurrent callers.
  *
  * @param page - Puppeteer Page to probe.
  * @param timeoutMs - Maximum duration in milliseconds before treating the session as unreachable.
@@ -187,19 +199,43 @@ async function runPageCDPHealthProbe(page: Page, timeoutMs: number): Promise<voi
     }
     const msg = err instanceof Error ? err.message : String(err);
     if (msg === 'cdp_unreachable') {
-      throw new Error(
-        'CDP session unresponsive — the debugger may be blocking page evaluation. ' +
-          "Call debugger_lifecycle({ action: 'disable' })() before this tool, or run it before " +
-          "debugger_lifecycle({ action: 'enable' })().",
-        { cause: err },
-      );
+      throw cdpUnreachableError(err);
     }
     throw err;
   } finally {
     ac.abort();
     if (cdp) {
-      await Promise.resolve(cdp.detach?.()).catch(() => undefined);
+      // Fire-and-forget: the detach is deadline-bounded internally, so it
+      // cannot stall the health check's return, and a dead socket's pending
+      // detach must not add to the caller's probe budget.
+      void detachZombieSession(cdp, timeoutMs).catch(() => undefined);
     }
+  }
+}
+
+/**
+ * Race the shared probe against this caller's own deadline without cancelling
+ * the probe itself: a shorter-budget caller must not wait past its timeout,
+ * and a longer-budget caller must not inherit an earlier caller's deadline.
+ * Uses the abortable timers/promises timer so cleanup never leaves a pending
+ * timer behind on any path.
+ */
+async function awaitWithCallerDeadline(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  const ac = new AbortController();
+  const deadline = asyncSetTimeout(timeoutMs, undefined, { signal: ac.signal }).then((): never => {
+    throw new Error('caller_deadline');
+  });
+  void deadline.catch(() => undefined);
+  try {
+    await Promise.race([promise, deadline]);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'caller_deadline') {
+      throw cdpUnreachableError(err);
+    }
+    throw err;
+  } finally {
+    ac.abort();
+    void deadline.catch(() => undefined);
   }
 }
 
@@ -208,10 +244,11 @@ async function runPageCDPHealthProbe(page: Page, timeoutMs: number): Promise<voi
  *
  * Uses a pause-safe protocol probe (`DOM.getDocument` with `depth: 0`) and shares
  * an in-flight single-flight promise per page so concurrent requests never skip a
- * zombie target check while a probe is still running.
+ * zombie target check while a probe is still running. Each caller still waits
+ * against its own `timeoutMs` deadline, independent of the shared probe's.
  *
  * @param page - Puppeteer Page to validate.
- * @param timeoutMs - Probe timeout in milliseconds.
+ * @param timeoutMs - Per-caller deadline in milliseconds.
  */
 export async function checkPageCDPHealth(
   page: Page,
@@ -223,16 +260,17 @@ export async function checkPageCDPHealth(
     return;
   }
 
-  const existing = inFlightHealthProbes.get(page);
-  if (existing) {
-    return existing;
+  let existing = inFlightHealthProbes.get(page);
+  if (!existing) {
+    existing = runPageCDPHealthProbe(page, timeoutMs).finally(() => {
+      if (inFlightHealthProbes.get(page) === existing) {
+        inFlightHealthProbes.delete(page);
+      }
+    });
+    // Callers with their own shorter deadline may abandon this promise: keep
+    // its late rejection handled so it cannot become an unhandled rejection.
+    void existing.catch(() => undefined);
+    inFlightHealthProbes.set(page, existing);
   }
-
-  const probePromise = runPageCDPHealthProbe(page, timeoutMs).finally(() => {
-    if (inFlightHealthProbes.get(page) === probePromise) {
-      inFlightHealthProbes.delete(page);
-    }
-  });
-  inFlightHealthProbes.set(page, probePromise);
-  return probePromise;
+  await awaitWithCallerDeadline(existing, timeoutMs);
 }

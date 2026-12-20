@@ -1,8 +1,12 @@
 import type { CDPSession, Page } from 'rebrowser-puppeteer-core';
 import type { CodeCollector } from '@modules/collector/CodeCollector';
 import { logger } from '@utils/logger';
-import { CDP_SESSION_TIMEOUT_MS } from '@src/constants';
 import { createCDPSessionWithTimeout } from '@modules/monitor/cdp-utils';
+import {
+  CDP_HEALTH_PROBE_TIMEOUT_MS,
+  detachZombieSession,
+  probeCdpSession,
+} from '@modules/browser/cdp-probe';
 import type {
   PerformanceMetrics,
   PerformanceTimelineEntry,
@@ -25,12 +29,20 @@ import { takeHeapSnapshot } from './PerformanceMonitor.snapshot';
 const CLEANUP_STEP_TIMEOUT_MS = 5_000;
 
 async function PING(cdp: CDPSession): Promise<void> {
-  await Promise.race([
-    cdp.send('Runtime.evaluate', { expression: '1', returnByValue: true }),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('cdp_unreachable')), CDP_SESSION_TIMEOUT_MS),
-    ),
-  ]);
+  await probeCdpSession(cdp, CDP_HEALTH_PROBE_TIMEOUT_MS);
+}
+
+/** Unwrap the pause-safe probe error into the 'cdp_unreachable' contract callers check. */
+async function probeHealthy(cdp: CDPSession): Promise<void> {
+  try {
+    await PING(cdp);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === 'session_unreachable') {
+      throw new Error('cdp_unreachable', { cause: err });
+    }
+    throw err;
+  }
 }
 
 export class PerformanceMonitor {
@@ -56,20 +68,19 @@ export class PerformanceMonitor {
 
     // Pre-flight: verify the existing CDP session is still responsive.
     // After debugger pause/resume, the session may be in a zombie state where
-    // send() hangs indefinitely without firing 'disconnected'.
+    // send() hangs indefinitely without firing 'disconnected'. The probe is
+    // pause-safe (protocol-level DOM.getDocument), so a breakpoint pause does
+    // not detach a session that is actively profiling.
+    const zombie = this.cdpSession;
     try {
-      await PING(this.cdpSession);
+      await probeHealthy(zombie);
       return this.cdpSession;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg !== 'cdp_unreachable') throw err;
       logger.warn('PerformanceMonitor CDP session unresponsive, recreating...');
-      try {
-        await this.cdpSession.detach();
-      } catch {
-        /* ignore */
-      }
       this.cdpSession = null;
+      await detachZombieSession(zombie);
       const page = await this.collector.getActivePage();
       this.cdpSession = await createCDPSessionWithTimeout(page);
       return this.cdpSession;

@@ -11,6 +11,11 @@ import type {
 } from '@modules/monitor/FetchInterceptor';
 import { createCDPSessionWithTimeout } from '@modules/monitor/cdp-utils';
 import {
+  CDP_HEALTH_PROBE_TIMEOUT_MS,
+  detachZombieSession,
+  probeCdpSession,
+} from '@modules/browser/cdp-probe';
+import {
   clearExceptionsCore,
   clearLogsCore,
   getExceptionsCore,
@@ -74,38 +79,7 @@ export type { ConsoleMessage, StackFrame, ExceptionInfo } from './ConsoleMonitor
 
 type PlaywrightNetworkMonitorPage = ConstructorParameters<typeof PlaywrightNetworkMonitor>[0];
 
-const SESSION_HEALTH_PROBE_TIMEOUT_MS = 3000;
-const ZOMBIE_DETACH_TIMEOUT_MS = 500;
-
-/**
- * Detach an unresponsive CDP session on a best-effort basis with a short timeout.
- *
- * @param session - CDP session to detach before creating a replacement.
- */
-async function detachZombieSession(session: { detach?: () => unknown }): Promise<void> {
-  const detachFn = session.detach;
-  if (typeof detachFn !== 'function') {
-    return;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const detachPromise = Promise.resolve().then(() => detachFn.call(session));
-    void detachPromise.catch(() => undefined);
-    await Promise.race([
-      detachPromise,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ZOMBIE_DETACH_TIMEOUT_MS);
-        timer.unref();
-      }),
-    ]);
-  } catch {
-    // Best-effort detach for dead or half-open CDP sockets.
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
-}
+const SESSION_HEALTH_PROBE_TIMEOUT_MS = CDP_HEALTH_PROBE_TIMEOUT_MS;
 
 export class ConsoleMonitor {
   private collector: CodeCollector;
@@ -224,6 +198,18 @@ export class ConsoleMonitor {
       getAttachedTargetSession?: () => CDPSessionLike | null;
     };
     return collectorWithTargets.getAttachedTargetSession?.() ?? null;
+  }
+  /**
+   * Release a zombie shared managed target session so the next `enable()`
+   * creates a fresh one instead of reacquiring the same dead session.
+   */
+  private async invalidateManagedTargetSession(): Promise<void> {
+    const collectorWithTargets = this.collector as CodeCollector & {
+      detachCdpTarget?: () => Promise<unknown>;
+    };
+    if (typeof collectorWithTargets.detachCdpTarget === 'function') {
+      await collectorWithTargets.detachCdpTarget().catch(() => undefined);
+    }
   }
   private getManagedTargetNetworkMonitor(): NetworkMonitorLike | null {
     const collectorWithTargets = this.collector as CodeCollector & {
@@ -367,27 +353,10 @@ export class ConsoleMonitor {
     if (this.cdpSession) {
       const probed = this.cdpSession;
       const wasManaged = this.usingManagedTargetSession;
-      let probeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const probeCommand = probed.send('DOM.getDocument', { depth: 0 });
-        void probeCommand.catch(() => undefined);
-        await Promise.race([
-          probeCommand,
-          new Promise<never>((unusedResolve, reject) => {
-            void unusedResolve;
-            probeTimer = setTimeout(() => {
-              reject(new Error('session_unreachable'));
-            }, SESSION_HEALTH_PROBE_TIMEOUT_MS);
-            probeTimer.unref();
-          }),
-        ]);
+        await probeCdpSession(probed, SESSION_HEALTH_PROBE_TIMEOUT_MS);
         return;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (/DOM\.getDocument.*wasn't found/i.test(message)) {
-          // Worker targets lack a DOM agent; receiving this protocol response proves the socket is live.
-          return;
-        }
+      } catch {
         logger.warn('ConsoleMonitor CDP session unresponsive (zombie), reinitializing...');
         if (this.cdpSession !== probed) {
           return;
@@ -396,14 +365,14 @@ export class ConsoleMonitor {
         this.networkMonitor = null;
         this.fetchInterceptor = null;
         this.usingManagedTargetSession = false;
-        if (!wasManaged) {
+        if (wasManaged) {
+          // The target manager owns this session: ask it to drop the dead
+          // attachment so enable() does not reacquire the same zombie.
+          await this.invalidateManagedTargetSession();
+        } else {
           await detachZombieSession(probed);
         }
         await this.enable(this.lastEnableOptions);
-      } finally {
-        if (probeTimer !== undefined) {
-          clearTimeout(probeTimer);
-        }
       }
     }
   }

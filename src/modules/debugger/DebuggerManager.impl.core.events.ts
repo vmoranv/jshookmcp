@@ -15,6 +15,7 @@ interface EventsCoreContext {
   breakpoints: Map<string, BreakpointInfo>;
   pausedState: PausedState | null;
   pausedResolvers: Array<(state: PausedState) => void>;
+  persistentPausedWaiters: Array<(state: PausedState) => void>;
   getScopeVariables(options?: { skipErrors?: boolean }): Promise<{ variables: ScopeVariable[] }>;
 }
 
@@ -129,10 +130,14 @@ export async function handlePausedCore(ctx: unknown, params: PausedEventParams):
     }
   }
 
-  for (const resolver of coreCtx.pausedResolvers) {
+  // Snapshot both lists: a waiter removes itself from both on resolve, so
+  // iterating the live arrays would skip entries.
+  const waiters = [...coreCtx.pausedResolvers, ...coreCtx.persistentPausedWaiters];
+  coreCtx.pausedResolvers = [];
+  coreCtx.persistentPausedWaiters = [];
+  for (const resolver of waiters) {
     resolver(coreCtx.pausedState);
   }
-  coreCtx.pausedResolvers = [];
 }
 
 export function handleResumedCore(ctx: unknown): void {
