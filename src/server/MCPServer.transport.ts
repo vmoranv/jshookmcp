@@ -690,9 +690,12 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
     ]);
     if (traceFlushTimer !== undefined) clearTimeout(traceFlushTimer);
 
+    // flushPending() is bounded internally so a hung filesystem cannot stall
+    // shutdown; detach() then waits on the same chain before disabling file
+    // logging so no later log line is left buffered without an exit drain.
     try {
       await ctx.mcpLog?.flushPending?.();
-      ctx.mcpLog?.detach?.();
+      await ctx.mcpLog?.detach?.();
     } catch (error) {
       logger.warn('MCP log flush on shutdown failed:', error);
     }
