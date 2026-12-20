@@ -101,6 +101,9 @@ function parseEntriesFromContent(content: string): KeyLogEntry[] {
   return entries;
 }
 
+/** Hard cap on retained hot-cache entries (each TLS 1.3 connection keeps several). */
+const MAX_CACHED_SECRET_ENTRIES = 4096;
+
 export class TLSKeyLogExtractor {
   private readonly keyLogPath: string;
   private readonly secretByClientRandom = new Map<string, string>();
@@ -151,9 +154,11 @@ export class TLSKeyLogExtractor {
     for (const entry of entries) {
       const compositeKey = `${entry.label}:${entry.clientRandom}`;
       if (!this.secretByClientRandom.has(compositeKey)) {
+        if (this.secretByClientRandom.size >= MAX_CACHED_SECRET_ENTRIES) break;
         this.secretByClientRandom.set(compositeKey, entry.secret);
       }
       if (!this.secretByClientRandom.has(entry.clientRandom)) {
+        if (this.secretByClientRandom.size >= MAX_CACHED_SECRET_ENTRIES) break;
         this.secretByClientRandom.set(entry.clientRandom, entry.secret);
       }
     }
