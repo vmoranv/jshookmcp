@@ -205,13 +205,16 @@ function readRemoteVerification(response: Record<string, unknown>): RemoteObject
 export class V8InspectorClient {
   private readonly getPage?: () => Promise<unknown>;
   private session: CDPSessionLike | null = null;
+  private sessionPage: unknown = null;
+  private disconnectedListener: (() => void) | null = null;
+  private heapProfilerEnabled = false;
 
   constructor(getPage?: () => Promise<unknown>) {
     this.getPage = getPage;
   }
 
   /**
-   * Enable the HeapProfiler domain via CDP.
+   * Enable the HeapProfiler domain via CDP on the active page session.
    * Must be called before any heap profiling operations.
    */
   async enableHeapProfiler(): Promise<void> {
@@ -220,7 +223,29 @@ export class V8InspectorClient {
       throw new Error('V8InspectorClient: cannot create CDP session');
     }
     await session.send('HeapProfiler.enable');
-    this.session = session;
+    this.heapProfilerEnabled = true;
+  }
+
+  /**
+   * Ensure an active CDP session exists for the current page and has
+   * `HeapProfiler` enabled, rebuilding automatically after session disconnect
+   * or page switch.
+   *
+   * @param errorLabel - Operation label used in thrown error messages.
+   * @returns Ready `CDPSessionLike` with `HeapProfiler` enabled.
+   */
+  private async ensureHeapProfilerSession(errorLabel: string): Promise<CDPSessionLike> {
+    const session = await this.createSession();
+    if (!session) {
+      throw new Error('V8InspectorClient: cannot create CDP session');
+    }
+    if (!this.heapProfilerEnabled) {
+      await this.enableHeapProfiler();
+    }
+    if (!this.session) {
+      throw new Error(`V8InspectorClient: session not available for ${errorLabel}`);
+    }
+    return this.session;
   }
 
   /**
@@ -230,13 +255,7 @@ export class V8InspectorClient {
    * @returns Total size of the snapshot in bytes.
    */
   async takeHeapSnapshot(onChunk?: (chunk: string) => void): Promise<number> {
-    if (!this.session) {
-      await this.enableHeapProfiler();
-    }
-    const session = this.session;
-    if (!session) {
-      throw new Error('V8InspectorClient: session not available for heap snapshot');
-    }
+    const session = await this.ensureHeapProfilerSession('heap snapshot');
 
     return new Promise<number>((resolve, reject) => {
       const chunks: string[] = [];
@@ -274,7 +293,7 @@ export class V8InspectorClient {
    * @param objectId - Heap snapshot object identifier (e.g. "1:1234").
    * @returns The object's properties and metadata.
    */
-  async getObjectByObjectId(_objectId: string): Promise<Record<string, unknown> | null> {
+  async getObjectByObjectId(objectId: string): Promise<Record<string, unknown> | null> {
     const session = await this.createSession();
     if (!session) {
       return null;
@@ -282,7 +301,7 @@ export class V8InspectorClient {
 
     try {
       const response = await session.send<RuntimeGetPropertiesResponse>('Runtime.getProperties', {
-        objectId: _objectId,
+        objectId,
         ownProperties: true,
         accessorPropertiesOnly: false,
         generatePreview: true,
@@ -304,7 +323,7 @@ export class V8InspectorClient {
       // Fall through to graceful null below.
     }
 
-    return this.getObjectByHeapObjectIdInSession(session, _objectId);
+    return this.getObjectByHeapObjectIdInSession(session, objectId);
   }
 
   private async getObjectByHeapObjectIdInSession(
@@ -326,13 +345,7 @@ export class V8InspectorClient {
    * @returns Object with jsHeapSizeUsed, jsHeapSizeTotal, jsHeapSizeLimit.
    */
   async getHeapUsage(): Promise<HeapProfilerStats> {
-    if (!this.session) {
-      await this.enableHeapProfiler();
-    }
-    const session = this.session;
-    if (!session) {
-      throw new Error('V8InspectorClient: session not available for heap usage');
-    }
+    const session = await this.ensureHeapProfilerSession('heap usage');
 
     let heapUsage: HeapProfilerStats | null = null;
 
@@ -397,11 +410,11 @@ export class V8InspectorClient {
   async getHeapObjectId(objectId: string): Promise<string | null> {
     const session = await this.createSession();
     if (!session) return null;
-    await this.beginHeapTracking(session);
+    const trackingStarted = await this.beginHeapTracking(session);
     try {
       return await this.mapHeapObjectId(session, objectId);
     } finally {
-      await this.endHeapTracking(session);
+      await this.endHeapTracking(session, trackingStarted);
     }
   }
 
@@ -410,6 +423,10 @@ export class V8InspectorClient {
    * object to a heap-snapshot id in the same CDP session. Runtime object ids are
    * session-scoped in Chrome, so an id produced by a different MCP browser tool
    * cannot be passed to getHeapObjectId directly.
+   *
+   * @param expression - JavaScript expression evaluated in the target page.
+   * @param inspect - Whether to also fetch heap object details via `getObjectByHeapObjectId`.
+   * @returns Mapped Runtime and HeapSnapshot object identifiers, or `null` on failure.
    */
   async getHeapObjectIdFromExpression(
     expression: string,
@@ -422,7 +439,7 @@ export class V8InspectorClient {
     const session = await this.createSession();
     if (!session) return null;
 
-    await this.beginHeapTracking(session);
+    const trackingStarted = await this.beginHeapTracking(session);
     try {
       const runtimeObjectId = await this.evaluateObjectId(session, expression);
       if (!runtimeObjectId) return null;
@@ -437,29 +454,51 @@ export class V8InspectorClient {
         ...(objectData ? { objectData } : {}),
       };
     } finally {
-      await this.endHeapTracking(session);
+      await this.endHeapTracking(session, trackingStarted);
     }
   }
 
-  private async beginHeapTracking(session: CDPSessionLike): Promise<void> {
+  /**
+   * Enable `HeapProfiler` and start lightweight heap-object tracking without
+   * tearing down the shared domain on completion.
+   *
+   * @param session - Active CDP session.
+   * @returns `true` if `HeapProfiler.startTrackingHeapObjects` succeeded.
+   */
+  private async beginHeapTracking(session: CDPSessionLike): Promise<boolean> {
     try {
-      await session.send('HeapProfiler.enable');
+      if (!(session === this.session && this.heapProfilerEnabled)) {
+        await session.send('HeapProfiler.enable');
+        if (session === this.session) {
+          this.heapProfilerEnabled = true;
+        }
+      }
       // Object ids are only populated while heap-object tracking is active or
       // immediately after a snapshot. Without this, getHeapObjectId returns 0
       // for live objects in a fresh CDP session.
       await session.send('HeapProfiler.startTrackingHeapObjects', { trackAllocations: false });
+      return true;
     } catch {
       // Some CDP targets allow getHeapObjectId without an explicit enable.
+      return false;
     }
   }
 
-  private async endHeapTracking(session: CDPSessionLike): Promise<void> {
+  /**
+   * Stop heap-object tracking started by `beginHeapTracking` without disabling
+   * the shared `HeapProfiler` domain on `this.session`.
+   *
+   * @param session - Active CDP session.
+   * @param trackingStarted - Whether `startTrackingHeapObjects` succeeded.
+   */
+  private async endHeapTracking(session: CDPSessionLike, trackingStarted: boolean): Promise<void> {
+    if (!trackingStarted) {
+      return;
+    }
     try {
-      // Stops the stats timer and clears object ids; the caller has already
-      // captured the id it needs.
-      await session.send('HeapProfiler.disable');
+      await session.send('HeapProfiler.stopTrackingHeapObjects', { reportProgress: false });
     } catch {
-      // Best-effort cleanup; the session is about to be detached.
+      // Best-effort tracking teardown while keeping HeapProfiler domain alive.
     }
   }
 
@@ -514,7 +553,7 @@ export class V8InspectorClient {
     const session = await this.createSession();
     if (!session) return { added: false, error: 'no CDP session' };
 
-    await this.beginHeapTracking(session);
+    const trackingStarted = await this.beginHeapTracking(session);
     try {
       const result = await this.addInspectedHeapObjectInSession(session, heapObjectId, expression);
       if (!result.added || globalName === undefined || globalName.length === 0) {
@@ -536,7 +575,7 @@ export class V8InspectorClient {
         },
       };
     } finally {
-      await this.endHeapTracking(session);
+      await this.endHeapTracking(session, trackingStarted);
     }
   }
 
@@ -659,6 +698,9 @@ export class V8InspectorClient {
 
     try {
       await session.send('HeapProfiler.enable');
+      if (session === this.session) {
+        this.heapProfilerEnabled = true;
+      }
       await session.send('HeapProfiler.collectGarbage');
       return true;
     } catch {
@@ -670,31 +712,70 @@ export class V8InspectorClient {
    * Detach the underlying CDP session and release resources.
    */
   async dispose(): Promise<void> {
-    if (this.session) {
-      await this.session.detach().catch(() => undefined);
-      this.session = null;
+    const current = this.session;
+    const listener = this.disconnectedListener;
+    this.session = null;
+    this.sessionPage = null;
+    this.disconnectedListener = null;
+    this.heapProfilerEnabled = false;
+
+    if (!current) {
+      return;
     }
+    if (listener && typeof current.off === 'function') {
+      current.off('disconnected', listener);
+    }
+    await current.detach().catch(() => undefined);
   }
 
+  /**
+   * Obtain or rebuild the active CDP session for the current page, automatically
+   * invalidating cached state on `'disconnected'` or when `getPage()` switches
+   * to a different page instance.
+   *
+   * @returns Active `CDPSessionLike` or `null` when no CDP page is available.
+   */
   private async createSession(): Promise<CDPSessionLike | null> {
-    if (this.session) {
-      return this.session;
-    }
     if (!this.getPage) {
-      return null;
+      return this.session;
     }
     try {
       const page = await this.getPage();
       if (!isCDPPageLike(page)) {
+        await this.dispose();
         return null;
+      }
+      if (this.session && this.sessionPage === page) {
+        return this.session;
+      }
+      if (this.session && this.sessionPage !== page) {
+        await this.dispose();
       }
       const session = await page.createCDPSession();
       if (!isCDPSessionLike(session)) {
         return null;
       }
+      const onDisconnected = (): void => {
+        if (this.session === session) {
+          if (typeof session.off === 'function') {
+            session.off('disconnected', onDisconnected);
+          }
+          this.session = null;
+          this.sessionPage = null;
+          this.disconnectedListener = null;
+          this.heapProfilerEnabled = false;
+        }
+      };
+      if (typeof session.on === 'function') {
+        session.on('disconnected', onDisconnected);
+        this.disconnectedListener = onDisconnected;
+      }
       this.session = session;
+      this.sessionPage = page;
+      this.heapProfilerEnabled = false;
       return session;
     } catch {
+      await this.dispose();
       return null;
     }
   }
