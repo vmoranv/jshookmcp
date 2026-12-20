@@ -9,13 +9,10 @@
 
 import { ToolError } from '@errors/ToolError';
 import type { DominatorNode } from '@modules/v8-inspector/DominatorTreeBuilder';
-import type {
-  HeapSnapshotParser as HeapSnapshotParserType,
-  ParsedEdge,
-  ParsedNode,
-} from '@modules/v8-inspector/HeapSnapshotParser';
+import type { ParsedEdge, ParsedNode } from '@modules/v8-inspector/HeapSnapshotParser';
 import { argBool, argEnum, argNumber, argStringRequired } from '@server/domains/shared/parse-args';
 import type { ToolArgs } from '@server/types';
+import { compileSafeRegex } from '@utils/safeRegExp';
 import {
   readByteSizeRange,
   readMaxNameLength,
@@ -25,7 +22,7 @@ import {
   sizeInRange,
   truncateName,
 } from './heap-args';
-import { getSnapshot } from './heap-snapshot';
+import { loadParsedHeapSnapshot } from './heap-parser-cache';
 
 const DEFAULT_CLASS_NODE_LIMIT = 100;
 const MAX_CLASS_NODE_LIMIT = 1000;
@@ -38,12 +35,6 @@ const MAX_PATH_EXPANSIONS = 50_000;
 
 const SORT_FIELDS = new Set(['retainedSize', 'selfSize', 'name', 'id'] as const);
 type SortField = 'retainedSize' | 'selfSize' | 'name' | 'id';
-
-interface LoadedSnapshot {
-  parser: HeapSnapshotParserType;
-  nodes: ParsedNode[];
-  edges: ParsedEdge[];
-}
 
 interface HeapNodeRow {
   id: number;
@@ -66,43 +57,14 @@ interface RetainingPath {
   length: number;
 }
 
-interface PathQueueItem {
-  id: number;
-  path: PathEntry[];
-  visited: Set<number>;
+interface PathStepNode {
+  readonly id: number;
+  readonly edgeName: string;
+  readonly depth: number;
+  readonly parentIndex: number;
 }
 
-/**
- * Parsed-parser cache keyed by the snapshot's `chunks` array identity.
- *
- * Bounded by construction: a WeakMap entry dies with the array it is keyed on,
- * and that array is only ever reachable from the snapshot cache entry. When
- * `enforceSnapshotCacheRetention` / `enforceSnapshotRetention` / release evict a
- * snapshot, its chunks array becomes unreachable and the parsed parser goes with
- * it — so a cached parser can never outlive its snapshot or exceed the cache's
- * count/byte budget. `heap-snapshot.ts` re-`set`s an entry after persistence
- * with a spread that keeps the same `chunks` reference, so the cache survives
- * that refresh.
- */
-const parserCache = new WeakMap<string[], HeapSnapshotParserType>();
-
-async function loadSnapshot(snapshotId: string): Promise<LoadedSnapshot> {
-  const snapshot = getSnapshot(snapshotId);
-  if (!snapshot) {
-    throw new ToolError('NOT_FOUND', `Snapshot ${snapshotId} not found`, {
-      details: { snapshotId },
-    });
-  }
-
-  let parser = parserCache.get(snapshot.chunks);
-  if (!parser) {
-    const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
-    parser = new HeapSnapshotParser();
-    parser.feedChunk(snapshot.chunks);
-    parserCache.set(snapshot.chunks, parser);
-  }
-  return { parser, nodes: parser.parseNodes(), edges: parser.parseEdges() };
-}
+const loadSnapshot = loadParsedHeapSnapshot;
 
 function readNodeId(args: ToolArgs): number {
   const value = args['nodeId'];
@@ -294,10 +256,77 @@ function toPathEntry(candidate: ParsedNode, edgeName: string, maxNameLength: num
 }
 
 /**
+ * Check whether `candidateId` already appears in the ancestor chain ending at `fromIndex`.
+ *
+ * @param steps - Parent-pointer BFS arena.
+ * @param fromIndex - Arena index of the current BFS state.
+ * @param candidateId - Heap node ID to test for a cycle.
+ * @returns `true` if `candidateId` is already present along the current path.
+ */
+function hasCycleInAncestors(
+  steps: readonly PathStepNode[],
+  fromIndex: number,
+  candidateId: number,
+): boolean {
+  let cursor = fromIndex;
+  while (cursor >= 0) {
+    const step = steps.at(cursor);
+    if (!step) break;
+    if (step.id === candidateId) return true;
+    cursor = step.parentIndex;
+  }
+  return false;
+}
+
+/**
+ * Materialize a root-reaching retaining path by backtracking parent pointers from `leafIndex`.
+ *
+ * @param steps - Parent-pointer BFS arena.
+ * @param leafIndex - Arena index of the root-reaching step.
+ * @param byId - Map of node IDs to parsed heap nodes.
+ * @param maxNameLength - Maximum display length for node names.
+ * @returns Canonical dedup key and materialized `RetainingPath` starting at the queried node.
+ */
+function reconstructRetainingPath(
+  steps: readonly PathStepNode[],
+  leafIndex: number,
+  byId: ReadonlyMap<number, ParsedNode>,
+  maxNameLength: number,
+): { key: string; retainingPath: RetainingPath } | undefined {
+  const chainIndices: number[] = [];
+  let cursor = leafIndex;
+  while (cursor >= 0) {
+    chainIndices.push(cursor);
+    const step = steps.at(cursor);
+    if (!step) return undefined;
+    cursor = step.parentIndex;
+  }
+  chainIndices.reverse();
+
+  const entries: PathEntry[] = [];
+  const keyParts: number[] = [];
+  for (const stepIndex of chainIndices) {
+    const step = steps.at(stepIndex);
+    if (!step) return undefined;
+    const parsedNode = byId.get(step.id);
+    if (!parsedNode) return undefined;
+    entries.push(toPathEntry(parsedNode, step.edgeName, maxNameLength));
+    keyParts.push(step.id);
+  }
+  return {
+    key: keyParts.join('>'),
+    retainingPath: { path: entries, length: entries.length },
+  };
+}
+
+/**
  * Shortest reference paths from a node back to GC roots. Paths start at the
  * queried node (`edgeName` is empty) and end at a root; every later entry's
  * `edgeName` is the reference label on the retainer that points at the
  * previous entry.
+ *
+ * @param args - Raw tool arguments containing `nodeId`, optional `snapshotId`, `maxDepth`, and `maxPaths`.
+ * @returns Shortest retaining paths and truncation status.
  */
 export async function handleHeapRetainingPaths(args: ToolArgs): Promise<Record<string, unknown>> {
   const snapshotId = await resolveHeapSnapshotId(args);
@@ -331,17 +360,21 @@ export async function handleHeapRetainingPaths(args: ToolArgs): Promise<Record<s
 
   const paths: RetainingPath[] = [];
   const seenPaths = new Set<string>();
-  const queue: PathQueueItem[] = [
+  const steps: PathStepNode[] = [
     {
       id: node.id,
-      path: [toPathEntry(node, '', maxNameLength)],
-      visited: new Set([node.id]),
+      edgeName: '',
+      depth: 0,
+      parentIndex: -1,
     },
   ];
+  let head = 0;
   let expansions = 0;
 
-  while (queue.length > 0 && paths.length < maxPaths && expansions < MAX_PATH_EXPANSIONS) {
-    const current = queue.shift();
+  while (head < steps.length && paths.length < maxPaths && expansions < MAX_PATH_EXPANSIONS) {
+    const currentIndex = head;
+    head += 1;
+    const current = steps.at(currentIndex);
     if (!current) break;
     expansions += 1;
 
@@ -349,25 +382,25 @@ export async function handleHeapRetainingPaths(args: ToolArgs): Promise<Record<s
     if (!currentNode) continue;
 
     if (isRoot(currentNode)) {
-      const key = current.path.map((entry) => entry.id).join('>');
-      if (!seenPaths.has(key)) {
-        seenPaths.add(key);
-        paths.push({ path: current.path, length: current.path.length });
+      const reconstructed = reconstructRetainingPath(steps, currentIndex, byId, maxNameLength);
+      if (reconstructed && !seenPaths.has(reconstructed.key)) {
+        seenPaths.add(reconstructed.key);
+        paths.push(reconstructed.retainingPath);
       }
       continue;
     }
 
-    // `path.length - 1` is the number of hops taken so far.
-    if (current.path.length - 1 >= maxDepth) continue;
+    if (current.depth >= maxDepth) continue;
 
     for (const retainer of retainers.get(current.id) ?? []) {
-      if (current.visited.has(retainer.fromId)) continue;
-      const retainerNode = byId.get(retainer.fromId);
-      if (!retainerNode) continue;
-      const nextPath = [...current.path, toPathEntry(retainerNode, retainer.label, maxNameLength)];
-      const nextVisited = new Set(current.visited);
-      nextVisited.add(retainer.fromId);
-      queue.push({ id: retainer.fromId, path: nextPath, visited: nextVisited });
+      if (hasCycleInAncestors(steps, currentIndex, retainer.fromId)) continue;
+      if (!byId.has(retainer.fromId)) continue;
+      steps.push({
+        id: retainer.fromId,
+        edgeName: retainer.label,
+        depth: current.depth + 1,
+        parentIndex: currentIndex,
+      });
     }
   }
 
@@ -377,13 +410,20 @@ export async function handleHeapRetainingPaths(args: ToolArgs): Promise<Record<s
     maxDepth,
     maxPaths,
     paths,
-    truncated: paths.length >= maxPaths && queue.length > 0,
+    truncated:
+      (paths.length >= maxPaths || expansions >= MAX_PATH_EXPANSIONS) && head < steps.length,
   };
 }
 
+/**
+ * Compile a user-supplied className regex pattern with ReDoS safety validation.
+ *
+ * @param className - Case-insensitive regular expression pattern.
+ * @returns Validated `RegExp` instance.
+ */
 function compileClassNamePattern(className: string): RegExp {
   try {
-    return new RegExp(className, 'i');
+    return compileSafeRegex(className, 'i');
   } catch (error) {
     throw new ToolError('VALIDATION', `Invalid className pattern: ${className}`, {
       details: { className },

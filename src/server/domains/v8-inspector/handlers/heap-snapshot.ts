@@ -24,7 +24,52 @@ export interface StoredHeapSnapshot {
   persisted?: { absolutePath: string; displayPath: string };
 }
 
-const snapshotCache = new Map<string, StoredHeapSnapshot>();
+export interface FileSnapshotCacheEntry {
+  /** `<mtimeMs>:<size>` — a changed file forces a re-import. */
+  key: string;
+  snapshotId: string;
+}
+
+const fileSnapshotCache = new Map<string, FileSnapshotCacheEntry>();
+
+/**
+ * Purge all `filePath -> snapshotId` mappings referencing `snapshotId`.
+ */
+export function evictFileSnapshotsById(snapshotId: string): number {
+  let removed = 0;
+  for (const [filePath, entry] of fileSnapshotCache.entries()) {
+    if (entry.snapshotId === snapshotId) {
+      fileSnapshotCache.delete(filePath);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/**
+ * Expose the `filePath -> snapshotId` index shared with `heap-args` and tests.
+ */
+export function getFileSnapshotCache(): Map<string, FileSnapshotCacheEntry> {
+  return fileSnapshotCache;
+}
+
+/**
+ * Map subclass that keeps `fileSnapshotCache` synchronized whenever entries are
+ * deleted or cleared from the in-memory heap snapshot store.
+ */
+class TrackedSnapshotMap extends Map<string, StoredHeapSnapshot> {
+  override delete(key: string): boolean {
+    evictFileSnapshotsById(key);
+    return super.delete(key);
+  }
+
+  override clear(): void {
+    fileSnapshotCache.clear();
+    super.clear();
+  }
+}
+
+const snapshotCache: Map<string, StoredHeapSnapshot> = new TrackedSnapshotMap();
 
 export interface HeapSnapshotHandlerOptions {
   getPage: () => Promise<unknown>;
@@ -96,6 +141,14 @@ function getRetentionConfig(): { maxCount: number; maxTotalBytes: number } {
   const maxCount = Math.max(0, MCP_V8_HEAP_SNAPSHOT_MAX_COUNT);
   const maxTotalMb = Math.max(0, MCP_V8_HEAP_SNAPSHOT_MAX_TOTAL_MB);
   return { maxCount, maxTotalBytes: maxTotalMb * 1024 * 1024 };
+}
+
+/**
+ * Enforce the configured default `MCP_V8_HEAP_SNAPSHOT_MAX_COUNT` cap against
+ * the in-memory snapshot cache and return any evicted snapshot ids.
+ */
+export function enforceDefaultSnapshotCacheRetention(): string[] {
+  return enforceSnapshotCacheRetention(getRetentionConfig().maxCount);
 }
 
 function isCDPPageLike(v: unknown): v is {
