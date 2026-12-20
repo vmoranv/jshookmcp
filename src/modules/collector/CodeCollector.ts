@@ -792,6 +792,16 @@ export class CodeCollector {
     if (this.activePageIndex === null || !this.cachedActivePage) return null;
     return { index: this.activePageIndex, page: this.cachedActivePage };
   }
+
+  /**
+   * Backward-compatible accessor delegating to {@link getBrowser}.
+   *
+   * @returns Connected Puppeteer Browser instance, or null when uninitialized.
+   */
+  get browser(): Browser | null {
+    return this.getBrowser();
+  }
+
   getBrowser(): Browser | null {
     this.lifecycleManager.touch();
     return this.lifecycleManager.getBrowser();
