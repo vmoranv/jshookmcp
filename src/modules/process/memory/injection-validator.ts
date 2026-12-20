@@ -445,7 +445,7 @@ export class InjectionValidator {
       // -Command runs via execFile so the script never passes through a
       // cmd.exe shell layer. Async: a blocking PowerShell start would stall
       // every concurrent tool call on this single-threaded server.
-      const ps = `(Get-AuthenticodeSignature -LiteralPath '${escaped}') | ForEach-Object { $_.Status.ToString() + '|' + ($_.SignerCertificate.Subject ?? '') }`;
+      const ps = `(Get-AuthenticodeSignature -LiteralPath '${escaped}') | ForEach-Object { $_.Status.ToString() + '|' + $(if ($_.SignerCertificate) { $_.SignerCertificate.Subject } else { '' }) }`;
       const { stdout } = await runExecFile(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', ps],
