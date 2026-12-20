@@ -35,11 +35,17 @@ const MAX_RECURSION_DEPTH = CODE_COMPRESSOR_MAX_RECURSION_DEPTH;
 /** Upper bound on chunks in one envelope (crafted payloads otherwise expand
  *  into an unbounded number of concurrent decompressions). */
 const MAX_CHUNKS = 10_000;
-/** Upper bound on a single gunzip output (zip-bomb guard). */
+/** Upper bound on a single gunzip output and cumulative chunked decompress output (zip-bomb guard). */
 const MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024;
+/** Maximum concurrent chunk decompressions inside a single chunked envelope. */
+const MAX_DECOMPRESS_CONCURRENCY = 8;
 /** Marks the compressBatch passthrough fallback so decompress() can tell it
  *  apart from gzip output instead of failing every retry. */
 const RAW_FALLBACK_PREFIX = 'raw:';
+
+interface DecompressBudget {
+  remainingBytes: number;
+}
 
 export interface CompressedCode {
   compressed: string;
@@ -141,14 +147,16 @@ export class CodeCompressor {
 
         const originalSize = buffer.length;
         const compressedSize = compressed.length;
-        const compressionRatio = (1 - compressedSize / originalSize) * 100;
+        const compressionRatio = originalSize > 0 ? (1 - compressedSize / originalSize) * 100 : 0;
         const compressionTime = Date.now() - startTime;
 
         this.stats.totalCompressed++;
         this.stats.totalOriginalSize += originalSize;
         this.stats.totalCompressedSize += compressedSize;
         this.stats.averageRatio =
-          (1 - this.stats.totalCompressedSize / this.stats.totalOriginalSize) * 100;
+          this.stats.totalOriginalSize > 0
+            ? (1 - this.stats.totalCompressedSize / this.stats.totalOriginalSize) * 100
+            : 0;
         this.stats.totalTime += compressionTime;
 
         const result: CompressedCode = {
@@ -196,60 +204,179 @@ export class CodeCompressor {
     throw lastError || new Error('Compression failed');
   }
 
+  /**
+   * Decompress a gzip+base64, raw passthrough, or chunked envelope payload while
+   * enforcing recursion depth, concurrency, and cumulative output byte budgets.
+   *
+   * @param compressed - Encoded payload produced by `compress`, `compressStream`, or `compressBatch`.
+   * @param maxRetries - Optional retry count for single-chunk gunzip attempts.
+   * @param depth - Current nesting depth for chunked envelopes.
+   * @returns Decompressed UTF-8 source text.
+   */
   async decompress(compressed: string, maxRetries?: number, depth = 0): Promise<string> {
+    const budget: DecompressBudget = { remainingBytes: MAX_DECOMPRESSED_BYTES };
+    return this.decompressWithBudget(compressed, maxRetries, depth, budget);
+  }
+
+  /**
+   * Internal budget-tracked decompression supporting bounded chunk concurrency.
+   *
+   * @param compressed - Encoded payload string.
+   * @param maxRetries - Optional retry limit.
+   * @param depth - Current recursion depth.
+   * @param budget - Shared remaining output byte budget across all nested chunks.
+   * @returns Decompressed UTF-8 text.
+   */
+  private async decompressWithBudget(
+    compressed: string,
+    maxRetries: number | undefined,
+    depth: number,
+    budget: DecompressBudget,
+  ): Promise<string> {
     const retries = maxRetries ?? this.DEFAULT_MAX_RETRIES;
-    // Uncompressed passthrough produced by compressBatch's failure fallback.
-    // Without this branch the fallback was indistinguishable from gzip output
-    // and every decompress attempt failed.
     if (compressed.startsWith(RAW_FALLBACK_PREFIX)) {
-      return Buffer.from(compressed.slice(RAW_FALLBACK_PREFIX.length), 'base64').toString('utf-8');
-    }
-    // Multi-chunk payload produced by compressStream: a JSON envelope whose
-    // chunks are individually gzip+base64 compressed.
-    if (compressed.startsWith(CHUNKED_FORMAT_PREFIX)) {
-      try {
-        if (depth >= MAX_RECURSION_DEPTH) {
-          throw new Error(
-            `Nested chunked payload exceeds max recursion depth ${MAX_RECURSION_DEPTH}`,
-          );
-        }
-        const parsed = JSON.parse(compressed) as { chunks?: unknown };
-        if (parsed.chunks !== undefined) {
-          if (
-            !Array.isArray(parsed.chunks) ||
-            !parsed.chunks.every((chunk): chunk is string => typeof chunk === 'string')
-          ) {
-            throw new Error('Chunked payload chunks must be an array of strings');
-          }
-          if (parsed.chunks.length > MAX_CHUNKS) {
-            throw new Error(`Chunked payload exceeds max chunk count ${MAX_CHUNKS}`);
-          }
-          const parts = await Promise.all(
-            parsed.chunks.map((chunk) => this.decompress(chunk, retries, depth + 1)),
-          );
-          return parts.join('');
-        }
-      } catch (error) {
-        logger.error('Failed to decompress chunked payload:', error);
-        throw new Error('Failed to decompress chunked payload', { cause: error });
-      }
+      const decoded = Buffer.from(compressed.slice(RAW_FALLBACK_PREFIX.length), 'base64');
+      this.consumeDecompressBudget(budget, decoded.length);
+      return decoded.toString('utf-8');
     }
 
+    if (compressed.startsWith(CHUNKED_FORMAT_PREFIX)) {
+      return this.decompressChunkedEnvelope(compressed, retries, depth, budget);
+    }
+
+    return this.gunzipSingleChunk(compressed, retries, budget);
+  }
+
+  /**
+   * Deduct `byteLength` from the shared decompression budget or throw on overflow.
+   *
+   * @param budget - Shared remaining byte budget.
+   * @param byteLength - Decoded chunk byte length.
+   * @throws {Error} When cumulative decoded bytes exceed `MAX_DECOMPRESSED_BYTES`.
+   */
+  private consumeDecompressBudget(budget: DecompressBudget, byteLength: number): void {
+    if (byteLength > budget.remainingBytes) {
+      throw new Error(`Decompressed payload exceeds max output budget ${MAX_DECOMPRESSED_BYTES}`);
+    }
+    budget.remainingBytes -= byteLength;
+  }
+
+  /**
+   * Decompress a JSON chunked envelope with bounded worker concurrency and shared budget.
+   *
+   * @param compressed - JSON chunked envelope payload.
+   * @param retries - Retry count per chunk.
+   * @param depth - Current recursion depth.
+   * @param budget - Shared remaining output byte budget.
+   * @returns Joined decompressed text.
+   */
+  private async decompressChunkedEnvelope(
+    compressed: string,
+    retries: number,
+    depth: number,
+    budget: DecompressBudget,
+  ): Promise<string> {
+    try {
+      if (depth >= MAX_RECURSION_DEPTH) {
+        throw new Error(
+          `Nested chunked payload exceeds max recursion depth ${MAX_RECURSION_DEPTH}`,
+        );
+      }
+      const parsed = JSON.parse(compressed) as { chunks?: unknown };
+      if (parsed.chunks === undefined) {
+        return this.gunzipSingleChunk(compressed, retries, budget);
+      }
+      if (
+        !Array.isArray(parsed.chunks) ||
+        !parsed.chunks.every((chunk): chunk is string => typeof chunk === 'string')
+      ) {
+        throw new Error('Chunked payload chunks must be an array of strings');
+      }
+      if (parsed.chunks.length > MAX_CHUNKS) {
+        throw new Error(`Chunked payload exceeds max chunk count ${MAX_CHUNKS}`);
+      }
+      const parts = await this.decompressChunksBounded(parsed.chunks, retries, depth + 1, budget);
+      return parts.join('');
+    } catch (error) {
+      logger.error('Failed to decompress chunked payload:', error);
+      throw new Error('Failed to decompress chunked payload', { cause: error });
+    }
+  }
+
+  /**
+   * Decompress an array of chunks with bounded worker concurrency, preserving chunk order.
+   *
+   * @param chunks - Array of encoded chunk strings.
+   * @param retries - Retry limit per chunk.
+   * @param nextDepth - Recursion depth for child chunks.
+   * @param budget - Shared output byte budget.
+   * @returns Ordered array of decompressed chunk strings.
+   */
+  private async decompressChunksBounded(
+    chunks: readonly string[],
+    retries: number,
+    nextDepth: number,
+    budget: DecompressBudget,
+  ): Promise<string[]> {
+    const results = Array.from({ length: chunks.length }, () => '');
+    let cursor = 0;
+    const workerCount = Math.min(MAX_DECOMPRESS_CONCURRENCY, Math.max(1, chunks.length));
+
+    const worker = async (): Promise<void> => {
+      while (cursor < chunks.length) {
+        const currentIndex = cursor;
+        cursor += 1;
+        const chunk = chunks.at(currentIndex);
+        if (chunk === undefined) {
+          continue;
+        }
+        results.splice(
+          currentIndex,
+          1,
+          await this.decompressWithBudget(chunk, retries, nextDepth, budget),
+        );
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return results;
+  }
+
+  /**
+   * Gunzip a single base64-encoded chunk within the remaining byte budget.
+   *
+   * @param compressed - Base64-encoded gzip chunk.
+   * @param retries - Maximum retry attempts.
+   * @param budget - Shared output byte budget.
+   * @returns Decompressed UTF-8 text.
+   */
+  private async gunzipSingleChunk(
+    compressed: string,
+    retries: number,
+    budget: DecompressBudget,
+  ): Promise<string> {
     let lastError: Error | null = null;
 
     for (let attempt = 0; attempt < retries; attempt++) {
       try {
         const buffer = Buffer.from(compressed, 'base64');
-        const decompressed = await gunzipAsync(buffer, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+        const maxAllowed = Math.max(1, budget.remainingBytes);
+        const decompressed = await gunzipAsync(buffer, { maxOutputLength: maxAllowed });
+        this.consumeDecompressBudget(budget, decompressed.length);
         return decompressed.toString('utf-8');
       } catch (error) {
         lastError = error as Error;
         logger.warn(`Decompression attempt ${attempt + 1}/${retries} failed:`, error);
 
         if (attempt < retries - 1) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, RETRY_BACKOFF_BASE_MS * (attempt + 1)),
-          );
+          await new Promise<void>((resolve) => {
+            setTimeout(
+              () => {
+                resolve();
+              },
+              RETRY_BACKOFF_BASE_MS * (attempt + 1),
+            );
+          });
         }
       }
     }
