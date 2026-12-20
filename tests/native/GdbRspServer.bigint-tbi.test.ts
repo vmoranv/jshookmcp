@@ -1,0 +1,23 @@
+import { describe, expect, it, vi } from 'vitest';
+import { applyGdbMemoryWrite, type GdbEmulatorEngine } from '@native/GdbRspServer';
+
+describe('GdbRspServer 64-bit BigInt memory writes and AArch64 TBI0 tag stripping', () => {
+  it('passes full 64-bit bigint addresses to writeMemory64 without 53-bit precision loss', () => {
+    const writeMemory64 = vi.fn();
+    const engine = { writeMemory64 } as unknown as GdbEmulatorEngine;
+    const addr = 0xb400_0070_1234_5679n;
+
+    expect(applyGdbMemoryWrite(engine, addr, 4, 'deadbeef')).toBe(true);
+    expect(writeMemory64).toHaveBeenCalledWith(addr, new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
+  });
+
+  it('strips AArch64 EL0 TBI0 top byte when falling back to 53-bit writeMemory and caps oversized lengths', () => {
+    const writeMemory = vi.fn();
+    const engine = { writeMemory } as unknown as GdbEmulatorEngine;
+    const taggedAddr = 0xb400_0000_1234_5678n;
+
+    expect(applyGdbMemoryWrite(engine, taggedAddr, 2, 'aabb')).toBe(true);
+    expect(writeMemory).toHaveBeenCalledWith(0x1234_5678, new Uint8Array([0xaa, 0xbb]));
+    expect(applyGdbMemoryWrite(engine, 0x1000n, 10_000, '00'.repeat(10_000))).toBe(false);
+  });
+});
