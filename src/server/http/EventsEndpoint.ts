@@ -164,6 +164,8 @@ export interface EventsEndpointStats {
 
 export interface EventsEndpoint {
   handleRequest(req: IncomingMessage, res: ServerResponse): void;
+  /** Close all active `/events` SSE client streams for graceful server shutdown. */
+  closeAll(): void;
   /** Test/observability introspection. */
   getStats(): EventsEndpointStats;
 }
@@ -172,6 +174,8 @@ export interface EventsEndpointOptions {
   heartbeatMs?: number;
   replayLimit?: number;
   maxClients?: number;
+  /** Per-client write-buffer cap in bytes before forced eviction (default: 1 MiB). */
+  maxBufferBytes?: number;
 }
 
 /**
@@ -180,7 +184,12 @@ export interface EventsEndpointOptions {
  * A wildcard recorder is attached lazily while at least one client is
  * connected (zero overhead otherwise); the bounded buffer survives after the
  * last client disconnects so a reconnecting consumer still gets a replay.
- * The recorder is detached when idle — no lifecycle coupling to server close.
+ * The recorder is detached when idle — `closeAll()` actively terminates open
+ * streams so graceful HTTP shutdown never blocks on long-lived SSE sockets.
+ *
+ * @param eventBus - Server event bus to mirror onto SSE subscribers.
+ * @param options - Optional heartbeat, replay buffer, client count, and buffer byte caps.
+ * @returns Configured `EventsEndpoint` controller.
  */
 export function createEventsEndpoint(
   eventBus: EventBus<ServerEventMap> | undefined | null,
@@ -189,6 +198,7 @@ export function createEventsEndpoint(
   const heartbeatMs = options.heartbeatMs ?? SSE_EVENTS_HEARTBEAT_MS;
   const replayLimit = options.replayLimit ?? SSE_EVENTS_REPLAY_LIMIT;
   const maxClients = options.maxClients ?? SSE_EVENTS_MAX_CLIENTS;
+  const maxBufferBytes = options.maxBufferBytes ?? SSE_EVENTS_MAX_BUFFER_BYTES;
 
   let activeClients = 0;
   let recorderAttached = false;
@@ -196,6 +206,7 @@ export function createEventsEndpoint(
   let lastSeq = 0;
   const replayBuffer: RecordedEvent[] = [];
   const clientSinks = new Set<(frame: string) => void>();
+  const clientClosers = new Set<(forceDestroy: boolean) => void>();
 
   /**
    * Single dispatch point for mirrored bus events: assigns the server-level
@@ -281,8 +292,84 @@ export function createEventsEndpoint(
       } catch (error) {
         logger.warn('Failed to unsubscribe /events client:', error);
       }
+      clientClosers.delete(closeClientStream);
       activeClients = Math.max(0, activeClients - 1);
       maybeDetachRecorder();
+    }
+
+    /**
+     * Unsubscribe the client and close its underlying HTTP response / socket.
+     *
+     * @param forceDestroy - When `true` (backpressure overflow or write error),
+     *   destroys the response immediately after `end()` so queued buffers and
+     *   stalled half-open sockets cannot leak. When `false` (graceful server
+     *   shutdown), flushes the final HTTP chunk and ends the underlying socket.
+     */
+    function closeClientStream(forceDestroy: boolean): void {
+      cleanupClient();
+      const underlyingSocket = res.socket;
+      if (forceDestroy) {
+        try {
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        } catch {
+          // Ignore write-after-end errors while tearing down stalled SSE response.
+        }
+        try {
+          if (!res.destroyed) {
+            res.destroy();
+          }
+        } catch {
+          // Ignore response destroy errors on an already-broken transport.
+        }
+        try {
+          if (underlyingSocket && !underlyingSocket.destroyed) {
+            underlyingSocket.destroy();
+          }
+        } catch {
+          // Ignore socket destroy errors on an already-closed handle.
+        }
+        return;
+      }
+
+      try {
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      } catch {
+        // Ignore write-after-end errors while closing SSE response.
+      }
+
+      if (res.writableNeedDrain) {
+        try {
+          if (!res.destroyed) {
+            res.destroy();
+          }
+          if (underlyingSocket && !underlyingSocket.destroyed) {
+            underlyingSocket.destroy();
+          }
+        } catch {
+          // Ignore destroy errors on an already-broken transport.
+        }
+        return;
+      }
+
+      if (!res.destroyed) {
+        const closeUnderlyingSocket = (): void => {
+          try {
+            underlyingSocket?.end();
+          } catch {
+            // Ignore half-closed socket teardown errors.
+          }
+        };
+        const onceFn = (res as Partial<Pick<ServerResponse, 'once'>>).once;
+        if (res.writableFinished || typeof onceFn !== 'function') {
+          closeUnderlyingSocket();
+        } else {
+          onceFn.call(res, 'finish', closeUnderlyingSocket);
+        }
+      }
     }
 
     function writeFrame(frame: string): void {
@@ -290,15 +377,16 @@ export function createEventsEndpoint(
       try {
         const writable = res.write(frame);
         // Backpressure: drop a stalled consumer once its pending buffer is
-        // past the cap instead of buffering frames without bound. Reconnecting
-        // clients resume from the SSE `id:` sequence.
-        if (!writable && res.writableLength > SSE_EVENTS_MAX_BUFFER_BYTES) {
+        // past the cap instead of buffering frames without bound, and
+        // explicitly terminate the underlying connection to prevent half-open
+        // socket leaks. Reconnecting clients resume from the SSE `id:` sequence.
+        if (!writable && res.writableLength > maxBufferBytes) {
           logger.debug?.('/events client exceeded the write-buffer cap; dropping stream');
-          cleanupClient();
+          closeClientStream(true);
         }
       } catch (error) {
         logger.debug?.('Failed to write /events frame:', error);
-        cleanupClient();
+        closeClientStream(true);
       }
     }
 
@@ -315,6 +403,7 @@ export function createEventsEndpoint(
     // after it reach the live sink — no gap, no duplicates.
     ensureRecorder();
     clientSinks.add(sink);
+    clientClosers.add(closeClientStream);
     stream.unsubscribe = () => {
       clientSinks.delete(sink);
     };
@@ -383,8 +472,18 @@ export function createEventsEndpoint(
     stream.heartbeat.unref?.();
   };
 
+  const closeAll = (): void => {
+    const closers = Array.from(clientClosers);
+    clientClosers.clear();
+    for (const closeStream of closers) {
+      closeStream(false);
+    }
+    maybeDetachRecorder();
+  };
+
   return {
     handleRequest,
+    closeAll,
     getStats(): EventsEndpointStats {
       return { activeClients, buffered: replayBuffer.length, lastSeq };
     },
