@@ -19,7 +19,7 @@ import {
 
 async function writeMemoryWindows(
   pid: number,
-  address: number,
+  address: bigint,
   data: Buffer,
 ): Promise<MemoryWriteResult> {
   try {
@@ -44,7 +44,7 @@ async function writeMemoryWindows(
             const int PROCESS_VM_WRITE = 0x0020;
             const int PROCESS_VM_OPERATION = 0x0008;
 
-            public static int WriteMemory(int pid, long address, string hexData) {
+            public static int WriteMemory(int pid, ulong address, string hexData) {
               IntPtr hProcess = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION, false, pid);
               if (hProcess == IntPtr.Zero) {
                 int error = Marshal.GetLastWin32Error();
@@ -58,7 +58,8 @@ async function writeMemoryWindows(
                 }
 
                 int bytesWritten;
-                bool success = WriteProcessMemory(hProcess, (IntPtr)address, buffer, buffer.Length, out bytesWritten);
+                IntPtr targetPtr = unchecked((IntPtr)(long)address);
+                bool success = WriteProcessMemory(hProcess, targetPtr, buffer, buffer.Length, out bytesWritten);
 
                 if (!success) {
                   int error = Marshal.GetLastWin32Error();
@@ -74,7 +75,7 @@ async function writeMemoryWindows(
 "@
 
         try {
-          $bytesWritten = [MemoryWriter]::WriteMemory(${pid}, ${address}, "${hexData}")
+          $bytesWritten = [MemoryWriter]::WriteMemory(${pid}, [uint64]"${address}", "${hexData}")
           @{ success = $true; bytesWritten = $bytesWritten } | ConvertTo-Json -Compress
         } catch {
           @{ success = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
@@ -134,7 +135,7 @@ export function resetLinuxProviderCache(): void {
 
 async function writeMemoryLinux(
   pid: number,
-  address: number,
+  address: bigint,
   data: Buffer,
 ): Promise<MemoryWriteResult> {
   // ── Native fast-path: direct /proc/pid/mem write (no sudo needed for same-user processes) ──
@@ -143,7 +144,7 @@ async function writeMemoryLinux(
     if (provider) {
       const handle = provider.openProcess(pid, true);
       try {
-        const result = await provider.writeMemory(handle, BigInt(address), data);
+        const result = await provider.writeMemory(handle, address, data);
         logger.debug('Native Linux memory write succeeded');
         return { success: true, bytesWritten: result.bytesWritten };
       } finally {
@@ -189,11 +190,11 @@ async function writeMemoryLinux(
 
 async function writeMemoryMac(
   pid: number,
-  address: number,
+  address: bigint,
   data: Buffer,
   checkProtectionFn: (pid: number, address: string) => Promise<MemoryProtectionInfo>,
 ): Promise<MemoryWriteResult> {
-  if (address === 0) {
+  if (address === 0n) {
     return { success: false, error: 'Invalid address: null pointer (0x0)' };
   }
   if (data.length === 0 || data.length > MEMORY_MAX_WRITE_BYTES) {
@@ -212,7 +213,7 @@ async function writeMemoryMac(
     if (avail.available) {
       const handle = provider.openProcess(pid, true);
       try {
-        const result = await provider.writeMemory(handle, BigInt(address), data);
+        const result = await provider.writeMemory(handle, address, data);
         logger.debug('Native Mach memory write succeeded (zero-pause)');
         return { success: true, bytesWritten: result.bytesWritten };
       } finally {
@@ -256,7 +257,20 @@ async function writeMemoryMac(
 // ── Public dispatchers ──
 
 /** Strict hex address pattern — rejects embedded shell metacharacters. */
-const HEX_ADDR = /^(?:0x)?[0-9a-fA-F]{1,16}$/;
+const HEX_ADDR = /^(?:0[xX])?[0-9a-fA-F]{1,16}$/;
+
+function parseHexAddressBigInt(address: string): bigint | null {
+  if (!HEX_ADDR.test(address)) {
+    return null;
+  }
+  const normalized =
+    address.startsWith('0x') || address.startsWith('0X') ? address : `0x${address}`;
+  try {
+    return BigInt(normalized);
+  } catch {
+    return null;
+  }
+}
 
 export async function writeMemory(
   platform: Platform,
@@ -267,12 +281,9 @@ export async function writeMemory(
   checkProtectionFn: (pid: number, address: string) => Promise<MemoryProtectionInfo>,
 ): Promise<MemoryWriteResult> {
   try {
-    if (!HEX_ADDR.test(address)) {
+    const addrBig = parseHexAddressBigInt(address);
+    if (addrBig === null) {
       return { success: false, error: 'Invalid address format. Use hex like "0x12345678"' };
-    }
-    const addrNum = parseInt(address, 16);
-    if (isNaN(addrNum)) {
-      return { success: false, error: 'Invalid address format' };
     }
 
     let buffer: Buffer;
@@ -312,11 +323,11 @@ export async function writeMemory(
 
     switch (platform) {
       case 'win32':
-        return writeMemoryWindows(pid, addrNum, buffer);
+        return writeMemoryWindows(pid, addrBig, buffer);
       case 'linux':
-        return writeMemoryLinux(pid, addrNum, buffer);
+        return writeMemoryLinux(pid, addrBig, buffer);
       case 'darwin':
-        return writeMemoryMac(pid, addrNum, buffer, checkProtectionFn);
+        return writeMemoryMac(pid, addrBig, buffer, checkProtectionFn);
       default:
         return {
           success: false,
@@ -338,28 +349,26 @@ const MAX_BATCH_PATCHES = 1000;
  */
 const MAX_BATCH_CONCURRENCY = 8;
 
-type PatchRange = { start: number; end: number };
+type PatchRange = { start: bigint; end: bigint };
 
-/**
- * Byte span a patch actually writes, or null when it cannot be determined.
- * Mirrors `writeMemory`'s own parsing so the span matches the bytes written.
- */
 function resolvePatchRange(patch: MemoryPatch): PatchRange | null {
-  if (!HEX_ADDR.test(patch.address)) {
+  const start = parseHexAddressBigInt(patch.address);
+  if (start === null) {
     return null;
   }
-  const start = parseInt(patch.address, 16);
-  if (Number.isNaN(start)) {
+  let buffer: Buffer;
+  try {
+    buffer =
+      (patch.encoding ?? 'hex') === 'base64'
+        ? Buffer.from(patch.data, 'base64')
+        : Buffer.from(patch.data.replace(/\s/g, ''), 'hex');
+  } catch {
     return null;
   }
-  const buffer =
-    (patch.encoding ?? 'hex') === 'base64'
-      ? Buffer.from(patch.data, 'base64')
-      : Buffer.from(patch.data.replace(/\s/g, ''), 'hex');
   if (buffer.length === 0) {
     return null;
   }
-  return { start, end: start + buffer.length };
+  return { start, end: start + BigInt(buffer.length) };
 }
 
 /**
@@ -384,13 +393,23 @@ function hasOrderDependency(patches: readonly MemoryPatch[]): boolean {
   }
   // Sweep over start-sorted spans: any span overlapping its predecessor (or
   // any earlier span it reaches) makes the batch order-dependent.
-  ranges.sort((a, b) => a.start - b.start || a.end - b.end);
-  let maxEnd = Number.NEGATIVE_INFINITY;
+  ranges.sort((a, b) => {
+    if (a.start !== b.start) {
+      return a.start < b.start ? -1 : 1;
+    }
+    if (a.end !== b.end) {
+      return a.end < b.end ? -1 : 1;
+    }
+    return 0;
+  });
+  let maxEnd: bigint | null = null;
   for (const range of ranges) {
-    if (range.start < maxEnd) {
+    if (maxEnd !== null && range.start < maxEnd) {
       return true;
     }
-    maxEnd = Math.max(maxEnd, range.end);
+    if (maxEnd === null || range.end > maxEnd) {
+      maxEnd = range.end;
+    }
   }
   return false;
 }
