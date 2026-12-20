@@ -78,13 +78,20 @@ const MIN_PRINTABLE = 0x20;
 const MAX_PRINTABLE = 0x7e;
 const BYTE_ALPHABET_SIZE = 256;
 const MAX_BYTE_ENTROPY_BITS = 8;
+/** The built-in default entropy (x10) — an env override is NOT "the default". */
+const BUILT_IN_MIN_ENTROPY_X10 = 70;
 
 export function resolveEffectiveMinEntropy(
   configuredMinEntropy: number,
   windowLength: number,
   scaleFromEightBitDefault = false,
 ): number {
-  if (windowLength <= 1 || configuredMinEntropy <= 0) {
+  if (windowLength <= 1) {
+    // A 1-byte window has a theoretical ceiling of 0, so a zero floor would
+    // admit every byte as a "key". Reject it: no raw candidate.
+    return Number.POSITIVE_INFINITY;
+  }
+  if (configuredMinEntropy <= 0) {
     return 0;
   }
   const maxTheoreticalEntropy = Math.log2(Math.min(windowLength, BYTE_ALPHABET_SIZE));
@@ -356,7 +363,10 @@ function normalizeOptions(opts: ExtractKeysOptions): NormalizedConfig {
     maxRawWindow: Math.max(...keyLengths),
     minRawWindow: Math.min(...keyLengths),
     minEntropy,
-    minEntropyIsDefault: opts.minEntropy === undefined,
+    // Only the built-in default is rescaled; an operator's env override
+    // (BINARY_SECRETS_MIN_ENTROPY_X10) is an explicit floor and kept as-is.
+    minEntropyIsDefault:
+      opts.minEntropy === undefined && BINARY_SECRETS_MIN_ENTROPY_X10 === BUILT_IN_MIN_ENTROPY_X10,
     formats,
     customPatterns,
     includeContext,
