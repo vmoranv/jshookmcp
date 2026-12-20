@@ -357,4 +357,21 @@ describe('PatternDetectorAuthPatterns confidence constants (FP batch B28)', () =
     expect(confidences).toContain(PATTERN_TOKEN_CONFIDENCE_PARAM_OAUTH);
     expect(confidences).toContain(PATTERN_TOKEN_CONFIDENCE_BODY_CUSTOM);
   });
+
+  it.each(['null', '123', 'true', '[1, 2]'])(
+    'ignores valid non-object JSON POST bodies (%s) without throwing TypeError (#506)',
+    (postData) => {
+      const requests = [
+        request({
+          url: `${TEST_URLS.api}/login`,
+          method: 'POST',
+          postData,
+        }),
+      ];
+      expect(() => detectSignaturePatternsInternal(requests)).not.toThrow();
+      expect(() => detectTokenPatternsInternal(requests)).not.toThrow();
+      expect(detectSignaturePatternsInternal(requests)).toEqual([]);
+      expect(detectTokenPatternsInternal(requests)).toEqual([]);
+    },
+  );
 });
