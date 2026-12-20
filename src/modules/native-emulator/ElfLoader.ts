@@ -27,6 +27,8 @@ const SHT_SYMTAB = 2;
 const SHT_DYNSYM = 11;
 const SYM_SIZE = 24; // sizeof(Elf64_Sym)
 const RELA_SIZE = 24; // sizeof(Elf64_Rela): r_offset(8) r_info(8) r_addend(8)
+/** Hard cap on cumulative in-memory bytes across all PT_LOAD segments in a single ELF image. */
+export const MAX_TOTAL_ELF_PT_LOAD_BYTES = 128 * 1024 * 1024;
 
 // Dynamic-section tags (Elf64_Dyn d_tag values) the loader consumes.
 const DT_NULL = 0;
@@ -151,10 +153,11 @@ export class ElfLoader {
     this.shnum = sectionCount;
   }
 
-  /** Enumerate PT_LOAD segments in program-header order. */
+  /** Enumerate PT_LOAD segments in program-header order with per-segment and cumulative memory caps. */
   loadableSegments(): LoadableSegment[] {
     const le = this.isLittleEndian;
     const segments: LoadableSegment[] = [];
+    let cumulativeMemBytes = 0;
 
     for (let i = 0; i < this.phnum; i++) {
       const ph = this.phoff + i * this.phentsize;
@@ -168,8 +171,11 @@ export class ElfLoader {
 
       // Validate the segment against the file before allocating: fileSize must
       // fit inside memSize (the copy destination) and inside the file, and
-      // memSize must not be absurdly large (a corrupt field otherwise OOMs).
-      const maxMemSize = Math.max(this.bytes.length * 8, 64 * 1024 * 1024);
+      // memSize must not exceed either the per-segment cap or cumulative ELF budget.
+      const maxMemSize = Math.min(
+        MAX_TOTAL_ELF_PT_LOAD_BYTES,
+        Math.max(this.bytes.length * 8, 64 * 1024 * 1024),
+      );
       if (
         offset < 0 ||
         fileSize < 0 ||
@@ -179,6 +185,12 @@ export class ElfLoader {
       ) {
         throw new Error(`Corrupt PT_LOAD segment at phdr ${i}`);
       }
+      if (cumulativeMemBytes + memSize > MAX_TOTAL_ELF_PT_LOAD_BYTES) {
+        throw new Error(
+          `ELF cumulative PT_LOAD memory exceeds ${MAX_TOTAL_ELF_PT_LOAD_BYTES} bytes at phdr ${i}`,
+        );
+      }
+      cumulativeMemBytes += memSize;
 
       // Materialize the in-memory image: filesz bytes copied from the file,
       // then a zero-filled tail so memSize bytes are available (.bss).
