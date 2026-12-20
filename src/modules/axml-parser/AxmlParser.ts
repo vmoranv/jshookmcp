@@ -64,6 +64,19 @@ const VALUE_TYPE = {
   INT_BOOLEAN: 0x12,
 } as const;
 
+const AXML_STRING_POOL_HEADER_BYTES = 28;
+const AXML_CHUNK_HEADER_BYTES = 8;
+const AXML_OFFSET_ENTRY_BYTES = 4;
+
+/** Maximum string count permitted in a single AXML string pool chunk. */
+export const MAX_AXML_STRING_COUNT = 262_144;
+
+/** Maximum style count permitted in a single AXML string pool chunk. */
+export const MAX_AXML_STYLE_COUNT = 262_144;
+
+/** Maximum XML element nesting depth allowed when serializing AXML events. */
+export const MAX_AXML_NESTING_DEPTH = 256;
+
 export class AxmlParser {
   private buffer: Buffer;
   private offset = 0;
@@ -135,7 +148,14 @@ export class AxmlParser {
     };
   }
 
+  /**
+   * Parse the AXML `STRING_POOL` chunk with strict header/table bounds checks
+   * and per-offset string memoization to defeat aliased-offset amplification.
+   *
+   * @returns Decoded string pool entries and style offsets.
+   */
   private readStringPool(): StringPool {
+    const poolStart = this.offset;
     this.readUInt32(); // chunkType (validated by parse(); offset is rewound to chunk start)
     const chunkSize = this.readUInt32();
     const stringCount = this.readUInt32();
@@ -143,6 +163,24 @@ export class AxmlParser {
     const flags = this.readUInt32();
     const stringsOffset = this.readUInt32();
     this.readUInt32(); // stylesOffset (unused)
+
+    if (chunkSize < AXML_STRING_POOL_HEADER_BYTES) {
+      throw new Error(
+        `Invalid AXML string pool chunk size: ${chunkSize} (minimum ${AXML_STRING_POOL_HEADER_BYTES})`,
+      );
+    }
+    if (stringCount > MAX_AXML_STRING_COUNT || styleCount > MAX_AXML_STYLE_COUNT) {
+      throw new Error(
+        `AXML string pool count exceeds limit (strings=${stringCount}, styles=${styleCount})`,
+      );
+    }
+    const offsetTableBytes =
+      AXML_STRING_POOL_HEADER_BYTES +
+      stringCount * AXML_OFFSET_ENTRY_BYTES +
+      styleCount * AXML_OFFSET_ENTRY_BYTES;
+    if (offsetTableBytes > chunkSize || poolStart + offsetTableBytes > this.buffer.length) {
+      throw new Error('AXML string pool offset table exceeds chunk or buffer bounds');
+    }
 
     const isUtf8 = (flags & 0x00000100) !== 0;
 
@@ -158,15 +196,22 @@ export class AxmlParser {
       styleOffsets.push(this.readUInt32());
     }
 
-    // Calculate absolute start of string data
-    const poolStart = this.offset - 28 - stringCount * 4 - styleCount * 4;
+    // Calculate absolute start of string data and memoize by absolute byte offset
     const stringsStart = poolStart + stringsOffset;
+    const decodedByOffset = new Map<number, string>();
 
-    // Read strings
     const strings: string[] = [];
     for (const strOffset of stringOffsets) {
       const absoluteOffset = stringsStart + strOffset;
-      strings.push(this.readStringAt(absoluteOffset, isUtf8));
+      let decoded = decodedByOffset.get(absoluteOffset);
+      if (decoded === undefined) {
+        decoded =
+          absoluteOffset >= poolStart && absoluteOffset < this.buffer.length
+            ? this.readStringAt(absoluteOffset, isUtf8)
+            : '';
+        decodedByOffset.set(absoluteOffset, decoded);
+      }
+      strings.push(decoded);
     }
 
     // Skip to end of chunk, but never rewind: a chunkSize smaller than the
@@ -238,12 +283,17 @@ export class AxmlParser {
   }
 
   private readResourceMap(): number[] {
+    const chunkStart = this.offset - AXML_OFFSET_ENTRY_BYTES;
     const chunkSize = this.readUInt32();
-    const count = (chunkSize - 8) / 4;
+    if (chunkSize < AXML_CHUNK_HEADER_BYTES || chunkStart + chunkSize > this.buffer.length) {
+      throw new Error(`Invalid AXML resource map chunk size: ${chunkSize}`);
+    }
+    const count = Math.floor((chunkSize - AXML_CHUNK_HEADER_BYTES) / AXML_OFFSET_ENTRY_BYTES);
     const resources: number[] = [];
     for (let i = 0; i < count; i++) {
       resources.push(this.readUInt32());
     }
+    this.offset = chunkStart + chunkSize;
     return resources;
   }
 
@@ -376,6 +426,13 @@ export class AxmlParser {
     };
   }
 
+  /**
+   * Serialize parsed AXML tag/text events into well-formed XML text, enforcing
+   * a maximum nesting depth ceiling to prevent quadratic indentation string OOM.
+   *
+   * @param events - Linear stream of start, end, and text XML events.
+   * @returns Formatted UTF-8 XML document string.
+   */
   private eventsToXml(events: XmlEvent[]): string {
     const lines: string[] = ['<?xml version="1.0" encoding="utf-8"?>'];
     const stack: string[] = [];
@@ -383,19 +440,22 @@ export class AxmlParser {
 
     for (const event of events) {
       if (event.type === 'start') {
+        if (indent >= MAX_AXML_NESTING_DEPTH) {
+          throw new Error(`AXML nesting depth exceeds maximum (${MAX_AXML_NESTING_DEPTH})`);
+        }
         const tag = this.formatStartTag(event, indent);
         lines.push(tag);
         stack.push(event.name ?? '');
         indent++;
       } else if (event.type === 'end') {
-        indent--;
         const expected = stack.pop();
         const eventName = event.name ?? '';
-        if (expected !== eventName) {
+        if (expected === undefined || expected !== eventName || indent <= 0) {
           throw new Error(
-            `Mismatched XML tags: expected close of "${expected ?? 'undefined'}", got "${eventName ?? 'undefined'}"`,
+            `Mismatched XML tags: expected close of "${expected ?? 'undefined'}", got "${eventName}"`,
           );
         }
+        indent--;
         lines.push(`${'  '.repeat(indent)}</${eventName}>`);
       } else if (event.type === 'text' && event.text) {
         lines.push(`${'  '.repeat(indent)}${this.escapeXml(event.text)}`);
