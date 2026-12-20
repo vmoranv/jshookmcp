@@ -303,6 +303,54 @@ function sortAscByValue(a: ExtractedString, b: ExtractedString): number {
 }
 
 /**
+ * Filter rules whose `enableWhen.fileNameMatches` gate matches the constant
+ * `fileName` once per batch instead of re-evaluating the filename regex on
+ * every extracted string.
+ *
+ * @param rules - Full ordered list of category rules.
+ * @param timeoutMs - Per-regex execution timeout in milliseconds.
+ * @param fileName - Optional snapshot basename used to evaluate filename gates.
+ * @returns Subset of rules active for the given `fileName`.
+ */
+function filterRulesForFileName(
+  rules: readonly CategoryRule[],
+  timeoutMs: number,
+  fileName?: string,
+): readonly CategoryRule[] {
+  const active: CategoryRule[] = [];
+  for (const rule of rules) {
+    const fileNamePredicate = rule.enableWhen?.fileNameMatches;
+    if (fileNamePredicate) {
+      if (fileName === undefined) continue;
+      if (!timedTest(fileNamePredicate, fileName, timeoutMs, rule.category)) continue;
+    }
+    active.push(rule);
+  }
+  return active;
+}
+
+/**
+ * Classify a single string against rules whose filename gates have already
+ * been evaluated for the current snapshot.
+ *
+ * @param value - Extracted string candidate.
+ * @param activeRules - Rules already filtered for the current filename.
+ * @param timeoutMs - Per-regex execution timeout in milliseconds.
+ * @returns First matching rule, or `undefined` if none match.
+ */
+function classifyOneActiveRule(
+  value: string,
+  activeRules: readonly CategoryRule[],
+  timeoutMs: number,
+): CategoryRule | undefined {
+  for (const rule of activeRules) {
+    if (rule.exclude && timedTest(rule.exclude, value, timeoutMs, rule.category)) continue;
+    if (timedTest(rule.pattern, value, timeoutMs, rule.category)) return rule;
+  }
+  return undefined;
+}
+
+/**
  * Categorize a list of {@link ExtractedString}s into an {@link ExtractedStrings} result.
  *
  * Each input is classified by {@link classifyOne}. Hits populate the
@@ -313,6 +361,13 @@ function sortAscByValue(a: ExtractedString, b: ExtractedString): number {
  * The result is seeded with every category appearing in `rules` (as empty
  * arrays). Categories not referenced by any rule never appear in the output
  * — this means `ruleMode: 'replace'` cleanly removes the default keys.
+ *
+ * @param strings - Extracted strings to categorize.
+ * @param rules - Ordered classification rules.
+ * @param includeRaw - Whether unmatched strings should be returned under `raw`.
+ * @param timeoutMs - Per-regex execution timeout in milliseconds.
+ * @param fileName - Optional snapshot basename for `enableWhen.fileNameMatches` rules.
+ * @returns Categorized string buckets keyed by category name.
  */
 export function categorize(
   strings: readonly ExtractedString[],
@@ -329,19 +384,22 @@ export function categorize(
   }
   const rawBucket: ExtractedString[] = [];
 
-  for (const item of strings) {
-    const rule = classifyOneRule(item.value, rules, timeoutMs, fileName);
-    if (rule === undefined) {
-      if (includeRaw) rawBucket.push(item);
-      continue;
+  if (strings.length > 0) {
+    const activeRules = filterRulesForFileName(rules, timeoutMs, fileName);
+    for (const item of strings) {
+      const rule = classifyOneActiveRule(item.value, activeRules, timeoutMs);
+      if (rule === undefined) {
+        if (includeRaw) rawBucket.push(item);
+        continue;
+      }
+      // Propagate the rule's confidence onto the hit (only when set, to keep
+      // the output schema slim for the default-confidence-of-1 case).
+      const tagged: ExtractedString =
+        rule.confidence === undefined ? item : { ...item, confidence: rule.confidence };
+      const bucket = buckets.get(rule.category);
+      if (bucket) bucket.push(tagged);
+      else buckets.set(rule.category, [tagged]);
     }
-    // Propagate the rule's confidence onto the hit (only when set, to keep
-    // the output schema slim for the default-confidence-of-1 case).
-    const tagged: ExtractedString =
-      rule.confidence === undefined ? item : { ...item, confidence: rule.confidence };
-    const bucket = buckets.get(rule.category);
-    if (bucket) bucket.push(tagged);
-    else buckets.set(rule.category, [tagged]);
   }
 
   // Null-prototype object: user-controlled category keys can never mutate the
