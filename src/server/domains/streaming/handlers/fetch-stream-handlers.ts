@@ -145,10 +145,25 @@ function fetchStreamInjectionFn(config: {
 
   state.urlFilterRegex = urlFilterRegex;
 
+  /**
+   * Recompile the filter from state at call time. Pre-upgrade page wrappers
+   * captured `urlFilterRegex` in a closure, so a re-enable that only updates
+   * `state.urlFilterRaw` would leave them testing a stale regex; reading the
+   * freshly compiled value through state keeps old and new wrappers aligned.
+   */
   const shouldCapture = (sourceUrl: string): boolean => {
     if (!state.urlFilterRaw) return true;
-    if (!state.urlFilterRegex) return false;
-    return state.urlFilterRegex.test(sourceUrl);
+    let regex = state.urlFilterRegex;
+    if (!regex) {
+      try {
+        regex = new RegExp(state.urlFilterRaw);
+      } catch {
+        regex = null;
+      }
+      state.urlFilterRegex = regex;
+    }
+    if (!regex) return false;
+    return regex.test(sourceUrl);
   };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- runs serialized in the browser; must stay nested so it is captured by String(fn).

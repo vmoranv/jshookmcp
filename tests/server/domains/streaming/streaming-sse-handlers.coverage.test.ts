@@ -883,7 +883,8 @@ describe('SseHandlers', () => {
       ) => unknown;
 
       // 1st injection: no filter (patches EventSource)
-      runInPage({ maxEvents: 100 });
+      const first = runInPage({ maxEvents: 100 }) as { patched?: boolean } | undefined;
+      expect(first?.patched).toBe(true);
       // 2nd injection on same window: dynamic urlFilter added
       runInPage({ maxEvents: 100, urlFilterRaw: 'allowed-stream' });
 

@@ -283,6 +283,12 @@ describe('FetchStreamHandlers', () => {
 
   it('dynamically updates urlFilterRegex on shared state when re-enabled after an unfiltered patch', async () => {
     await handlers.handleFetchStreamMonitorEnable({ action: 'enable' });
+    // The first unfiltered enable must actually install the page wrapper —
+    // otherwise the later filtered enable is what patches, and the test would
+    // pass without exercising the already-patched window.
+    expect(
+      (env.win.__jshookFetchStreamMonitor as { patched: boolean } | undefined)?.patched,
+    ).toBe(true);
     env.routes.set('chat', { ct: 'text/event-stream', chunks: ['data: chat-msg\n\n'] });
     env.routes.set('metrics', { ct: 'text/event-stream', chunks: ['data: metric-msg\n\n'] });
 
