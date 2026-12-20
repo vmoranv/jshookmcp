@@ -165,7 +165,7 @@ export class TlsInspectorTlsHandlers extends TlsInspectorBaseHandlers {
       return { ok: false, error: 'clientRandom is required' };
     }
 
-    const cached = this.keyLogExtractor.lookupSecret(clientRandom);
+    const cached = this.keyLogExtractor.lookupSecret(clientRandom, label);
     if (cached) {
       return { ok: true, clientRandom: normalizeHex(clientRandom), secret: cached };
     }

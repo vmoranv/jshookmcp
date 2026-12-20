@@ -149,7 +149,13 @@ export class TLSKeyLogExtractor {
 
     this.secretByClientRandom.clear();
     for (const entry of entries) {
-      this.secretByClientRandom.set(entry.clientRandom, entry.secret);
+      const compositeKey = `${entry.label}:${entry.clientRandom}`;
+      if (!this.secretByClientRandom.has(compositeKey)) {
+        this.secretByClientRandom.set(compositeKey, entry.secret);
+      }
+      if (!this.secretByClientRandom.has(entry.clientRandom)) {
+        this.secretByClientRandom.set(entry.clientRandom, entry.secret);
+      }
     }
 
     return entries;
@@ -197,7 +203,22 @@ export class TLSKeyLogExtractor {
    * the previous fallback scanned every cached entry and, when cold, did a
    * synchronous full re-read of the keylog from inside a query.
    */
-  lookupSecret(clientRandom: string): string | null {
+  lookupSecret(clientRandom: string, label?: string): string | null {
+    const normalizedLabel = label?.trim();
+    if (normalizedLabel) {
+      const normalizedClientRandom = normalizeHex(clientRandom);
+      return this.secretByClientRandom.get(`${normalizedLabel}:${normalizedClientRandom}`) ?? null;
+    }
+
+    const colonIndex = clientRandom.lastIndexOf(':');
+    if (colonIndex > 0) {
+      const embeddedLabel = clientRandom.slice(0, colonIndex).trim();
+      const embeddedClientRandom = normalizeHex(clientRandom.slice(colonIndex + 1));
+      if (embeddedLabel.length > 0 && embeddedClientRandom.length > 0) {
+        return this.secretByClientRandom.get(`${embeddedLabel}:${embeddedClientRandom}`) ?? null;
+      }
+    }
+
     const normalizedClientRandom = normalizeHex(clientRandom);
     return this.secretByClientRandom.get(normalizedClientRandom) ?? null;
   }
