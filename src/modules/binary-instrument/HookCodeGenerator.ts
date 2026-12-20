@@ -19,19 +19,88 @@ type HookCategory =
   | 'obfuscation'
   | 'unknown';
 
+interface AnalysisHints {
+  readonly hasAesImport: boolean;
+  readonly hasObfuscationString: boolean;
+  readonly hasEncryptionString: boolean;
+}
+
+/**
+ * Serialize an untrusted string into a JS string literal safe across all JS/Frida
+ * runtimes, escaping quotes, backslashes, control chars, and line terminators.
+ *
+ * @param value - Untrusted symbol or address text.
+ * @returns Escaped JavaScript string literal.
+ */
+function toSafeJsStringLiteral(value: string): string {
+  return JSON.stringify(value)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * Collapse CR/LF characters so untrusted text emitted inside a single-line JS
+ * comment cannot break out into executable statements.
+ *
+ * @param value - Comment text fragment.
+ * @returns Single-line safe comment text.
+ */
+function sanitizeCommentLine(value: string): string {
+  return value.replace(/[\r\n\u2028\u2029]+/g, ' ');
+}
+
+/**
+ * Precompute O(I + S) lowercased import/string hints once per analysis output
+ * instead of scanning all imports and strings per function.
+ *
+ * @param input - Ghidra analysis summary.
+ * @returns Precomputed boolean classification hints.
+ */
+function computeAnalysisHints(input: GhidraAnalysisOutput): AnalysisHints {
+  let hasAesImport = false;
+  for (const entry of input.imports) {
+    if (entry.toLowerCase().includes('aes')) {
+      hasAesImport = true;
+      break;
+    }
+  }
+  let hasObfuscationString = false;
+  let hasEncryptionString = false;
+  for (const entry of input.strings) {
+    const lowered = entry.toLowerCase();
+    if (!hasObfuscationString && lowered.includes('obfuscation')) {
+      hasObfuscationString = true;
+    }
+    if (!hasEncryptionString && lowered.includes('encryption')) {
+      hasEncryptionString = true;
+    }
+    if (hasObfuscationString && hasEncryptionString) {
+      break;
+    }
+  }
+  return { hasAesImport, hasObfuscationString, hasEncryptionString };
+}
+
 export class HookCodeGenerator {
+  /**
+   * Generate Frida hook templates for all classified functions in a Ghidra analysis output.
+   *
+   * @param input - Ghidra analysis output containing functions, imports, and strings.
+   * @returns Generated hook templates for matched functions.
+   */
   generateHooks(input: GhidraAnalysisOutput): HookTemplate[] {
     const templates: HookTemplate[] = [];
+    const hints = computeAnalysisHints(input);
 
     for (const fn of input.functions) {
-      const category = this.classifyFunction(fn, input);
+      const category = this.classifyFunction(fn, hints);
       if (category === 'unknown') {
         continue;
       }
 
       templates.push({
         functionName: fn.name,
-        description: this.describeCategory(category, input),
+        description: this.describeCategory(category, hints),
         hookCode: this.buildHookCode(fn, category),
         parameters: this.buildParameters(fn),
       });
@@ -40,6 +109,13 @@ export class HookCodeGenerator {
     return templates;
   }
 
+  /**
+   * Combine generated hook templates into a standalone Frida script.
+   *
+   * @param templates - Hook templates produced by {@link generateHooks}.
+   * @param format - Export format identifier (currently only `'frida'`).
+   * @returns Combined Frida JavaScript source.
+   */
   exportScript(templates: HookTemplate[], format: string): string {
     if (format !== 'frida') {
       throw new ToolError(
@@ -56,7 +132,8 @@ export class HookCodeGenerator {
     ];
 
     for (const template of templates) {
-      lines.push(`// ${template.functionName}: ${template.description}`);
+      const safeHeader = sanitizeCommentLine(`${template.functionName}: ${template.description}`);
+      lines.push(`// ${safeHeader}`);
       lines.push(template.hookCode);
       lines.push('');
     }
@@ -64,10 +141,8 @@ export class HookCodeGenerator {
     return lines.join('\n');
   }
 
-  private classifyFunction(fn: GhidraFunctionSummary, input: GhidraAnalysisOutput): HookCategory {
+  private classifyFunction(fn: GhidraFunctionSummary, hints: AnalysisHints): HookCategory {
     const name = fn.name.toLowerCase();
-    const imports = input.imports.map((entry) => entry.toLowerCase());
-    const strings = input.strings.map((entry) => entry.toLowerCase());
 
     if (fn.name.startsWith('Java_')) {
       return 'jni';
@@ -113,7 +188,7 @@ export class HookCodeGenerator {
 
     if (
       (name.includes('decrypt') || name.includes('encrypt')) &&
-      strings.some((entry) => entry.includes('obfuscation') || entry.includes('encryption'))
+      (hints.hasObfuscationString || hints.hasEncryptionString)
     ) {
       return 'obfuscation';
     }
@@ -127,14 +202,14 @@ export class HookCodeGenerator {
       return 'string';
     }
 
-    if (imports.some((entry) => entry.includes('aes'))) {
+    if (hints.hasAesImport) {
       return 'aes';
     }
 
     return 'unknown';
   }
 
-  private describeCategory(category: HookCategory, input: GhidraAnalysisOutput): string {
+  private describeCategory(category: HookCategory, hints: AnalysisHints): string {
     switch (category) {
       case 'jni':
         return 'JNI bridge hook for Java/native boundary inspection';
@@ -155,7 +230,7 @@ export class HookCodeGenerator {
       case 'string':
         return 'String operation hook for buffer tracing';
       case 'obfuscation':
-        return input.strings.some((entry) => entry.toLowerCase().includes('obfuscation'))
+        return hints.hasObfuscationString
           ? 'Potential obfuscation hook for runtime string decryption tracing'
           : 'Potential obfuscation hook';
       case 'unknown':
@@ -164,13 +239,14 @@ export class HookCodeGenerator {
   }
 
   private buildHookCode(fn: GhidraFunctionSummary, category: HookCategory): string {
+    const safeAddress = toSafeJsStringLiteral(fn.address);
     if (category === 'jni') {
       return [
         'Java.perform(function () {',
-        `  const target = ptr("${fn.address}");`,
+        `  const target = ptr(${safeAddress});`,
         '  Interceptor.attach(target, {',
         '    onEnter(args) {',
-        `      console.log("[jni] ${fn.name}");`,
+        `      console.log(${toSafeJsStringLiteral(`[jni] ${fn.name}`)});`,
         '    },',
         '  });',
         '});',
@@ -185,16 +261,18 @@ export class HookCodeGenerator {
       category === 'base64'
         ? '      console.log(hexdump(args[0]));'
         : '      console.log("[trace] entering");';
-    const targetName = fn.name.replace(/[^A-Za-z0-9_]/g, '_');
+    const targetName = fn.name.replace(/[^A-Za-z0-9_]/g, '_') || 'symbol';
 
     return [
-      `const target_${targetName} = ptr("${fn.address}");`,
-      `Interceptor.attach(target_${targetName}, {`,
-      '  onEnter(args) {',
-      `    console.log("[hook] ${fn.name}");`,
+      '{',
+      `  const target_${targetName} = ptr(${safeAddress});`,
+      `  Interceptor.attach(target_${targetName}, {`,
+      '    onEnter(args) {',
+      `      console.log(${toSafeJsStringLiteral(`[hook] ${fn.name}`)});`,
       extraLine,
-      '  },',
-      '});',
+      '    },',
+      '  });',
+      '}',
     ].join('\n');
   }
 
