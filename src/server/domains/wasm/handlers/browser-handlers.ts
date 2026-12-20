@@ -14,6 +14,11 @@ import type {
   WasmMemoryInspectEvalResult,
 } from './shared';
 
+/** How long `wasm_dump` waits after reload for streaming capture to appear. */
+const AUTO_INJECT_CAPTURE_WAIT_MS = 3_000;
+/** Poll interval while waiting for the post-reload capture. */
+const AUTO_INJECT_CAPTURE_POLL_MS = 100;
+
 /**
  * Auto-inject capture script for `wasm_dump` `autoInject`. The stock
  * `webassembly-full` preset records instantiate/import-call/memory events but
@@ -22,8 +27,10 @@ import type {
  * streaming variants) to push raw bytes into `window.__wasmModuleStorage` and
  * an `instantiated` event into the same `__aiHooks['preset-webassembly-full']`
  * channel the reader expects, then delegates to the original API. Streaming
- * variants are funneled through the (hooked) buffer-source overloads so a
- * `fetch().then(arrayBuffer())` path still captures bytes.
+ * variants resolve the `Response | Promise<Response>` argument directly (never
+ * re-fetching it), validate its `application/wasm` MIME type, consume its body
+ * once via `arrayBuffer()`, and funnel the bytes through the (hooked)
+ * buffer-source overloads so raw bytes are captured.
  *
  * ES5 syntax on purpose: this runs in the page before any site script.
  */
@@ -40,9 +47,17 @@ export const WASM_CAPTURE_SCRIPT = `(function () {
     } catch (_) {}
     return null;
   }
+  function assertWasmResponse(r) {
+    var ct = r && r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-type') : null;
+    var mime = ct ? ct.split(';')[0].trim().toLowerCase() : '';
+    if (mime !== 'application/wasm') {
+      throw new TypeError('WebAssembly response has unsupported MIME type \\'' + (ct || 'null') + '\\'');
+    }
+    return r;
+  }
   function record(bs, inst, importObject) {
     var u8 = toBytes(bs);
-    if (u8) window.__wasmModuleStorage.push(Array.from(u8));
+    if (u8) window.__wasmModuleStorage.push(u8);
     var exp = inst && inst.exports ? Object.keys(inst.exports) : [];
     var imps = importObject && typeof importObject === 'object' ? Object.keys(importObject) : [];
     window.__aiHooks['preset-webassembly-full'].push({
@@ -60,18 +75,18 @@ export const WASM_CAPTURE_SCRIPT = `(function () {
   var origInstStream = WebAssembly.instantiateStreaming;
   if (origInstStream) {
     WebAssembly.instantiateStreaming = function (source, importObject) {
-      return Promise.resolve(source).then(function (r) {
-        return (typeof r.clone === 'function' ? r.clone() : r).arrayBuffer();
+      return Promise.resolve(source).then(assertWasmResponse).then(function (r) {
+        return r.arrayBuffer();
       }).then(function (buf) {
         return WebAssembly.instantiate(buf, importObject);
       });
     };
   }
   var origCompile = WebAssembly.compile;
-  WebAssembly.compile = function (bs) {
-    return origCompile.call(this, bs).then(function (mod) {
-      var u8 = toBytes(bs);
-      if (u8) window.__wasmModuleStorage.push(Array.from(u8));
+    WebAssembly.compile = function (bs) {
+      return origCompile.call(this, bs).then(function (mod) {
+        var u8 = toBytes(bs);
+        if (u8) window.__wasmModuleStorage.push(u8);
       window.__aiHooks['preset-webassembly-full'].push({
         type: 'instantiated', size: u8 ? u8.length : 0, exports: [], importMods: [], ts: Date.now()
       });
@@ -81,8 +96,8 @@ export const WASM_CAPTURE_SCRIPT = `(function () {
   var origCompileStream = WebAssembly.compileStreaming;
   if (origCompileStream) {
     WebAssembly.compileStreaming = function (source) {
-      return Promise.resolve(source).then(function (r) {
-        return (typeof r.clone === 'function' ? r.clone() : r).arrayBuffer();
+      return Promise.resolve(source).then(assertWasmResponse).then(function (r) {
+        return r.arrayBuffer();
       }).then(function (buf) {
         return WebAssembly.compile(buf);
       });
@@ -147,6 +162,16 @@ export class BrowserHandlers {
       await page.evaluateOnNewDocument(WASM_CAPTURE_SCRIPT);
       await page.reload({ waitUntil: 'domcontentloaded' });
       result = await readEvents();
+      // Streaming WASM compiles asynchronously (`arrayBuffer()` → compile) and
+      // can land after `domcontentloaded`; poll until the capture appears or
+      // the bounded wait expires before reporting "no modules".
+      const deadline = Date.now() + AUTO_INJECT_CAPTURE_WAIT_MS;
+      while (hasErrorResult(result) && Date.now() < deadline) {
+        const { promise: delay, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, AUTO_INJECT_CAPTURE_POLL_MS);
+        await delay;
+        result = await readEvents();
+      }
     }
 
     if (hasErrorResult(result)) {
@@ -158,11 +183,21 @@ export class BrowserHandlers {
     const wasmBytes = await page.evaluate((idx: number) => {
       const win = window as unknown as { __wasmModuleStorage?: unknown[] };
       const storage = win.__wasmModuleStorage;
-      if (!storage?.[idx]) {
+      const entry = storage?.[idx];
+      if (!entry) {
         return null;
       }
-      const buffer = storage[idx] as ArrayBufferLike;
-      return Array.from(new Uint8Array(buffer));
+      if (Array.isArray(entry)) {
+        return entry as number[];
+      }
+      if (entry instanceof Uint8Array) {
+        return Array.from(entry);
+      }
+      if (entry instanceof ArrayBuffer) {
+        return Array.from(new Uint8Array(entry));
+      }
+      const view = entry as ArrayBufferView;
+      return Array.from(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
     }, moduleIndex);
 
     let savedPath: string;
