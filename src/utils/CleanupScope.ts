@@ -31,7 +31,7 @@ export class CleanupScope {
 }
 
 /**
- * Run a dispose callback under a bounded unref'd timer, guaranteeing timer
+ * Run a dispose callback under a bounded timer, guaranteeing timer
  * cleanup in `finally` even when `disposeFn` throws synchronously.
  *
  * @param label - Resource label included in timeout errors.
@@ -44,25 +44,15 @@ async function withTimeout(
   timeoutMs: number,
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<void>((resolve, reject) => {
-    timer = setTimeout(() => {
-      if (timeoutMs < 0) {
-        resolve();
-        return;
-      }
-      reject(new Error(`Cleanup "${label}" timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    const unrefable = timer as { unref?: () => void };
-    if (typeof unrefable.unref === 'function') {
-      unrefable.unref();
-    }
-  });
-  timeoutPromise.catch(() => undefined);
-
   try {
-    const workPromise = Promise.resolve(disposeFn());
-    workPromise.catch(() => undefined);
-    await Promise.race([workPromise, timeoutPromise]);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`Cleanup "${label}" timed out after ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+    });
+    // Keep the timer referenced so a stalled callback cannot skip later cleanups.
+    await Promise.race([disposeFn(), timeout]);
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
