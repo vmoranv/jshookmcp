@@ -149,7 +149,7 @@ async function readZipEntryBuffer(
           zipFile.readEntry();
           return;
         }
-        if (Number.isFinite(entry.uncompressedSize) && entry.uncompressedSize > maxEntryBytes) {
+        if (entry.uncompressedSize !== undefined && entry.uncompressedSize > maxEntryBytes) {
           finish(() => {
             reject(
               new Error(
