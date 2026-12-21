@@ -117,16 +117,8 @@ export async function withZ3<T>(
   mutex = gate; // subsequent callers chain onto this gate
   await prev;
 
-  let released = false;
-  const releaseOnce = (): void => {
-    if (!released) {
-      released = true;
-      release();
-    }
-  };
-
   const taskPromise = Promise.resolve().then(() => fn(api));
-  void taskPromise.then(releaseOnce, releaseOnce);
+  void taskPromise.then(release, release);
 
   try {
     return await withTimeout(taskPromise, timeoutMs);
@@ -153,9 +145,6 @@ function withInitTimeout<T>(p: Promise<T>): Promise<T> {
     const timer = setTimeout(() => {
       reject(new Error(`Z3 init timed out after ${Z3_INIT_TIMEOUT_MS}ms`));
     }, Z3_INIT_TIMEOUT_MS);
-    if (typeof (timer as { unref?: () => void }).unref === 'function') {
-      timer.unref();
-    }
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -175,9 +164,6 @@ function withTimeout<T>(p: Promise<T>, timeoutMs?: number): Promise<T> {
     const timer = setTimeout(() => {
       reject(new Error(`Z3 call timed out after ${timeoutMs}ms`));
     }, timeoutMs);
-    if (typeof (timer as { unref?: () => void }).unref === 'function') {
-      timer.unref();
-    }
     p.then(
       (v) => {
         clearTimeout(timer);
