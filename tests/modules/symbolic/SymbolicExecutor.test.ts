@@ -84,7 +84,7 @@ describe('SymbolicExecutor', () => {
     expect(ifStates).toHaveLength(2);
     expect(ifStates[0].pathConstraints[0]?.expression).toContain('x');
     expect(ifStates[0].pc).toBe(2);
-    expect(ifStates[1].pc).toBe(4);
+    expect(ifStates[1]?.pc).toBe(3);
 
     const loopStates = executor.executeStep(makeState(4), ast, table);
     expect(loopStates).toHaveLength(2);

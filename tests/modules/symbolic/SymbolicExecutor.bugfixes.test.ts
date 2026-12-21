@@ -44,7 +44,7 @@ describe('SymbolicExecutor bug fixes', () => {
     expect(result.stats.totalPaths).toBeGreaterThanOrEqual(1);
   });
 
-  it('branches into if-consequent and past the if on structural pcs', () => {
+  it('branches into if-consequent and else-alternate on structural pcs', () => {
     const executor = new SymbolicExecutor() as any;
     const ast = parser.parse('let x = 1; if (x > 5) { x = 2; } else { x = 3; }', {
       sourceType: 'module',
@@ -57,7 +57,7 @@ describe('SymbolicExecutor bug fixes', () => {
     const ifStates = executor.executeStep(makeState(1), ast, table);
     expect(ifStates).toHaveLength(2);
     expect(ifStates[0].pc).toBe(2); // true branch enters the consequent
-    expect(ifStates[1].pc).toBe(4); // false branch continues past the if
+    expect(ifStates[1]?.pc).toBe(3); // false branch enters the else alternate
   });
 
   it('while loop skip jumps past the loop, enter jumps into the body', () => {
