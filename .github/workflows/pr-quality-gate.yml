@@ -69,7 +69,7 @@ jobs:
           # 注意 anti-slop 内置默认会启用其中多项（age 30 / completeness 4 /
           # spam-username 模式），不显式覆盖就会回落默认继续硬关 PR
           # （PR #168 / #198 教训：heiqishi666 / knight-bili 7 年老号被误杀）。
-          max-daily-forks: 6
+          max-daily-forks: 100
           detect-spam-usernames: false
           require-public-profile: true
           min-account-age: 0
