@@ -173,6 +173,24 @@ function evalGlobalCallee(name: string, args: Array<string | number | boolean | 
   return undefined;
 }
 
+/** Chunk size for `String.fromCharCode` to prevent argument-stack overflow. */
+const FROM_CHAR_CODE_CHUNK_SIZE = 8_192;
+
+/** Detect a literal reference while respecting JS identifier boundaries and whitespace. */
+function textHasArrayIndexRef(text: string, ident: string): boolean {
+  if (!ident) return false;
+  let pos = text.indexOf(ident);
+  while (pos !== -1) {
+    if (
+      !/[$_\p{ID_Continue}\u200c\u200d]$/u.test(text.slice(Math.max(0, pos - 2), pos)) &&
+      /^\s*\[/.test(text.slice(pos + ident.length))
+    )
+      return true;
+    pos = text.indexOf(ident, pos + 1);
+  }
+  return false;
+}
+
 /** `String.fromCharCode(...)` over numeric arguments. */
 function evalFromCharCode(args: EvalArgs, argCount: number): EvalResult {
   // A collapsed argument list (length !== argCount) must not fold: that would
@@ -180,7 +198,15 @@ function evalFromCharCode(args: EvalArgs, argCount: number): EvalResult {
   if (args.length !== argCount || args.some((v) => typeof v !== 'number')) {
     return undefined;
   }
-  return String.fromCharCode(...(args as number[]));
+  const codes = args as number[];
+  if (codes.length <= FROM_CHAR_CODE_CHUNK_SIZE) {
+    return String.fromCharCode(...codes);
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < codes.length; i += FROM_CHAR_CODE_CHUNK_SIZE) {
+    chunks.push(String.fromCharCode(...codes.slice(i, i + FROM_CHAR_CODE_CHUNK_SIZE)));
+  }
+  return chunks.join('');
 }
 
 /** One string-instance method over an already-resolved receiver and arguments. */
@@ -358,7 +384,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
       ) {
         const text = types.isTemplateElement(node) ? node.value.raw : node.value;
         for (const name of arrays.keys()) {
-          if (text.includes(name) && new RegExp(`\\b${name}\\s*\\[`).test(text)) {
+          if (textHasArrayIndexRef(text, name)) {
             return true;
           }
         }
