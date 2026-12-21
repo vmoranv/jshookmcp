@@ -437,7 +437,6 @@ export class MojoDecoder {
       return this.truncated(fieldName, typeName(typeCode), bytes);
     }
     if (typeCode === FIELD_TYPE_BOOL) {
-      if (!this.hasBytes(bytes, cursor, 1)) return this.truncated(fieldName, 'bool', bytes);
       return {
         value: this.readUInt8(bytes, cursor) !== 0,
         cursor: cursor + 1,
@@ -445,7 +444,16 @@ export class MojoDecoder {
         complete: true,
       };
     }
+    return this.decodeCheckedValue(bytes, cursor, typeCode, fieldName, budget);
+  }
 
+  private decodeCheckedValue(
+    bytes: Buffer,
+    cursor: number,
+    typeCode: number,
+    fieldName: string,
+    budget: DecodeBudget,
+  ): DecodedField {
     if (typeCode === FIELD_TYPE_INT16) {
       if (!this.hasBytes(bytes, cursor, 2)) return this.truncated(fieldName, 'int16', bytes);
       return { value: bytes.readInt16LE(cursor), cursor: cursor + 2, handles: 0, complete: true };
