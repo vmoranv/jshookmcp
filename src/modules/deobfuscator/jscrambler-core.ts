@@ -176,55 +176,16 @@ function evalGlobalCallee(name: string, args: Array<string | number | boolean | 
 /** Chunk size for `String.fromCharCode` to prevent argument-stack overflow. */
 const FROM_CHAR_CODE_CHUNK_SIZE = 8_192;
 
-/**
- * Return `true` when `ch` is a valid ASCII JavaScript identifier character (`A-Za-z0-9_$`).
- *
- * @param ch - Single-character string (or empty string at boundary).
- * @returns `true` if `ch` can be part of an ASCII JS identifier.
- */
-function isAsciiWhitespace(code: number): boolean {
-  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
-}
-
-function isJsIdentChar(ch: string): boolean {
-  if (ch.length === 0) {
-    return false;
-  }
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    (code >= 48 && code <= 57) ||
-    code === 95 ||
-    code === 36
-  );
-}
-
-/**
- * Check whether `text` contains a standalone `<ident>[` array-index reference
- * using full JS identifier boundaries (supporting `$` without dynamic `RegExp`).
- *
- * @param text - Literal or template raw text to scan.
- * @param ident - Identifier name to look for.
- * @returns `true` when `<ident>` appears bounded and followed by optional whitespace and `[`.
- */
+/** Detect a literal reference while respecting JS identifier boundaries and whitespace. */
 function textHasArrayIndexRef(text: string, ident: string): boolean {
-  if (ident.length === 0) {
-    return false;
-  }
+  if (!ident) return false;
   let pos = text.indexOf(ident);
   while (pos !== -1) {
-    const beforeOk = pos === 0 || !isJsIdentChar(text.charAt(pos - 1));
-    let afterIdx = pos + ident.length;
-    const afterOk = afterIdx >= text.length || !isJsIdentChar(text.charAt(afterIdx));
-    if (beforeOk && afterOk) {
-      while (afterIdx < text.length && isAsciiWhitespace(text.charCodeAt(afterIdx))) {
-        afterIdx++;
-      }
-      if (text.charAt(afterIdx) === '[') {
-        return true;
-      }
-    }
+    if (
+      !/[$_\p{ID_Continue}\u200c\u200d]$/u.test(text.slice(Math.max(0, pos - 2), pos)) &&
+      /^\s*\[/.test(text.slice(pos + ident.length))
+    )
+      return true;
     pos = text.indexOf(ident, pos + 1);
   }
   return false;

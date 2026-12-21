@@ -12,6 +12,13 @@ const babel: JscramblerCoreBabel = { parser, traverse, generate, types: t };
 const core = createJscramblerCore(babel);
 
 describe('jscrambler-core $ identifier boundary and chunked fromCharCode', () => {
+  it('detects literal-only array hints without matching identifier suffixes', () => {
+    const source =
+      'var $arr = ["x"]; function f(){return "$arr[0]"} function g(){return "a$arr[0]"} f();g();';
+    const ast = parser.parse(source);
+    expect(core.decryptStrings(ast, [])).toBe(1);
+    expect(generate(ast).code).toContain('g();');
+  });
   it('preserves $-prefixed string arrays referenced inside dynamic string literals', () => {
     const source = [
       'var $arr = ["alpha", "beta", "gamma", "delta"];',
@@ -32,7 +39,7 @@ describe('jscrambler-core $ identifier boundary and chunked fromCharCode', () =>
   });
 
   it('evaluates large String.fromCharCode calls in chunks without overflowing the call stack', () => {
-    const count = 12_000;
+    const count = 150_000;
     const args = Array.from({ length: count }, () => 65).join(',');
     const source = [
       'var _arr = ["prefix:"];',
