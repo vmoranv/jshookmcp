@@ -202,7 +202,9 @@ export class PackerDeobfuscator {
         p: typeof params[0] === 'string' ? params[0] : '',
         a: typeof params[1] === 'number' && Number.isFinite(params[1]) ? params[1] : 0,
         c: typeof params[2] === 'number' && Number.isFinite(params[2]) ? params[2] : 0,
-        k: (typeof params[3] === 'string' ? params[3] : '').split('|'),
+        k: Array.isArray(params[3])
+          ? params[3].map((word: unknown) => (typeof word === 'string' ? word : ''))
+          : (typeof params[3] === 'string' ? params[3] : '').split('|'),
         e:
           (params[4] as Function) ||
           function (c: unknown) {

@@ -99,7 +99,7 @@ describe('PackerDeobfuscator radix consistency, literal $ handling, and balanced
     const deobfuscator = new PackerDeobfuscator();
     sandboxState.execute.mockResolvedValueOnce({
       ok: true,
-      output: ['0(1)\n2', 10, 3, 'alert|42|done'] as never,
+      output: ['0(1)\n2', 10, 3, ['alert', '42', 'done']] as never,
     });
 
     const packed =
