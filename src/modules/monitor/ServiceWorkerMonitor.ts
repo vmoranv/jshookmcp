@@ -430,6 +430,7 @@ export class ServiceWorkerMonitor {
       await session.send('Runtime.enable');
       await session.send('Log.enable');
       await session.send('Network.enable');
+      if (this.disposed) throw new Error('ServiceWorkerMonitor has been disposed.');
     } catch (error) {
       this.unsubscribe(attached);
       await detachFromFlatTarget(parent, session).catch(() => undefined);
@@ -573,6 +574,8 @@ export class ServiceWorkerMonitor {
   }
 
   private async parent(): Promise<FlatSessionParentLike> {
+    if (this.disposed)
+      throw new ToolError('PREREQUISITE', 'ServiceWorkerMonitor has been disposed.');
     if (this.parentSession !== undefined) return this.parentSession;
     this.parentPromise ??= this.createParent();
     try {
@@ -614,6 +617,10 @@ export class ServiceWorkerMonitor {
         'PREREQUISITE',
         'Service worker inspection needs a CDP session with event subscription support.',
       );
+    }
+    if (this.disposed) {
+      await session.detach?.().catch(() => undefined);
+      throw new ToolError('PREREQUISITE', 'ServiceWorkerMonitor has been disposed.');
     }
     return session as FlatSessionParentLike;
   }

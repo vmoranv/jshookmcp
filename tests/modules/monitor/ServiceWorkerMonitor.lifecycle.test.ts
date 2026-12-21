@@ -1,3 +1,4 @@
+import { TEST_URLS, withPath } from '@tests/shared/test-urls';
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
@@ -37,7 +38,7 @@ describe('ServiceWorkerMonitor single-flight attachment and page-close dispose',
               targetId: 'target-sw-1',
               type: 'service_worker',
               title: 'SW',
-              url: 'https://example.test/sw.js',
+              url: withPath(TEST_URLS.root, '/sw.js'),
               attached: false,
             },
           ],
