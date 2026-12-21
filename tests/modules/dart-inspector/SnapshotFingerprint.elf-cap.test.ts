@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DART_SNAPSHOT_MAGIC } from '@modules/dart-inspector/snapshot-types';
 
 const mockFileState = vi.hoisted(() => ({
-  buffer: globalThis.Buffer.alloc(0),
+  buffer: globalThis.Buffer.alloc(0) as Buffer,
   reportedSize: 0,
 }));
 
