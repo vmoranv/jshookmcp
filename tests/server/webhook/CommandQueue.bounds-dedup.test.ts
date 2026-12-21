@@ -27,10 +27,38 @@ describe('CommandQueue retry cap, payload size guard, and importState deduplicat
     const queue = new CommandQueue({ maxQueueSize: 2, maxPayloadBytes: 1024 });
     const now = new Date().toISOString();
     queue.importState([
-      { id: 'cmd-1', payload: { v: 1 }, status: 'processed', retries: 0, createdAt: now },
-      { id: 'cmd-1', payload: { v: 2 }, status: 'failed', retries: 1, createdAt: now },
-      { id: 'cmd-2', payload: { v: 3 }, status: 'processed', retries: 0, createdAt: now },
-      { id: 'cmd-3', payload: { v: 4 }, status: 'processed', retries: 0, createdAt: now },
+      {
+        id: 'cmd-1',
+        payload: { v: 1 },
+        status: 'processed',
+        retries: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'cmd-1',
+        payload: { v: 2 },
+        status: 'failed',
+        retries: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'cmd-2',
+        payload: { v: 3 },
+        status: 'processed',
+        retries: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'cmd-3',
+        payload: { v: 4 },
+        status: 'processed',
+        retries: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
     ]);
 
     const exported = queue.exportState();
