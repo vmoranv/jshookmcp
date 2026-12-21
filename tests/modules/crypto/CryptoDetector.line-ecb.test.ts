@@ -42,7 +42,7 @@ describe('CryptoDetector case-insensitive line reporting, ECB MemberExpression, 
     `;
 
     const result = await detector.detect({ code });
-    const hasEcbIssue = result.securityIssues.some(
+    const hasEcbIssue = result.securityIssues?.some(
       (sec) => sec.ruleName === 'ecb-mode' || sec.issue.toUpperCase().includes('ECB'),
     );
     expect(hasEcbIssue).toBe(true);
