@@ -28,6 +28,8 @@ describe('ProcessRegistry defensive error listener and Windows tree kill', () =>
     }) as unknown as ChildProcess;
 
     ProcessRegistry.register(fakeChild);
+    ProcessRegistry.register(fakeChild);
+    expect(fakeChild.listenerCount('close')).toBe(1);
     expect(fakeChild.listenerCount('error')).toBe(1);
     expect(() => fakeChild.emit('error', new Error('ENOENT'))).not.toThrow();
 
@@ -59,6 +61,6 @@ describe('ProcessRegistry defensive error listener and Windows tree kill', () =>
       { windowsHide: true },
       expect.any(Function),
     );
-    expect(killSpy).toHaveBeenCalledWith('SIGKILL');
+    expect(killSpy).not.toHaveBeenCalledWith('SIGKILL');
   });
 });

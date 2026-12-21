@@ -29,6 +29,7 @@ class ProcessRegistrySingleton {
   register(proc: TrackedProcess): void {
     const raw: unknown = proc;
     if (typeof raw !== 'object' || raw === null) return;
+    if (this.processes.has(proc)) return;
     this.processes.add(proc);
 
     const emitter = proc as unknown as {
@@ -110,7 +111,7 @@ class ProcessRegistrySingleton {
           proc
             .terminate()
             .then(() => {
-              this.processes.delete(proc);
+              this.unregister(proc);
             })
             .catch((err: Error) => {
               logger.warn(`[ProcessRegistry] Error terminating worker: ${err.message}`);
@@ -121,7 +122,7 @@ class ProcessRegistrySingleton {
         terminationPromises.push(
           new Promise<void>((resolve) => {
             if (proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
-              this.processes.delete(proc);
+              this.unregister(proc);
               return resolve();
             }
 
@@ -135,7 +136,7 @@ class ProcessRegistrySingleton {
               logger.warn(
                 `[ProcessRegistry] Failed to send SIGTERM: ${error instanceof Error ? error.message : String(error)}`,
               );
-              this.processes.delete(proc);
+              this.unregister(proc);
               return resolve();
             }
 
@@ -164,11 +165,13 @@ class ProcessRegistrySingleton {
                     'taskkill',
                     ['/F', '/T', '/PID', String(proc.pid)],
                     { windowsHide: true },
-                    () => {
-                      try {
-                        proc.kill('SIGKILL');
-                      } catch {
-                        // Ignore
+                    (error) => {
+                      if (error && !settled && proc.exitCode === null && proc.signalCode === null) {
+                        try {
+                          proc.kill('SIGKILL');
+                        } catch {
+                          // The process may have exited while taskkill was running.
+                        }
                       }
                       handleExit();
                     },
