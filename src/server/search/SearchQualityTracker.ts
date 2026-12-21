@@ -393,12 +393,7 @@ export class SearchQualityTracker implements SnapshotSource {
     this.records.clear();
     for (const record of restored) this.records.push(record);
 
-    this.lastRecordIdBySession.clear();
-    this.lastRecordId =
-      typeof snapshot.lastRecordId === 'string' ? snapshot.lastRecordId : undefined;
-    if (this.lastRecordId !== undefined) {
-      this.setSessionLastRecordId(DEFAULT_SEARCH_SESSION_BUCKET, this.lastRecordId);
-    }
+    this.restoreLastSearch(snapshot.lastRecordId);
 
     // The module-level id counter (`sq-<ts>-<n>`) is shared across tracker
     // instances, so a restored record's id can in principle collide with one
@@ -412,6 +407,14 @@ export class SearchQualityTracker implements SnapshotSource {
     if (maxSuffix > recordCounter) recordCounter = maxSuffix;
 
     this.dirty = false;
+  }
+
+  private restoreLastSearch(id: unknown): void {
+    this.lastRecordIdBySession.clear();
+    this.lastRecordId = typeof id === 'string' ? id : undefined;
+    if (this.lastRecordId !== undefined) {
+      this.setSessionLastRecordId(DEFAULT_SEARCH_SESSION_BUCKET, this.lastRecordId);
+    }
   }
 
   /**
