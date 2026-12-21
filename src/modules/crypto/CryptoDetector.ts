@@ -68,7 +68,8 @@ export class CryptoDetector {
    *  with a different string rebuilds instead of using stale offsets. */
   private lineStartsCode: string | undefined;
 
-  constructor(_llm?: any, customRules?: CryptoRulesManager) {
+  constructor(llm?: unknown, customRules?: CryptoRulesManager) {
+    void llm;
     this.rulesManager = customRules || new CryptoRulesManager();
   }
 
@@ -127,6 +128,11 @@ export class CryptoDetector {
     } catch (error) {
       logger.error('Crypto detection failed', error);
       throw error;
+    } finally {
+      // Always release cached source and line-offset arrays so large analyzed
+      // bundles are eligible for GC immediately after detect() finishes.
+      this.lineStarts = undefined;
+      this.lineStartsCode = undefined;
     }
   }
 
@@ -161,13 +167,20 @@ export class CryptoDetector {
       rule.keywords.forEach((keyword) => {
         const regex = this.keywordRegex(keyword);
         // Counting via exec avoids materialising every match string just to read
-        // `.length`; `match` would allocate an array of all occurrences.
+        // `.length`; recording the first match index avoids a second scan and
+        // preserves case-insensitive, word-bounded line reporting.
         let matchCount = 0;
+        let firstMatchIndex = -1;
         let previousLastIndex = -1;
-        while (regex.exec(code) !== null) {
+        let match = regex.exec(code);
+        while (match !== null) {
+          if (firstMatchIndex === -1) {
+            firstMatchIndex = match.index;
+          }
           matchCount++;
           if (regex.lastIndex === previousLastIndex) regex.lastIndex++;
           previousLastIndex = regex.lastIndex;
+          match = regex.exec(code);
         }
 
         if (matchCount > 0) {
@@ -177,7 +190,10 @@ export class CryptoDetector {
             name: keyword,
             type: rule.category as CryptoAlgorithm['type'],
             confidence: rule.confidence,
-            location: { file: 'current', line: this.findLineNumber(code, keyword) },
+            location: {
+              file: 'current',
+              line: this.findLineNumber(code, keyword, firstMatchIndex),
+            },
             usage:
               `Found ${matchCount} occurrence(s) of ${keyword}` +
               `${rule.description ? ` (${rule.description})` : ''}`,
@@ -333,7 +349,8 @@ export class CryptoDetector {
     });
   }
 
-  private evaluateSecurity(algorithms: CryptoAlgorithm[], _exitCodeValue: string): SecurityIssue[] {
+  private evaluateSecurity(algorithms: CryptoAlgorithm[], sourceCode: string): SecurityIssue[] {
+    void sourceCode;
     const issues: SecurityIssue[] = [];
     const securityRules = this.rulesManager.getSecurityRules();
 
@@ -363,9 +380,10 @@ export class CryptoDetector {
   }
 
   private analyzeStrength(
-    _algorithms: CryptoAlgorithm[],
+    algorithms: CryptoAlgorithm[],
     securityIssues: SecurityIssue[],
   ): CryptoStrength {
+    void algorithms;
     let algorithmScore = 100;
     let keySizeScore = 100;
     let modeScore = 100;
@@ -460,41 +478,101 @@ export class CryptoDetector {
     return Array.from(merged.values()).toSorted((a, b) => b.confidence - a.confidence);
   }
 
-  private findLineNumber(code: string, keyword: string): number {
-    // The original implementation split the whole source into lines on EVERY
-    // keyword lookup (≈100 x 40k-line array allocations per detect() call).
-    // The first line containing the keyword is the line of the first plain
-    // substring hit, so one indexOf plus a binary search over a line-offset
-    // index built once per detect() gives the identical answer.
-    if (keyword.includes('\n')) return 0;
-    const index = code.indexOf(keyword);
-    if (index < 0) return 0;
-    if (this.lineStartsCode !== code || !this.lineStarts) {
-      // findLineNumber is also reachable directly (tests) without detectByKeywords.
-      const starts = [0];
-      for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) {
-        starts.push(i + 1);
-      }
-      this.lineStarts = starts;
-      this.lineStartsCode = code;
+  /**
+   * Resolve a 1-based line number for a character offset in `code`.
+   * Reuses the per-`detect()` line-start cache when available and falls back to
+   * a zero-retention newline count when called outside `detect()`.
+   *
+   * @param code - Source text containing the offset.
+   * @param index - Zero-based character offset in `code`.
+   * @returns 1-based line number, or `0` if `index` is negative.
+   */
+  private lineNumberAtIndex(code: string, index: number): number {
+    if (index < 0) {
+      return 0;
     }
-    const starts = this.lineStarts;
-    let lo = 0;
-    let hi = starts.length - 1;
-    let line = 0;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if ((starts[mid] ?? 0) <= index) {
-        line = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
+    if (this.lineStartsCode === code && this.lineStarts) {
+      const starts = this.lineStarts;
+      let lo = 0;
+      let hi = starts.length - 1;
+      let line = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if ((starts.at(mid) ?? 0) <= index) {
+          line = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
       }
+      return line + 1;
     }
-    return line + 1;
+    let line = 1;
+    for (
+      let pos = code.indexOf('\n');
+      pos !== -1 && pos < index;
+      pos = code.indexOf('\n', pos + 1)
+    ) {
+      line++;
+    }
+    return line;
+  }
+
+  /**
+   * Find the 1-based line number of the first case-insensitive, word-bounded
+   * occurrence of `keyword` in `code`, reusing `knownMatchIndex` when provided.
+   *
+   * @param code - Source text to search.
+   * @param keyword - Crypto keyword to locate.
+   * @param knownMatchIndex - Optional precomputed match offset from `detectByKeywords`.
+   * @returns 1-based line number of the first match, or `0` if absent.
+   */
+  private findLineNumber(code: string, keyword: string, knownMatchIndex?: number): number {
+    if (knownMatchIndex !== undefined) {
+      return this.lineNumberAtIndex(code, knownMatchIndex);
+    }
+    if (!keyword || keyword.includes('\n')) return 0;
+    const match = this.keywordRegex(keyword).exec(code);
+    if (!match) return 0;
+    return this.lineNumberAtIndex(code, match.index);
   }
 }
 
+/**
+ * Extract a primitive or terminal property name from a CryptoJS config value
+ * (handles literals, identifiers, and member expressions like `CryptoJS.mode.ECB`).
+ *
+ * @param value - AST node of the object property value.
+ * @returns Extracted string or numeric parameter value, or `undefined` if unsupported.
+ */
+function extractCryptoConfigValue(value: t.Node): string | number | undefined {
+  if (t.isIdentifier(value)) {
+    return value.name;
+  }
+  if (t.isStringLiteral(value)) {
+    return value.value;
+  }
+  if (t.isNumericLiteral(value)) {
+    return value.value;
+  }
+  if (t.isMemberExpression(value)) {
+    if (!value.computed && t.isIdentifier(value.property)) {
+      return value.property.name;
+    }
+    if (value.computed && t.isStringLiteral(value.property)) {
+      return value.property.value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extract structured crypto parameters from `CryptoJS.*` and `crypto.subtle.*`
+ * call expressions.
+ *
+ * @param node - AST call expression to inspect.
+ * @param parameters - Map populated with extracted parameters keyed by algorithm name.
+ */
 function extractCryptoParameters(
   node: t.CallExpression,
   parameters: Map<string, Record<string, unknown>>,
@@ -507,21 +585,23 @@ function extractCryptoParameters(
     const algoMatch = calleeName.match(/CryptoJS\.(AES|DES|TripleDES|RC4|Rabbit|RabbitLegacy)/);
     if (algoMatch) {
       const algoName = algoMatch[1];
-      const params: Record<string, unknown> = {};
+      const entries: Array<[string, unknown]> = [];
 
       if (node.arguments.length >= 3 && t.isObjectExpression(node.arguments[2])) {
         const config = node.arguments[2];
         config.properties.forEach((prop) => {
           if (t.isObjectProperty(prop) && t.isIdentifier(prop.key)) {
-            const key = prop.key.name;
-            if (t.isIdentifier(prop.value)) params[key] = prop.value.name;
-            else if (t.isStringLiteral(prop.value)) params[key] = prop.value.value;
-            else if (t.isNumericLiteral(prop.value)) params[key] = prop.value.value;
+            const extracted = extractCryptoConfigValue(prop.value);
+            if (extracted !== undefined) {
+              entries.push([prop.key.name, extracted]);
+            }
           }
         });
       }
 
-      if (algoName) parameters.set(algoName, params);
+      if (algoName) {
+        parameters.set(algoName, Object.fromEntries(entries));
+      }
     }
   }
 
@@ -530,15 +610,16 @@ function extractCryptoParameters(
     if (methodMatch && node.arguments.length > 0) {
       const firstArg = node.arguments[0];
       if (t.isObjectExpression(firstArg)) {
-        const params: Record<string, unknown> = {};
+        const entries: Array<[string, unknown]> = [];
         firstArg.properties.forEach((prop) => {
           if (t.isObjectProperty(prop) && t.isIdentifier(prop.key)) {
-            const key = prop.key.name;
-            if (t.isStringLiteral(prop.value)) params[key] = prop.value.value;
-            else if (t.isNumericLiteral(prop.value)) params[key] = prop.value.value;
+            if (t.isStringLiteral(prop.value)) entries.push([prop.key.name, prop.value.value]);
+            else if (t.isNumericLiteral(prop.value))
+              entries.push([prop.key.name, prop.value.value]);
           }
         });
-        const algoName = (params.name as string) || 'WebCrypto';
+        const params = Object.fromEntries(entries);
+        const algoName = typeof params.name === 'string' ? params.name : 'WebCrypto';
         if (algoName) parameters.set(algoName, params);
       }
     }
