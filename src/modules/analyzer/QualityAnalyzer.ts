@@ -405,6 +405,31 @@ export function analyzeComplexityMetrics(
   };
 }
 
+/** Maximum number of function-like AST subtrees compared pairwise for duplicates. */
+const MAX_DUPLICATE_CHECK_FUNCTIONS = 200;
+
+/** Maximum serialized length of a normalized AST subtree used in edit-distance comparison. */
+const MAX_NORMALIZED_CODE_LENGTH = 8192;
+
+/** Global identifiers preserved verbatim during AST variable normalization. */
+const NORMALIZE_RESERVED_IDENTIFIERS = new Set([
+  'console',
+  'window',
+  'document',
+  'Math',
+  'JSON',
+  'Array',
+  'Object',
+  'String',
+  'Number',
+]);
+
+/**
+ * Detect structurally duplicate or near-duplicate functions and methods in a Babel AST.
+ *
+ * @param ast - Parsed Babel File AST to inspect.
+ * @returns Array of duplicate location pairs with their similarity scores.
+ */
 export function detectDuplicateCode(ast: t.File): Array<{
   location: number;
   duplicateLocation: number;
@@ -418,50 +443,36 @@ export function detectDuplicateCode(ast: t.File): Array<{
     normalizedCode: string;
   }> = [];
 
+  const recordCandidateNode = (node: t.Node): void => {
+    if (codeBlocks.length >= MAX_DUPLICATE_CHECK_FUNCTIONS) {
+      return;
+    }
+    const hash = computeASTHash(node);
+    const normalized = normalizeCode(node);
+    codeBlocks.push({
+      node,
+      hash,
+      location: node.loc?.start.line || 0,
+      normalizedCode: normalized,
+    });
+  };
+
   try {
     traverse(ast, {
       FunctionDeclaration(path) {
-        const hash = computeASTHash(path.node);
-        const normalized = normalizeCode(path.node);
-        codeBlocks.push({
-          node: path.node,
-          hash,
-          location: path.node.loc?.start.line || 0,
-          normalizedCode: normalized,
-        });
+        recordCandidateNode(path.node);
       },
 
       FunctionExpression(path) {
-        const hash = computeASTHash(path.node);
-        const normalized = normalizeCode(path.node);
-        codeBlocks.push({
-          node: path.node,
-          hash,
-          location: path.node.loc?.start.line || 0,
-          normalizedCode: normalized,
-        });
+        recordCandidateNode(path.node);
       },
 
       ArrowFunctionExpression(path) {
-        const hash = computeASTHash(path.node);
-        const normalized = normalizeCode(path.node);
-        codeBlocks.push({
-          node: path.node,
-          hash,
-          location: path.node.loc?.start.line || 0,
-          normalizedCode: normalized,
-        });
+        recordCandidateNode(path.node);
       },
 
       ClassMethod(path) {
-        const hash = computeASTHash(path.node);
-        const normalized = normalizeCode(path.node);
-        codeBlocks.push({
-          node: path.node,
-          hash,
-          location: path.node.loc?.start.line || 0,
-          normalizedCode: normalized,
-        });
+        recordCandidateNode(path.node);
       },
     });
 
@@ -470,7 +481,7 @@ export function detectDuplicateCode(ast: t.File): Array<{
         const block1 = codeBlocks[i]!;
         const block2 = codeBlocks[j]!;
 
-        if (block1.hash === block2.hash) {
+        if (block1.hash === block2.hash || block1.normalizedCode === block2.normalizedCode) {
           duplicates.push({
             location: block1.location,
             duplicateLocation: block2.location,
@@ -507,10 +518,15 @@ export function detectDuplicateCode(ast: t.File): Array<{
 
 function computeASTHash(node: t.Node): string {
   const normalized = JSON.stringify(node, (key, value) => {
-    if (['loc', 'start', 'end', 'range'].includes(key)) {
+    if (['loc', 'start', 'end', 'range', 'extra'].includes(key)) {
       return undefined;
     }
-    if (key === 'comments' || key === 'leadingComments' || key === 'trailingComments') {
+    if (
+      key === 'comments' ||
+      key === 'leadingComments' ||
+      key === 'trailingComments' ||
+      key === 'innerComments'
+    ) {
       return undefined;
     }
     return value;
@@ -525,45 +541,83 @@ function computeASTHash(node: t.Node): string {
   return hash.toString(36);
 }
 
+/**
+ * Recursively normalize identifiers and literals across an arbitrary cloned AST subtree
+ * without wrapping expression or class-member nodes in `t.program(...)`.
+ *
+ * @param value - Current AST node or child array inside the cloned subtree.
+ * @param identifierMap - Canonical alpha-renaming map for non-reserved identifiers.
+ * @param nextVarName - Generator allocating sequential `VAR_<n>` placeholders.
+ */
+function normalizeAstSubtree(
+  value: unknown,
+  identifierMap: Map<string, string>,
+  nextVarName: () => string,
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      normalizeAstSubtree(item, identifierMap, nextVarName);
+    }
+    return;
+  }
+  if (!value || typeof value !== 'object') {
+    return;
+  }
+
+  const record = value as Record<string, unknown>;
+  const nodeType = record.type;
+  if (typeof nodeType !== 'string') {
+    return;
+  }
+
+  delete record.extra;
+  delete record.leadingComments;
+  delete record.trailingComments;
+  delete record.innerComments;
+
+  if (t.isIdentifier(value as t.Node)) {
+    const ident = value as t.Identifier;
+    if (!NORMALIZE_RESERVED_IDENTIFIERS.has(ident.name)) {
+      let replacement = identifierMap.get(ident.name);
+      if (replacement === undefined) {
+        replacement = nextVarName();
+        identifierMap.set(ident.name, replacement);
+      }
+      ident.name = replacement;
+    }
+  } else if (t.isStringLiteral(value as t.Node)) {
+    (value as t.StringLiteral).value = 'STRING';
+  } else if (t.isNumericLiteral(value as t.Node)) {
+    (value as t.NumericLiteral).value = 0;
+  }
+
+  const visitorKeysMap = t.VISITOR_KEYS as Record<string, readonly string[] | undefined>;
+  const childKeys = Reflect.get(visitorKeysMap, nodeType);
+  if (!childKeys) {
+    return;
+  }
+  for (const childKey of childKeys) {
+    normalizeAstSubtree(Reflect.get(record, childKey), identifierMap, nextVarName);
+  }
+}
+
+/**
+ * Normalize an arbitrary function or method AST node into a bounded canonical JSON string.
+ *
+ * @param node - FunctionDeclaration, FunctionExpression, ArrowFunctionExpression, or ClassMethod.
+ * @returns Bounded JSON representation with alpha-renamed identifiers and stripped locations.
+ */
 function normalizeCode(node: t.Node): string {
   let identifierCounter = 0;
   const identifierMap = new Map<string, string>();
+  const clonedNode = t.cloneNode(node, true, true);
 
-  const clonedNode = t.cloneNode(node, true, false);
+  normalizeAstSubtree(clonedNode, identifierMap, () => `VAR_${identifierCounter++}`);
 
-  traverse(t.file(t.program([clonedNode as t.Statement])), {
-    Identifier(path) {
-      const name = path.node.name;
-
-      const reserved = [
-        'console',
-        'window',
-        'document',
-        'Math',
-        'JSON',
-        'Array',
-        'Object',
-        'String',
-        'Number',
-      ];
-      if (reserved.includes(name)) return;
-
-      if (!identifierMap.has(name)) {
-        identifierMap.set(name, `VAR_${identifierCounter++}`);
-      }
-      path.node.name = identifierMap.get(name)!;
-    },
-
-    StringLiteral(path) {
-      path.node.value = 'STRING';
-    },
-
-    NumericLiteral(path) {
-      path.node.value = 0;
-    },
-  });
-
-  return JSON.stringify(clonedNode);
+  const serialized = JSON.stringify(clonedNode);
+  return serialized.length > MAX_NORMALIZED_CODE_LENGTH
+    ? serialized.slice(0, MAX_NORMALIZED_CODE_LENGTH)
+    : serialized;
 }
 
 /** A pair can only be reported when its edit distance is at most (1 - threshold) of the longer string. */
@@ -581,8 +635,13 @@ export function calculateCodeSimilarity(
 ): number {
   const len1 = code1.length;
   const len2 = code2.length;
+  const maxLen = Math.max(len1, len2);
 
-  if (Math.abs(len1 - len2) > Math.max(len1, len2) * 0.3) {
+  if (maxLen === 0 || code1 === code2) {
+    return 1;
+  }
+
+  if (Math.abs(len1 - len2) > maxLen * 0.3) {
     return 0;
   }
 
@@ -628,7 +687,6 @@ export function calculateCodeSimilarity(
   if (!Number.isFinite(distance)) {
     return 0;
   }
-  const maxLen = Math.max(len1, len2);
 
   return 1 - distance / maxLen;
 }
