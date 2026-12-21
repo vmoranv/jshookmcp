@@ -65,12 +65,21 @@ export class PageDialogController {
       if (existing) {
         page.off('dialog', existing);
       }
-      this.dialogDismissHandlers.set(page, dismissDialog);
-      page.on('dialog', dismissDialog);
+      const handler: typeof dismissDialog = (dialog) => dismissDialog(dialog);
+      this.dialogDismissHandlers.set(page, handler);
+      page.on('dialog', handler);
       return {
         handled: true,
         message: 'Persistent dialog handler installed — all future dialogs will be auto-dismissed.',
       };
+    }
+
+    // Suspend any previously installed persistent auto-dismisser while awaiting
+    // an explicit one-shot dialog decision (`dismissAll: false`), preventing both
+    // listeners from racing on the same CDP dialog event (`Already handled`).
+    const suspendedAutoDismiss = this.dialogDismissHandlers.get(page);
+    if (suspendedAutoDismiss) {
+      page.off('dialog', suspendedAutoDismiss);
     }
 
     try {
@@ -118,6 +127,10 @@ export class PageDialogController {
       const errMsg = error instanceof Error ? error.message : String(error);
       logger.warn(`Dialog handler: ${errMsg}`);
       return { handled: false, message: errMsg };
+    } finally {
+      if (suspendedAutoDismiss && this.dialogDismissHandlers.get(page) === suspendedAutoDismiss) {
+        page.on('dialog', suspendedAutoDismiss);
+      }
     }
   }
 }
