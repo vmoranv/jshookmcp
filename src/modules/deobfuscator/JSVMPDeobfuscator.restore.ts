@@ -550,8 +550,7 @@ export function restoreCustomVMBasic(
       let next = segment
         .replace(/if\s*\([^)]*\)\s*\{\s*\}/g, '')
         .replace(/!!\s*\(/g, 'Boolean(')
-        .replace(/(?:""|'')\s*\+\s*/g, '')
-        .replace(/\s*\+\s*(?:""|'')/g, '');
+        .replace(/""\s*\+\s*/g, '');
 
       if (aggressive) {
         next = next

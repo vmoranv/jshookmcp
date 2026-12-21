@@ -89,7 +89,7 @@ describe('JSVMPDeobfuscator.restore lexical protection & safe hex bounds', () =>
     expect(result.code).toContain('// debugger; !!(comment)');
     expect(result.code).toContain('/* debugger; if (b) {} */');
     expect(result.code).toContain('const a = leftVal;');
-    expect(result.code).toContain('const b = rightVal;');
+    expect(result.code).toContain("const b = rightVal + '';");
     expect(result.code).toContain('const c = Boolean(flag);');
     expect(result.code).toContain('const d = same;');
   });
