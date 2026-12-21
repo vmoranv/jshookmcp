@@ -65,8 +65,9 @@ export class PageDialogController {
       if (existing) {
         page.off('dialog', existing);
       }
-      this.dialogDismissHandlers.set(page, dismissDialog);
-      page.on('dialog', dismissDialog);
+      const handler: typeof dismissDialog = (dialog) => dismissDialog(dialog);
+      this.dialogDismissHandlers.set(page, handler);
+      page.on('dialog', handler);
       return {
         handled: true,
         message: 'Persistent dialog handler installed — all future dialogs will be auto-dismissed.',
