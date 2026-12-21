@@ -26,16 +26,16 @@ describe('WebGPU hooks evaluateOnNewDocument idempotency', () => {
   it('registers evaluateOnNewDocument at most once per Page across repeated hook installs', async () => {
     const { page, evalOnNewDoc } = createFakePage();
 
-    await installErrorCaptureHook(page);
-    await installErrorCaptureHook(page);
+    await installErrorCaptureHook(page, { captureCount: 8 });
+    await installErrorCaptureHook(page, { captureCount: 8 });
     expect(evalOnNewDoc).toHaveBeenCalledTimes(1);
 
-    await installShaderSourceHook(page);
-    await installShaderSourceHook(page);
+    await installShaderSourceHook(page, 8);
+    await installShaderSourceHook(page, 8);
     expect(evalOnNewDoc).toHaveBeenCalledTimes(2);
 
-    await installPipelineDumpHook(page);
-    await installPipelineDumpHook(page);
+    await installPipelineDumpHook(page, 8);
+    await installPipelineDumpHook(page, 8);
     expect(evalOnNewDoc).toHaveBeenCalledTimes(3);
   });
 });

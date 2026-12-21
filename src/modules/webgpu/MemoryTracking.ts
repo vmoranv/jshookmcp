@@ -136,7 +136,11 @@ export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
       trackedBytes,
     };
   } finally {
-    await cdp.detach().catch(() => undefined);
+    try {
+      await cdp.detach();
+    } catch {
+      // The target may have closed while reading its metrics.
+    }
   }
 }
 
@@ -262,7 +266,7 @@ function installAllocationTrackerScript(): void {
 
   const originalCreateBuffer = deviceProto.createBuffer;
   if (typeof originalCreateBuffer === 'function') {
-    deviceProto.createBuffer = function (descriptor?: BufferDescriptorLike) {
+    deviceProto.createBuffer = function (descriptor: BufferDescriptorLike) {
       const buffer = originalCreateBuffer.call(this, descriptor);
       recordAllocationAndMaybeCompact({
         size: descriptor?.size ?? 0,
@@ -277,7 +281,7 @@ function installAllocationTrackerScript(): void {
 
   const originalCreateTexture = deviceProto.createTexture;
   if (typeof originalCreateTexture === 'function') {
-    deviceProto.createTexture = function (descriptor?: TextureDescriptorLike) {
+    deviceProto.createTexture = function (descriptor: TextureDescriptorLike) {
       const texture = originalCreateTexture.call(this, descriptor);
       const size = resolveTextureExtentSize(descriptor?.size);
       recordAllocationAndMaybeCompact({
