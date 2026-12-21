@@ -5,6 +5,39 @@ import traverse, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { logger } from '@utils/logger';
 
+/** Chunk size for `String.fromCharCode` to avoid JS call-stack overflow. */
+const CHAR_CODE_CHUNK_SIZE = 8_192;
+
+/**
+ * Decode an array of UTF-16 code units in bounded chunks so large payloads
+ * never exceed the engine's argument stack limit.
+ *
+ * @param charCodes - Array of numeric character codes.
+ * @returns Decoded string.
+ */
+function fromCharCodeChunked(charCodes: number[]): string {
+  if (charCodes.length <= CHAR_CODE_CHUNK_SIZE) {
+    return String.fromCharCode(...charCodes);
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < charCodes.length; i += CHAR_CODE_CHUNK_SIZE) {
+    chunks.push(String.fromCharCode(...charCodes.slice(i, i + CHAR_CODE_CHUNK_SIZE)));
+  }
+  return chunks.join('');
+}
+
+/**
+ * Determine whether a statement is hoisted by JavaScript semantics (`function`
+ * declarations or `var` declarations) and therefore remains live even after a
+ * `return` or `throw` statement in the same block.
+ *
+ * @param stmt - Statement node following a terminator.
+ * @returns `true` if removing the statement could break hoisted bindings.
+ */
+function isHoistedDeclaration(stmt: t.Statement): boolean {
+  return t.isFunctionDeclaration(stmt) || (t.isVariableDeclaration(stmt) && stmt.kind === 'var');
+}
+
 export function derotateStringArray(code: string): string {
   logger.info('Derotating string array...');
 
@@ -106,6 +139,10 @@ export function removeDeadCode(code: string): string {
 
         for (const stmt of body) {
           if (foundTerminator) {
+            if (isHoistedDeclaration(stmt)) {
+              newBody.push(stmt);
+              continue;
+            }
             removed++;
             continue;
           }
@@ -253,7 +290,7 @@ export function decodeStrings(code: string): string {
 
           if (numericArgs.length === path.node.arguments.length) {
             const charCodes = numericArgs.map((arg) => arg.value);
-            const decodedString = String.fromCharCode(...charCodes);
+            const decodedString = fromCharCodeChunked(charCodes);
             path.replaceWith(t.stringLiteral(decodedString));
             decoded++;
           }
