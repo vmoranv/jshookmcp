@@ -70,6 +70,16 @@ function buildEndTagChunk(nameIdx: number): Buffer {
 }
 
 describe('AxmlParser string pool bounds, offset memoization, and nesting depth guard', () => {
+  it('does not read a string from the following chunk', () => {
+    const pool = Buffer.alloc(40);
+    pool.writeUInt32LE(32, 4);
+    pool.writeUInt32LE(1, 8);
+    pool.writeUInt32LE(32, 20);
+    pool.writeUInt16LE(1, 32);
+    pool.writeUInt16LE(65, 34);
+    const parser = new AxmlParser(pool);
+    expect(() => Reflect.get(parser, 'readStringPool').call(parser)).toThrow(/bounds/);
+  });
   it('rejects string pool offset tables overflowing chunkSize', () => {
     expect(MAX_AXML_STRING_COUNT).toBeGreaterThan(1000);
     expect(MAX_AXML_STYLE_COUNT).toBeGreaterThan(1000);

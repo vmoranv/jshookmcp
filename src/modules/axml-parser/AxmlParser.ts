@@ -162,7 +162,7 @@ export class AxmlParser {
     const styleCount = this.readUInt32();
     const flags = this.readUInt32();
     const stringsOffset = this.readUInt32();
-    this.readUInt32(); // stylesOffset (unused)
+    const stylesOffset = this.readUInt32();
 
     if (chunkSize < AXML_STRING_POOL_HEADER_BYTES) {
       throw new Error(
@@ -198,6 +198,14 @@ export class AxmlParser {
 
     // Calculate absolute start of string data and memoize by absolute byte offset
     const stringsStart = poolStart + stringsOffset;
+    const dataEnd = poolStart + (stylesOffset || chunkSize);
+    if (
+      poolStart + chunkSize > this.buffer.length ||
+      dataEnd > poolStart + chunkSize ||
+      (stringCount > 0 && (stringsOffset < offsetTableBytes || stringsStart >= dataEnd))
+    ) {
+      throw new Error('Invalid AXML string pool data bounds');
+    }
     const decodedByOffset = new Map<number, string>();
 
     const strings: string[] = [];
@@ -206,9 +214,7 @@ export class AxmlParser {
       let decoded = decodedByOffset.get(absoluteOffset);
       if (decoded === undefined) {
         decoded =
-          absoluteOffset >= poolStart && absoluteOffset < this.buffer.length
-            ? this.readStringAt(absoluteOffset, isUtf8)
-            : '';
+          absoluteOffset < dataEnd ? this.readStringAt(absoluteOffset, isUtf8, dataEnd) : '';
         decodedByOffset.set(absoluteOffset, decoded);
       }
       strings.push(decoded);
@@ -224,7 +230,7 @@ export class AxmlParser {
     return { strings, styleOffsets };
   }
 
-  private readStringAt(offset: number, isUtf8: boolean): string {
+  private readStringAt(offset: number, isUtf8: boolean, dataEnd = this.buffer.length): string {
     if (offset >= this.buffer.length) {
       return '';
     }
@@ -238,6 +244,7 @@ export class AxmlParser {
         this.readUtf8Length(); // charCount (unused)
         const byteCount = this.readUtf8Length();
 
+        if (this.offset + byteCount > dataEnd) return '';
         if (byteCount === 0) {
           this.offset = savedOffset;
           return '';
@@ -261,6 +268,7 @@ export class AxmlParser {
           charCount = ((charCount & 0x7fff) << 16) | charCount2;
         }
 
+        if (this.offset + 2 * charCount > dataEnd) return '';
         if (charCount === 0) {
           this.offset = savedOffset;
           return '';
@@ -277,8 +285,9 @@ export class AxmlParser {
         return String.fromCharCode(...chars);
       }
     } catch {
-      this.offset = savedOffset;
       return '';
+    } finally {
+      this.offset = savedOffset;
     }
   }
 
