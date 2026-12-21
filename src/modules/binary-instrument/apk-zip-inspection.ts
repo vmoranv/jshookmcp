@@ -6,24 +6,52 @@ import {
 import { getReverseEngineeringConfig } from '@utils/reverseEngineeringConfig';
 import { parseAxml } from '@modules/axml-parser';
 
+/** Maximum number of ZIP central-directory entries scanned per APK archive. */
+export const MAX_APK_ZIP_ENTRIES = 65_536;
+
+/** Maximum uncompressed byte size permitted when reading an APK manifest/entry into memory. */
+export const MAX_APK_ENTRY_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+
 export type ApkManifestDecodeResult =
   | { success: true; format: 'xml'; decodedBy: string; manifest: string }
   | { success: true; format: 'binary-axml'; decodedBy: 'zip-entry'; buffer: Buffer }
   | { success: false; error: string };
 
-export interface DecodeApkManifestOptions {
+export interface ZipInspectionLimits {
+  maxEntries?: number;
+  maxEntryBytes?: number;
+}
+
+export interface DecodeApkManifestOptions extends ZipInspectionLimits {
   decodeBinaryManifest?: () => Promise<string | undefined>;
 }
 
+/**
+ * List entry paths inside an APK/ZIP archive while enforcing an entry-count ceiling
+ * to defend against central-directory zip bombs.
+ *
+ * @param apkPath - Filesystem path to the APK or ZIP archive.
+ * @param limits - Optional override for maximum entry count.
+ * @returns Entry name list on success, or a structured error description.
+ */
 export async function listZipEntries(
   apkPath: string,
+  limits: ZipInspectionLimits = {},
 ): Promise<{ success: true; entries: string[] } | { success: false; error: string }> {
+  const maxEntries = limits.maxEntries ?? MAX_APK_ZIP_ENTRIES;
   try {
     const zipFile = await openZipFile(apkPath);
     const entries = await new Promise<string[]>((resolve, reject) => {
       const names: string[] = [];
       let settled = false;
 
+      const closeZip = () => {
+        try {
+          zipFile.close();
+        } catch {
+          // ignore close errors after early termination
+        }
+      };
       const finish = (callback: () => void) => {
         if (settled) return;
         settled = true;
@@ -33,11 +61,28 @@ export async function listZipEntries(
         callback();
       };
       const onEntry = (entry: ZipEntry) => {
+        if (names.length >= maxEntries) {
+          finish(() => {
+            reject(new Error(`ZIP archive exceeds maximum entry count (${maxEntries})`));
+          });
+          closeZip();
+          return;
+        }
         names.push(entry.fileName);
         zipFile.readEntry();
       };
-      const onEnd = () => finish(() => resolve(names));
-      const onError = (error: Error) => finish(() => reject(error));
+      const onEnd = () => {
+        finish(() => {
+          closeZip();
+          resolve(names);
+        });
+      };
+      const onError = (error: Error) => {
+        finish(() => {
+          closeZip();
+          reject(error);
+        });
+      };
 
       zipFile.on('entry', onEntry);
       zipFile.on('end', onEnd);
@@ -54,14 +99,27 @@ export async function listZipEntries(
   }
 }
 
+/**
+ * Stream a single named entry from an APK/ZIP archive into a Buffer while enforcing
+ * both central-directory entry count and streaming decompressed byte ceilings.
+ *
+ * @param apkPath - Filesystem path to the APK or ZIP archive.
+ * @param entryName - Exact entry filename within the archive.
+ * @param limits - Optional overrides for maximum entry count and uncompressed bytes.
+ * @returns Decompressed entry buffer or structured error description.
+ */
 async function readZipEntryBuffer(
   apkPath: string,
   entryName: string,
+  limits: ZipInspectionLimits = {},
 ): Promise<{ success: true; buffer: Buffer } | { success: false; error: string }> {
+  const maxEntries = limits.maxEntries ?? MAX_APK_ZIP_ENTRIES;
+  const maxEntryBytes = limits.maxEntryBytes ?? MAX_APK_ENTRY_UNCOMPRESSED_BYTES;
   try {
     const zipFile = await openZipFile(apkPath);
     const buffer = await new Promise<Buffer>((resolve, reject) => {
       let settled = false;
+      let scannedEntries = 0;
 
       const closeZip = () => {
         try {
@@ -79,8 +137,27 @@ async function readZipEntryBuffer(
         callback();
       };
       const onEntry = (entry: ZipEntry) => {
+        scannedEntries += 1;
+        if (scannedEntries > maxEntries) {
+          finish(() => {
+            reject(new Error(`ZIP archive exceeds maximum entry count (${maxEntries})`));
+          });
+          closeZip();
+          return;
+        }
         if (entry.fileName !== entryName) {
           zipFile.readEntry();
+          return;
+        }
+        if (entry.uncompressedSize !== undefined && entry.uncompressedSize > maxEntryBytes) {
+          finish(() => {
+            reject(
+              new Error(
+                `ZIP entry "${entryName}" exceeds maximum uncompressed size (${maxEntryBytes} bytes)`,
+              ),
+            );
+          });
+          closeZip();
           return;
         }
 
@@ -91,7 +168,7 @@ async function readZipEntryBuffer(
             return;
           }
 
-          readStreamToBuffer(stream)
+          readStreamToBuffer(stream, maxEntryBytes)
             .then((content) => {
               finish(() => resolve(content));
               closeZip();
@@ -102,8 +179,18 @@ async function readZipEntryBuffer(
             });
         });
       };
-      const onEnd = () => finish(() => reject(new Error(`ZIP entry not found: ${entryName}`)));
-      const onError = (error: Error) => finish(() => reject(error));
+      const onEnd = () => {
+        finish(() => {
+          closeZip();
+          reject(new Error(`ZIP entry not found: ${entryName}`));
+        });
+      };
+      const onError = (error: Error) => {
+        finish(() => {
+          closeZip();
+          reject(error);
+        });
+      };
 
       zipFile.on('entry', onEntry);
       zipFile.on('end', onEnd);
@@ -124,7 +211,7 @@ export async function decodeApkManifest(
   apkPath: string,
   options: DecodeApkManifestOptions = {},
 ): Promise<ApkManifestDecodeResult> {
-  const manifestResult = await readZipEntryBuffer(apkPath, 'AndroidManifest.xml');
+  const manifestResult = await readZipEntryBuffer(apkPath, 'AndroidManifest.xml', options);
   if (!manifestResult.success) {
     return { success: false, error: manifestResult.error };
   }
@@ -191,14 +278,49 @@ function openZipFile(apkPath: string): Promise<YauzlZipFile> {
   });
 }
 
-function readStreamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
+/**
+ * Read a ZIP entry stream into a single Buffer while aborting immediately if
+ * cumulative decompressed bytes exceed `maxBytes` (defeating spoofed-header zip bombs).
+ *
+ * @param stream - Readable decompressed entry stream from `yauzl`.
+ * @param maxBytes - Hard ceiling on decompressed byte count.
+ * @returns Concatenated Buffer of the entry contents.
+ */
+function readStreamToBuffer(
+  stream: NodeJS.ReadableStream,
+  maxBytes = MAX_APK_ENTRY_UNCOMPRESSED_BYTES,
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      const destroyable = stream as NodeJS.ReadableStream & { destroy?: (err?: Error) => void };
+      destroyable.destroy?.();
+      reject(error);
+    };
+
     stream.on('data', (chunk: string | Buffer) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        fail(new Error(`ZIP entry exceeds maximum uncompressed size (${maxBytes} bytes)`));
+        return;
+      }
+      chunks.push(buf);
     });
-    stream.on('end', () => resolve(Buffer.concat(chunks)));
-    stream.on('error', reject);
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    stream.on('error', (error: Error) => {
+      fail(error);
+    });
   });
 }
 
