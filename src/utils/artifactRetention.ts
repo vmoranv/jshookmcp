@@ -1,6 +1,7 @@
 import { readdir, rm, rmdir, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getArtifactDir, getArtifactsRoot, type ArtifactCategory } from '@utils/artifacts';
+import { ioLimit } from '@utils/concurrency';
 import { getConfig } from '@utils/config';
 import { getDebuggerSessionsDir, getProjectRoot, getSafeOutputRoots } from '@utils/outputPaths';
 import { logger } from '@utils/logger';
@@ -158,12 +159,12 @@ async function performCleanup(options?: {
     if (removedSample.length < 20) removedSample.push(entry.relativePath);
   }
 
-  // Schedule the destructive rm only after a post-check re-stat proves the
-  // file is unchanged since the scan-time snapshot; the counters follow the
-  // actual outcome, not the scan-time candidate.
+  // Schedule the destructive rm through `ioLimit` only after a post-check
+  // re-stat proves the file is unchanged since the scan-time snapshot; the
+  // counters follow the actual outcome, not the scan-time candidate.
   function scheduleRemoval(entry: ArtifactFileEntry, reason: 'age' | 'size'): void {
     pendingRemovals.push(
-      removeFileIfUnchanged(entry.path, entry.mtimeMs, entry.size)
+      ioLimit(() => removeFileIfUnchanged(entry.path, entry.mtimeMs, entry.size))
         .then((removed) => {
           if (removed) countRemoval(entry, reason);
           else failedRemovals.push(entry);
@@ -190,32 +191,35 @@ async function performCleanup(options?: {
     });
   }
 
-  // Size-based cleanup on remaining
+  // Size-based cleanup on remaining using a cursor instead of front-splicing
+  let remainingStartIndex = 0;
   if (config.maxTotalBytes > 0) {
     let totalBytes = remaining.reduce((sum, entry) => sum + entry.size, 0);
     if (totalBytes > config.maxTotalBytes) {
       remaining.sort((a, b) => a.mtimeMs - b.mtimeMs);
-      let i = 0;
-      while (i < remaining.length && totalBytes > config.maxTotalBytes) {
-        const entry = remaining[i]!;
+      while (remainingStartIndex < remaining.length && totalBytes > config.maxTotalBytes) {
+        const entry = remaining.at(remainingStartIndex);
+        if (!entry) break;
         totalBytes -= entry.size;
         if (!dryRun) {
           scheduleRemoval(entry, 'size');
         } else {
           countRemoval(entry, 'size');
         }
-        i++;
+        remainingStartIndex += 1;
       }
-      remaining.splice(0, i);
     }
   }
+
+  const activeRemaining =
+    remainingStartIndex > 0 ? remaining.slice(remainingStartIndex) : remaining;
 
   if (!dryRun) {
     await Promise.all(pendingRemovals);
     // A vetoed/failed removal means the file survived: put it back so the
     // remaining counts (and the size accounting) describe what is actually on disk.
     if (failedRemovals.length > 0) {
-      remaining.push(...failedRemovals);
+      activeRemaining.push(...failedRemovals);
     }
     await Promise.all(directories.map((dir) => pruneEmptyDirectories(dir)));
   }
@@ -228,8 +232,8 @@ async function performCleanup(options?: {
     removedByAge,
     removedBySize,
     failedRemovals: failedRemovals.length,
-    remainingFiles: remaining.length,
-    remainingBytes: remaining.reduce((sum, entry) => sum + entry.size, 0),
+    remainingFiles: activeRemaining.length,
+    remainingBytes: activeRemaining.reduce((sum, entry) => sum + entry.size, 0),
     dryRun,
     directories,
     ...(categories.length > 0 ? { categories } : {}),
@@ -245,6 +249,16 @@ async function performCleanup(options?: {
 // a restarted server re-arms.
 let activeSchedulerStop: (() => void) | null | undefined;
 
+const MS_PER_MINUTE = 60 * 1000;
+const MAX_INTERVAL_MS = 2_147_483_647;
+
+/**
+ * Start the shared unref'd background retention cleanup timer.
+ * Clamps the timer delay to Node's 32-bit signed millisecond maximum so large
+ * `cleanupIntervalMinutes` values never overflow into a 1ms loop.
+ *
+ * @returns An idempotent stop callback, or `null` when scheduled cleanup is disabled.
+ */
 export function startArtifactRetentionScheduler(): (() => void) | null {
   const config = getArtifactRetentionConfig();
   if (!config.enabled || config.cleanupIntervalMinutes <= 0) {
@@ -255,23 +269,21 @@ export function startArtifactRetentionScheduler(): (() => void) | null {
     return activeSchedulerStop;
   }
 
-  const handle = setInterval(
-    () => {
-      /* v8 ignore next */
-      void cleanupArtifacts()
-        .then((result) => {
-          if (result.removedFiles > 0) {
-            logger.info(
-              `[artifacts] retention cleanup removed ${result.removedFiles} files (${result.removedBytes} bytes)`,
-            );
-          }
-        })
-        .catch((error) => {
-          logger.warn('[artifacts] retention cleanup failed', error);
-        });
-    },
-    config.cleanupIntervalMinutes * 60 * 1000,
-  );
+  const intervalMs = Math.min(config.cleanupIntervalMinutes * MS_PER_MINUTE, MAX_INTERVAL_MS);
+  const handle = setInterval(() => {
+    /* v8 ignore next */
+    void cleanupArtifacts()
+      .then((result) => {
+        if (result.removedFiles > 0) {
+          logger.info(
+            `[artifacts] retention cleanup removed ${result.removedFiles} files (${result.removedBytes} bytes)`,
+          );
+        }
+      })
+      .catch((error) => {
+        logger.warn('[artifacts] retention cleanup failed', error);
+      });
+  }, intervalMs);
 
   handle.unref();
   const stop = () => {
@@ -393,8 +405,12 @@ async function walkAndProcess(
   const pendingPaths: string[] = [];
 
   async function flushPendingFiles(): Promise<void> {
-    while (pendingPaths.length > 0) {
-      const paths = pendingPaths.splice(0, STAT_BATCH_SIZE);
+    if (pendingPaths.length === 0) {
+      return;
+    }
+    for (let cursor = 0; cursor < pendingPaths.length; cursor += STAT_BATCH_SIZE) {
+      const batchEnd = Math.min(cursor + STAT_BATCH_SIZE, pendingPaths.length);
+      const paths = pendingPaths.slice(cursor, batchEnd);
       const infos = await Promise.all(
         paths.map((path) =>
           stat(path).catch(() => {
@@ -415,6 +431,7 @@ async function walkAndProcess(
         });
       }
     }
+    pendingPaths.length = 0;
   }
 
   for (const entry of entries) {
