@@ -11,13 +11,13 @@ describe('dart-inspector classifiers filename rule pre-filtering', () => {
     const rules: CategoryRule[] = [
       {
         category: 'custom_endpoint',
-        pattern: /^https:\/\/api\.example\.test\//,
+        pattern: /^\/v1\//,
         enableWhen: { fileNameMatches: fileNameRegex },
       },
     ];
 
     const extracted = Array.from({ length: 100 }, (_, idx) => ({
-      value: `https://api.example.test/v1/item/${idx}`,
+      value: `/v1/item/${idx}`,
       offsets: [idx * 32],
       encoding: 'ascii' as const,
       count: 1,
