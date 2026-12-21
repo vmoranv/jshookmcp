@@ -28,6 +28,9 @@ const WORKER_TYPES: Readonly<Record<string, true>> = { service_worker: true, wor
 export interface ServiceWorkerPageLike {
   readonly raw?: unknown;
   browser?(): PuppeteerBrowserLike;
+  once?(event: 'close', listener: () => void): unknown;
+  off?(event: 'close', listener: () => void): unknown;
+  removeListener?(event: 'close', listener: () => void): unknown;
 }
 
 export interface ServiceWorkerTargetInfo {
@@ -183,16 +186,52 @@ function evaluateValue(response: unknown): unknown {
   return null;
 }
 
+interface CloseEmitterLike {
+  once?(event: 'close', listener: () => void): unknown;
+  off?(event: 'close', listener: () => void): unknown;
+  removeListener?(event: 'close', listener: () => void): unknown;
+}
+
 const monitors = new WeakMap<object, ServiceWorkerMonitor>();
 
-/** Return the per-page monitor, creating it on first use. */
+/**
+ * Resolve the page EventEmitter surface that fires `'close'` on tab teardown.
+ *
+ * @param page - Page wrapper or raw Puppeteer page.
+ * @returns Close emitter object, or `undefined` when unavailable.
+ */
+function resolveCloseEmitter(page: ServiceWorkerPageLike): CloseEmitterLike | undefined {
+  const rawCandidate = page.raw;
+  if (
+    rawCandidate !== null &&
+    typeof rawCandidate === 'object' &&
+    typeof (rawCandidate as CloseEmitterLike).once === 'function'
+  ) {
+    return rawCandidate as CloseEmitterLike;
+  }
+  if (typeof page.once === 'function') {
+    return page;
+  }
+  return undefined;
+}
+
+/**
+ * Return the per-page monitor, creating it on first use.
+ *
+ * @param page - Target Puppeteer page or wrapper object.
+ * @returns Active `ServiceWorkerMonitor` bound to `page`.
+ */
 export function getServiceWorkerMonitor(page: object): ServiceWorkerMonitor {
   const candidate = page as { raw?: unknown };
   const raw = candidate.raw;
   const key = raw !== null && typeof raw === 'object' ? raw : page;
   let monitor = monitors.get(key);
-  if (monitor === undefined) {
-    monitor = new ServiceWorkerMonitor(page as ServiceWorkerPageLike);
+  if (monitor === undefined || monitor.isDisposed()) {
+    monitor = new ServiceWorkerMonitor(page as ServiceWorkerPageLike, () => {
+      if (monitors.get(key) === monitor) {
+        monitors.delete(key);
+      }
+    });
     monitors.set(key, monitor);
   }
   return monitor;
@@ -204,13 +243,91 @@ export class ServiceWorkerMonitor {
   private readonly idsByTarget = new Map<string, string>();
   private readonly consoleBuffers = new Map<string, ServiceWorkerConsoleEntry[]>();
   private readonly networkBuffers = new Map<string, ServiceWorkerNetworkEntry[]>();
+  private readonly ensureInFlight = new Map<string, Promise<AttachedWorker>>();
   private readonly page: ServiceWorkerPageLike;
+  private readonly closeEmitter: CloseEmitterLike | undefined;
+  private readonly onPageCloseHandler: () => void;
+  private readonly onDisposedCallback: (() => void) | undefined;
   private parentSession: FlatSessionParentLike | undefined;
   private parentPromise: Promise<FlatSessionParentLike> | undefined;
+  private disposed = false;
   private nextId = 1;
 
-  constructor(page: ServiceWorkerPageLike) {
+  constructor(page: ServiceWorkerPageLike, onDisposed?: () => void) {
     this.page = page;
+    this.onDisposedCallback = onDisposed;
+    this.closeEmitter = resolveCloseEmitter(page);
+    this.onPageCloseHandler = () => {
+      void this.dispose();
+    };
+    this.closeEmitter?.once?.('close', this.onPageCloseHandler);
+  }
+
+  /**
+   * Check whether this monitor has already been disposed.
+   *
+   * @returns `true` if `dispose()` has executed.
+   */
+  isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  /**
+   * Unbind all worker CDP listeners, detach worker and parent CDP sessions,
+   * and break closure reference cycles so closed pages can be garbage-collected.
+   */
+  async dispose(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+
+    if (this.closeEmitter) {
+      try {
+        if (typeof this.closeEmitter.off === 'function') {
+          this.closeEmitter.off('close', this.onPageCloseHandler);
+        } else if (typeof this.closeEmitter.removeListener === 'function') {
+          this.closeEmitter.removeListener('close', this.onPageCloseHandler);
+        }
+      } catch {
+        // Best-effort listener cleanup during teardown.
+      }
+    }
+
+    const parent = this.parentSession;
+    this.parentSession = undefined;
+    this.parentPromise = undefined;
+    this.ensureInFlight.clear();
+
+    const attachedSessions: CDPSessionLike[] = [];
+    for (const record of this.records.values()) {
+      if (record.attached !== undefined) {
+        this.unsubscribe(record.attached);
+        attachedSessions.push(record.attached.session);
+        record.attached = undefined;
+      }
+    }
+
+    this.records.clear();
+    this.idsByTarget.clear();
+    this.consoleBuffers.clear();
+    this.networkBuffers.clear();
+    this.onDisposedCallback?.();
+
+    for (const workerSession of attachedSessions) {
+      if (parent !== undefined) {
+        await detachFromFlatTarget(parent, workerSession).catch(() => undefined);
+      } else if (typeof workerSession.detach === 'function') {
+        await workerSession.detach().catch(() => undefined);
+      }
+    }
+
+    const detachableParent = parent as
+      | (FlatSessionParentLike & { detach?: () => Promise<void> })
+      | undefined;
+    if (detachableParent && typeof detachableParent.detach === 'function') {
+      await detachableParent.detach().catch(() => undefined);
+    }
   }
 
   /**
@@ -256,7 +373,37 @@ export class ServiceWorkerMonitor {
     return record.info;
   }
 
+  /**
+   * Ensure a single flat CDP session is attached to worker `id`, coalescing
+   * concurrent callers through a per-worker single-flight promise.
+   *
+   * @param id - Monitor-assigned service worker identifier (`sw-1`, etc.).
+   * @returns Active `AttachedWorker` record.
+   */
   private async ensure(id: string): Promise<AttachedWorker> {
+    if (this.disposed) {
+      throw new ToolError('PREREQUISITE', 'ServiceWorkerMonitor has been disposed.');
+    }
+    const existing = this.ensureInFlight.get(id);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const pending = this.ensureAttachedWorker(id).finally(() => {
+      if (this.ensureInFlight.get(id) === pending) {
+        this.ensureInFlight.delete(id);
+      }
+    });
+    this.ensureInFlight.set(id, pending);
+    return pending;
+  }
+
+  /**
+   * Internal implementation of worker target resolution and flat-session attachment.
+   *
+   * @param id - Monitor-assigned service worker identifier.
+   * @returns Active `AttachedWorker` record.
+   */
+  private async ensureAttachedWorker(id: string): Promise<AttachedWorker> {
     const record = this.records.get(id);
     if (record === undefined) {
       throw new ToolError(
@@ -283,6 +430,7 @@ export class ServiceWorkerMonitor {
       await session.send('Runtime.enable');
       await session.send('Log.enable');
       await session.send('Network.enable');
+      if (this.disposed) throw new Error('ServiceWorkerMonitor has been disposed.');
     } catch (error) {
       this.unsubscribe(attached);
       await detachFromFlatTarget(parent, session).catch(() => undefined);
@@ -426,6 +574,8 @@ export class ServiceWorkerMonitor {
   }
 
   private async parent(): Promise<FlatSessionParentLike> {
+    if (this.disposed)
+      throw new ToolError('PREREQUISITE', 'ServiceWorkerMonitor has been disposed.');
     if (this.parentSession !== undefined) return this.parentSession;
     this.parentPromise ??= this.createParent();
     try {
@@ -467,6 +617,10 @@ export class ServiceWorkerMonitor {
         'PREREQUISITE',
         'Service worker inspection needs a CDP session with event subscription support.',
       );
+    }
+    if (this.disposed) {
+      await session.detach?.().catch(() => undefined);
+      throw new ToolError('PREREQUISITE', 'ServiceWorkerMonitor has been disposed.');
     }
     return session as FlatSessionParentLike;
   }
