@@ -183,7 +183,7 @@ export class RuntimeInspector {
     }
 
     try {
-      await this.cdpSession.send('Runtime.disable');
+      if (this.ownsCdpSession) await this.cdpSession.send('Runtime.disable');
       this.enabled = false;
 
       if (this.ownsCdpSession) {

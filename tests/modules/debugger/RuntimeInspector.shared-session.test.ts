@@ -48,6 +48,7 @@ describe('RuntimeInspector shared DebuggerManager CDP session', () => {
     );
 
     await inspector.disable();
+    expect(sharedSend.mock.calls.map((call) => call.at(0))).not.toContain('Runtime.disable');
     expect(sharedDetach).not.toHaveBeenCalled();
   });
 });
