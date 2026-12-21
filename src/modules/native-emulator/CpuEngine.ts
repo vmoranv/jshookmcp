@@ -388,7 +388,7 @@ export class CpuEngine implements ExecutionContext {
 
   /** Map a zero-filled region of guest memory. */
   mapMemory(address: number, size: number): void {
-    this.memory.addRegion({ base: address, size, data: new Uint8Array(size) });
+    this.memory.mapMemory(address, size);
   }
 
   /** Shadow memory overlay (address → bytes). Reads from shadow take priority. */
