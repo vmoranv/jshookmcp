@@ -1,9 +1,15 @@
-import type { ChildProcess } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import type { Worker } from 'node:worker_threads';
 import { logger } from '@utils/logger';
 import { EXTERNAL_TOOL_FORCE_KILL_GRACE_MS } from '@src/constants';
 
 type TrackedProcess = ChildProcess | Worker;
+
+function logTrackedProcessError(err: unknown): void {
+  logger.debug(
+    `[ProcessRegistry] Tracked process emitted error: ${err instanceof Error ? err.message : String(err)}`,
+  );
+}
 
 /**
  * Global singleton registry to track and safely terminate orphaned child
@@ -11,34 +17,78 @@ type TrackedProcess = ChildProcess | Worker;
  */
 class ProcessRegistrySingleton {
   private processes = new Set<TrackedProcess>();
+  private errorHandlers = new WeakSet<TrackedProcess>();
 
   /**
-   * Register a ChildProcess or Worker for automatic cleanup on shutdown.
+   * Register a ChildProcess or Worker for automatic cleanup on shutdown,
+   * attaching a defensive `'error'` listener so unhandled spawn/worker errors
+   * never crash the host process.
+   *
+   * @param proc - Child process or Worker thread to track.
    */
   register(proc: TrackedProcess): void {
-    if (!proc) return;
+    const raw: unknown = proc;
+    if (typeof raw !== 'object' || raw === null) return;
+    if (this.processes.has(proc)) return;
     this.processes.add(proc);
+
+    const emitter = proc as unknown as {
+      on?: (event: string, listener: (...args: unknown[]) => void) => void;
+      once?: (event: string, listener: (...args: unknown[]) => void) => void;
+    };
+
+    if (!this.errorHandlers.has(proc) && typeof emitter.on === 'function') {
+      emitter.on('error', logTrackedProcessError);
+      this.errorHandlers.add(proc);
+    }
 
     // Auto-deregister on completion to prevent memory leaks
     if ('kill' in proc) {
       // ChildProcess — listen on 'close' (fires after stdio streams close, more reliable than 'exit')
-      proc.once('close', () => this.unregister(proc));
+      if (typeof emitter.once === 'function') {
+        emitter.once('close', () => {
+          this.unregister(proc);
+        });
+      } else if (typeof emitter.on === 'function') {
+        emitter.on('close', () => {
+          this.unregister(proc);
+        });
+      }
     } else if ('terminate' in proc) {
       // It's a Worker
-      if (typeof proc.once === 'function') {
-        proc.once('exit', () => this.unregister(proc));
-      } else if (typeof proc.on === 'function') {
-        proc.on('exit', () => this.unregister(proc));
+      if (typeof emitter.once === 'function') {
+        emitter.once('exit', () => {
+          this.unregister(proc);
+        });
+      } else if (typeof emitter.on === 'function') {
+        emitter.on('exit', () => {
+          this.unregister(proc);
+        });
       }
     }
   }
 
   /**
-   * Unregister a process/worker.
+   * Unregister a process/worker and detach the defensive `'error'` listener.
+   *
+   * @param proc - Child process or Worker thread to untrack.
    */
   unregister(proc: TrackedProcess): void {
-    if (!proc) return;
+    const raw: unknown = proc;
+    if (typeof raw !== 'object' || raw === null) return;
     this.processes.delete(proc);
+    if (this.errorHandlers.has(proc)) {
+      this.errorHandlers.delete(proc);
+      const emitter = proc as unknown as {
+        off?: (event: string, listener: (err: unknown) => void) => void;
+        removeListener?: (event: string, listener: (err: unknown) => void) => void;
+      };
+      if (typeof emitter.off === 'function') {
+        emitter.off('error', logTrackedProcessError);
+      } else if (typeof emitter.removeListener === 'function') {
+        emitter.removeListener('error', logTrackedProcessError);
+      }
+    }
   }
 
   /**
@@ -61,7 +111,7 @@ class ProcessRegistrySingleton {
           proc
             .terminate()
             .then(() => {
-              this.processes.delete(proc);
+              this.unregister(proc);
             })
             .catch((err: Error) => {
               logger.warn(`[ProcessRegistry] Error terminating worker: ${err.message}`);
@@ -72,7 +122,7 @@ class ProcessRegistrySingleton {
         terminationPromises.push(
           new Promise<void>((resolve) => {
             if (proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
-              this.processes.delete(proc);
+              this.unregister(proc);
               return resolve();
             }
 
@@ -86,7 +136,7 @@ class ProcessRegistrySingleton {
               logger.warn(
                 `[ProcessRegistry] Failed to send SIGTERM: ${error instanceof Error ? error.message : String(error)}`,
               );
-              this.processes.delete(proc);
+              this.unregister(proc);
               return resolve();
             }
 
@@ -95,14 +145,14 @@ class ProcessRegistrySingleton {
             const handleExit = () => {
               if (settled) return;
               settled = true;
-              this.processes.delete(proc);
+              this.unregister(proc);
               resolve();
             };
 
             proc.once('exit', handleExit);
             proc.once('close', handleExit);
 
-            // Fallback to SIGKILL after grace period. Do NOT gate on
+            // Fallback to tree force-kill / SIGKILL after grace period. Do NOT gate on
             // `proc.killed`: Node sets that flag as soon as kill('SIGTERM') is
             // sent successfully, not when the child actually terminates, so a
             // child that ignores SIGTERM would never be force-killed. Exit
@@ -110,6 +160,24 @@ class ProcessRegistrySingleton {
             setTimeout(() => {
               if (!settled && proc.exitCode === null && proc.signalCode === null) {
                 logger.debug(`[ProcessRegistry] Force killing child process PID ${proc.pid}`);
+                if (process.platform === 'win32' && typeof proc.pid === 'number' && proc.pid > 0) {
+                  execFile(
+                    'taskkill',
+                    ['/F', '/T', '/PID', String(proc.pid)],
+                    { windowsHide: true },
+                    (error) => {
+                      if (error && !settled && proc.exitCode === null && proc.signalCode === null) {
+                        try {
+                          proc.kill('SIGKILL');
+                        } catch {
+                          // The process may have exited while taskkill was running.
+                        }
+                      }
+                      handleExit();
+                    },
+                  );
+                  return;
+                }
                 try {
                   proc.kill('SIGKILL');
                 } catch {
