@@ -10,7 +10,7 @@ describe('PatternDetectorAuthPatterns non-object JSON POST body guard', () => {
       { url: 'https://api.example.test/a', method: 'POST', headers: {}, postData: 'null' },
       { url: 'https://api.example.test/b', method: 'POST', headers: {}, postData: '12345' },
       { url: 'https://api.example.test/c', method: 'POST', headers: {}, postData: '["x","y"]' },
-    ];
+    ].map((request, index) => ({ ...request, requestId: String(index), timestamp: index }));
 
     expect(() => detectSignaturePatternsInternal(requests)).not.toThrow();
     expect(() => detectTokenPatternsInternal(requests)).not.toThrow();
