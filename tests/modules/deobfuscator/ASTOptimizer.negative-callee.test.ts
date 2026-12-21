@@ -19,8 +19,8 @@ describe('ASTOptimizer negative literal folding, callee protection, and fixed-po
   it('stops early once a pass produces no AST mutations and reports final progress', () => {
     const optimizer = new ASTOptimizer();
     const progressCalls: Array<[number, number]> = [];
-    const onProgress = vi.fn((step: number, total: number) => {
-      progressCalls.push([step, total]);
+    const onProgress = vi.fn((step: number, total?: number) => {
+      progressCalls.push([step, total ?? 0]);
     });
 
     const unchanged = 'console.log(input);';
