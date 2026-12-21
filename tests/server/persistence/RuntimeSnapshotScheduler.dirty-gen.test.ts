@@ -39,6 +39,31 @@ describe('RuntimeSnapshotScheduler dirty-generation race protection', () => {
     fsState.writeCount = 0;
   });
 
+  it('catches up when only the source sequence changes during a write', async () => {
+    let version = 1;
+    let dirty = true;
+    const started = new Promise<void>((resolve) => {
+      fsState.firstWriteStarted = resolve;
+    });
+    const scheduler = new RuntimeSnapshotScheduler();
+    scheduler.register('/virtual/seq.json', {
+      isPersistDirty: () => dirty,
+      exportSnapshot: () => ({ version }),
+      restoreSnapshot: () => undefined,
+      markPersisted: () => {
+        dirty = false;
+      },
+      getSnapshotSeq: () => version,
+    });
+    const flush = scheduler.flushAll();
+    await started;
+    version++;
+    fsState.releaseFirstWrite();
+    await flush;
+    scheduler.dispose();
+    expect(dirty).toBe(false);
+    expect(fsState.writes.at(-1)).toBe('{"version":2}');
+  });
   it('does not clear dirty state when a mutation lands mid-write and catches up on flushAll()', async () => {
     let version = 1;
     let dirty = true;

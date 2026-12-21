@@ -138,7 +138,7 @@ export class RuntimeSnapshotScheduler {
   }
 
   /**
-   * Schedule or reset the unref'd debounce timer without advancing `dirtyGeneration`.
+   * Schedule or reset the debounce timer without advancing `dirtyGeneration`.
    */
   private armDebounceFlush(): void {
     if (this.disposed) return;
@@ -147,7 +147,6 @@ export class RuntimeSnapshotScheduler {
       this.debounceTimer = null;
       this.scheduleFlush().catch((err) => logger.warn('debounce snapshot failed:', err));
     }, this.debounceMs);
-    (this.debounceTimer as { unref?: () => void }).unref?.();
   }
 
   /**
@@ -266,11 +265,13 @@ export class RuntimeSnapshotScheduler {
 
     if (!mutatedDuringWrite) {
       capturedSource.markPersisted();
+    } else if (this.dirtyGeneration === capturedDirtyGeneration) {
+      this.dirtyGeneration += 1;
     }
     // When a mutation landed while the write above was in flight, we skipped
     // `markPersisted()` so the source remains dirty, and re-arm the debounce
     // flush so the post-export mutation is persisted without waiting for an unrelated change.
-    if (mutatedDuringWrite && entry.source.isPersistDirty()) {
+    if (entry.source.isPersistDirty()) {
       this.armDebounceFlush();
     }
   }
