@@ -1,4 +1,5 @@
 interface CDPSessionLike {
+  readonly detached?: boolean;
   send<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   on(event: string, listener: (...args: unknown[]) => void): void;
   off(event: string, listener: (...args: unknown[]) => void): void;
@@ -745,6 +746,7 @@ export class V8InspectorClient {
         await this.dispose();
         return null;
       }
+      if (this.session?.detached) await this.dispose();
       if (this.session && this.sessionPage === page) {
         return this.session;
       }

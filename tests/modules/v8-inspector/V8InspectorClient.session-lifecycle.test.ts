@@ -18,6 +18,20 @@ function createFakeCdpSession(label: string) {
 }
 
 describe('V8InspectorClient heap tracking teardown and session invalidation', () => {
+  it('replaces a detached Puppeteer session without a string disconnect event', async () => {
+    const first = Object.assign(createFakeCdpSession('s1'), { detached: false });
+    const second = createFakeCdpSession('s2');
+    const page = {
+      createCDPSession: vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second),
+    };
+    const client = new V8InspectorClient(async () => page);
+    await client.enableHeapProfiler();
+    first.detached = true;
+    await client.collectGarbage();
+    expect(page.createCDPSession).toHaveBeenCalledTimes(2);
+    await client.dispose();
+  });
+
   it('calls stopTrackingHeapObjects instead of HeapProfiler.disable and rebuilds session on disconnect or page switch', async () => {
     const s1 = createFakeCdpSession('s1');
     const s2 = createFakeCdpSession('s2');
