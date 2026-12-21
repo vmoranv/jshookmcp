@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { categorize, type CategoryRule } from '@modules/dart-inspector/classifiers';
+import { categorize } from '@modules/dart-inspector/classifiers';
+
+import type { CategoryRule } from '@modules/dart-inspector/types';
 
 describe('dart-inspector classifiers filename rule pre-filtering', () => {
   it('evaluates fileNameMatches once per batch rather than once per extracted string', () => {
@@ -16,7 +18,7 @@ describe('dart-inspector classifiers filename rule pre-filtering', () => {
 
     const extracted = Array.from({ length: 100 }, (_, idx) => ({
       value: `https://api.example.test/v1/item/${idx}`,
-      offset: idx * 32,
+      offsets: [idx * 32],
       encoding: 'ascii' as const,
       count: 1,
     }));
