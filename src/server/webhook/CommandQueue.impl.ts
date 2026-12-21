@@ -12,6 +12,12 @@ export type WebhookCommandStatus = 'pending' | 'processing' | 'completed' | 'fai
 /** ID prefix for queued commands (also parsed back in importState). */
 const COMMAND_ID_PREFIX = 'cmd-';
 
+/** Precompiled pattern for extracting numeric suffix from command IDs. */
+const COMMAND_ID_NUMERIC_PATTERN = /^cmd-(\d+)$/;
+
+/** Default maximum UTF-8 JSON byte size of a single command payload (512 KiB). */
+export const MAX_COMMAND_PAYLOAD_BYTES = 512 * 1024;
+
 export interface WebhookCommandInput {
   endpointId?: string;
   event?: string;
@@ -30,11 +36,12 @@ export interface WebhookCommand {
   updatedAt: string;
 }
 
-interface CommandQueueOptions {
+export interface CommandQueueOptions {
   maxRetries?: number;
   retryDelay?: number;
   processTimeout?: number;
   maxQueueSize?: number;
+  maxPayloadBytes?: number;
 }
 
 function cloneCommand(command: WebhookCommand): WebhookCommand {
@@ -47,8 +54,35 @@ function normalizeTimestamp(): string {
   return new Date().toISOString();
 }
 
+function isTerminalCommandStatus(status: WebhookCommandStoredStatus): boolean {
+  return status === 'processed' || status === 'failed';
+}
+
+/**
+ * Validate that a command payload is JSON-serializable and within `maxBytes` UTF-8 bytes.
+ *
+ * @param payload - Arbitrary command payload to measure.
+ * @param maxBytes - Maximum permitted UTF-8 JSON byte length.
+ */
+function assertCommandPayloadWithinLimit(payload: unknown, maxBytes: number): void {
+  let serialized: unknown;
+  try {
+    serialized = JSON.stringify(payload);
+  } catch (error) {
+    throw new Error(
+      `Command payload is not JSON-serializable: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  const byteLength = typeof serialized === 'string' ? Buffer.byteLength(serialized, 'utf8') : 0;
+  if (byteLength > maxBytes) {
+    throw new Error(`Command payload exceeds maximum size (${byteLength} > ${maxBytes} bytes)`);
+  }
+}
+
 export class CommandQueueImpl extends EventEmitter {
   readonly maxQueueSize: number;
+  readonly maxPayloadBytes: number;
 
   protected readonly commands = new Map<string, WebhookCommand>();
   protected readonly order: string[] = [];
@@ -69,11 +103,21 @@ export class CommandQueueImpl extends EventEmitter {
   constructor(options: CommandQueueOptions = {}) {
     super();
     this.maxQueueSize = options.maxQueueSize ?? WEBHOOK_QUEUE_MAX_SIZE;
+    this.maxPayloadBytes = Math.max(
+      1,
+      Math.trunc(options.maxPayloadBytes ?? MAX_COMMAND_PAYLOAD_BYTES) || 1,
+    );
     this.maxRetries = options.maxRetries ?? WEBHOOK_QUEUE_MAX_RETRIES;
     this.retryDelay = options.retryDelay ?? WEBHOOK_QUEUE_RETRY_DELAY_MS;
     this.processTimeout = options.processTimeout ?? WEBHOOK_PROCESS_TIMEOUT_MS;
   }
 
+  /**
+   * Enqueue a new pending webhook command after capacity and payload size validation.
+   *
+   * @param command - Command input carrying payload and optional routing metadata.
+   * @returns Assigned unique command ID.
+   */
   enqueue(command: WebhookCommandInput): string {
     // `order` retains processed/failed commands for history and export, so it
     // must not be the capacity signal: it only ever grows, which would
@@ -81,6 +125,7 @@ export class CommandQueueImpl extends EventEmitter {
     if (this.inFlightCount >= this.maxQueueSize) {
       throw new Error(`Command queue is full (${this.maxQueueSize})`);
     }
+    assertCommandPayloadWithinLimit(command.payload, this.maxPayloadBytes);
 
     const id = `${COMMAND_ID_PREFIX}${this.nextId}`;
     this.nextId += 1;
@@ -110,7 +155,7 @@ export class CommandQueueImpl extends EventEmitter {
    * terminal entries once their count exceeds `maxQueueSize`; in-flight
    * commands are never evicted.
    */
-  private evictTerminalBeyondCap(): void {
+  protected evictTerminalBeyondCap(): void {
     if (this.terminalCount <= this.maxQueueSize) {
       return;
     }
@@ -123,7 +168,7 @@ export class CommandQueueImpl extends EventEmitter {
         break;
       }
       const command = this.commands.get(id);
-      if (command && (command.status === 'processed' || command.status === 'failed')) {
+      if (command && isTerminalCommandStatus(command.status)) {
         this.commands.delete(id);
         this.order.splice(cursor, 1);
         this.terminalCount -= 1;
@@ -162,6 +207,11 @@ export class CommandQueueImpl extends EventEmitter {
     return command.status;
   }
 
+  /**
+   * Re-queue a failed command back into `pending` state if in-flight capacity allows.
+   *
+   * @param id - Command identifier to retry.
+   */
   retry(id: string): void {
     const command = this.commands.get(id);
     if (!command) {
@@ -169,6 +219,9 @@ export class CommandQueueImpl extends EventEmitter {
     }
     if (command.status !== 'failed') {
       throw new Error(`Command ${id} is not in failed state`);
+    }
+    if (this.inFlightCount >= this.maxQueueSize) {
+      throw new Error(`Command queue is full (${this.maxQueueSize})`);
     }
 
     command.status = 'pending';
@@ -325,7 +378,17 @@ export class CommandQueue extends CommandQueueImpl {
     return results;
   }
 
+  /**
+   * Replace queue state from a persisted command array, deduplicating repeated
+   * command IDs, validating payload bounds, and evicting terminal entries above cap.
+   *
+   * @param commands - Serialized webhook commands to restore.
+   */
   importState(commands: WebhookCommand[]): void {
+    for (const command of commands) {
+      assertCommandPayloadWithinLimit(command.payload, this.maxPayloadBytes);
+    }
+
     this.commands.clear();
     this.order.length = 0;
     this.inFlightCount = 0;
@@ -334,23 +397,39 @@ export class CommandQueue extends CommandQueueImpl {
     let maxId = 0;
     for (const command of commands) {
       const entry = cloneCommand(command);
+      const previous = this.commands.get(entry.id);
+      if (previous !== undefined) {
+        if (isTerminalCommandStatus(previous.status)) {
+          this.terminalCount -= 1;
+        } else {
+          this.inFlightCount -= 1;
+        }
+        const existingIndex = this.order.indexOf(entry.id);
+        if (existingIndex !== -1) {
+          this.order.splice(existingIndex, 1);
+        }
+      }
+
       this.commands.set(entry.id, entry);
       this.order.push(entry.id);
-      if (entry.status === 'processed' || entry.status === 'failed') {
+      if (isTerminalCommandStatus(entry.status)) {
         this.terminalCount += 1;
       } else {
         this.inFlightCount += 1;
       }
 
-      // Extract numeric portion from command ID (e.g. "cmd-42" → 42)
-      const match = new RegExp(`^${COMMAND_ID_PREFIX}(\\d+)$`).exec(entry.id);
-      if (match && match[1]) {
-        const num = parseInt(match[1], 10);
+      // Extract numeric portion from command ID (e.g. "cmd-42" -> 42)
+      const match = COMMAND_ID_NUMERIC_PATTERN.exec(entry.id);
+      const numericPart = match?.at(1);
+      if (numericPart) {
+        const num = Number.parseInt(numericPart, 10);
         if (num > maxId) {
           maxId = num;
         }
       }
     }
+
+    this.evictTerminalBeyondCap();
 
     // Advance nextId past the highest existing command number
     if (maxId > 0) {
