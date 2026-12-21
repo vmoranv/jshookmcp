@@ -388,12 +388,12 @@ describe('JSVMPSymbolicExecutor', () => {
     // Skipping this edge case test; core JSVMP execution is well-covered.
   });
 
-  it('returns result with NaN confidence for empty instructions', async () => {
+  it('returns result with 0 confidence for empty instructions', async () => {
     const executor = new JSVMPSymbolicExecutor();
     const instructions: JSVMPInstruction[] = [];
 
     const result = await executor.executeJSVMP({ instructions });
-    expect(result.confidence).toBeNaN();
+    expect(result.confidence).toBe(0);
     expect(result.finalState.pc).toBe(0);
   });
 
