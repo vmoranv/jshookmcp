@@ -166,6 +166,17 @@ function typeName(typeCode: number): string {
   return `0x${typeCode.toString(16).padStart(2, '0')}`;
 }
 
+/** Maximum nested container (array/struct) recursion depth allowed during payload decode. */
+export const MAX_MOJO_DECODE_DEPTH = 32;
+
+/** Maximum total decoded fields/elements allowed per Mojo message to prevent amplification OOM. */
+export const MAX_MOJO_DECODED_NODES = 10_000;
+
+interface DecodeBudget {
+  depth: number;
+  nodesDecoded: number;
+}
+
 export interface MojoEncodeOptions {
   /**
    * Set the expects_response flag (header bit 0). Implies a v2 header so the
@@ -186,6 +197,14 @@ export interface MojoEncodeOptions {
 }
 
 export class MojoDecoder {
+  /**
+   * Decode a hex-encoded Mojo wire message with truncation, recursion-depth,
+   * and total-node budget protection.
+   *
+   * @param hex - Hex string representation of the raw Mojo payload.
+   * @param context - Optional interface/method decoding context.
+   * @returns Structured decoded header, fields, handle count, and summary.
+   */
   decodePayload(hex: string, context?: string | DecodeContext): DecodedPayload {
     const raw = this.cleanHex(hex);
     const bytes = Buffer.from(raw, 'hex');
@@ -198,6 +217,7 @@ export class MojoDecoder {
     const summaryParts: string[] = [];
     let cursor = header.headerSize;
     let actualHandles = 0;
+    const budget: DecodeBudget = { depth: 0, nodesDecoded: 0 };
 
     for (let index = 0; index < header.numFields; index += 1) {
       if (cursor >= bytes.length) {
@@ -205,8 +225,8 @@ export class MojoDecoder {
         break;
       }
 
-      const fieldName = fieldNames[index] ?? `field${index}`;
-      const decoded = this.decodeField(bytes, cursor, fieldName);
+      const fieldName = fieldNames.at(index) ?? `field${index}`;
+      const decoded = this.decodeField(bytes, cursor, fieldName, budget);
       fields[fieldName] = decoded.value;
       actualHandles += decoded.handles;
       cursor = decoded.cursor;
@@ -354,9 +374,48 @@ export class MojoDecoder {
     return { flagNames, expectsResponse, isResponse, isSync };
   }
 
-  private decodeField(bytes: Buffer, cursor: number, fieldName: string): DecodedField {
+  private consumeDecodeBudget(
+    budget: DecodeBudget,
+    bytes: Buffer,
+    fieldName: string,
+  ): DecodedField | null {
+    if (budget.depth > MAX_MOJO_DECODE_DEPTH) {
+      return {
+        value: null,
+        cursor: bytes.length,
+        handles: 0,
+        complete: false,
+        summary: `${fieldName} exceeded maximum decode depth (${MAX_MOJO_DECODE_DEPTH})`,
+      };
+    }
+    if (budget.nodesDecoded >= MAX_MOJO_DECODED_NODES) {
+      return {
+        value: null,
+        cursor: bytes.length,
+        handles: 0,
+        complete: false,
+        summary: `${fieldName} exceeded maximum decoded node budget (${MAX_MOJO_DECODED_NODES})`,
+      };
+    }
+    budget.nodesDecoded += 1;
+    return null;
+  }
+
+  private decodeField(
+    bytes: Buffer,
+    cursor: number,
+    fieldName: string,
+    budget: DecodeBudget,
+  ): DecodedField {
+    if (!this.hasBytes(bytes, cursor, 1)) {
+      return this.truncated(fieldName, 'field type', bytes);
+    }
+    const budgetStop = this.consumeDecodeBudget(budget, bytes, fieldName);
+    if (budgetStop) {
+      return budgetStop;
+    }
     const typeCode = this.readUInt8(bytes, cursor);
-    return this.decodeFieldValue(bytes, cursor + 1, typeCode, fieldName);
+    return this.decodeFieldValue(bytes, cursor + 1, typeCode, fieldName, budget, true);
   }
 
   private decodeFieldValue(
@@ -364,9 +423,20 @@ export class MojoDecoder {
     cursor: number,
     typeCode: number,
     fieldName: string,
+    budget: DecodeBudget,
+    alreadyCounted = false,
   ): DecodedField {
+    if (!alreadyCounted) {
+      const budgetStop = this.consumeDecodeBudget(budget, bytes, fieldName);
+      if (budgetStop) {
+        return budgetStop;
+      }
+    }
+
+    if (cursor >= bytes.length) {
+      return this.truncated(fieldName, typeName(typeCode), bytes);
+    }
     if (typeCode === FIELD_TYPE_BOOL) {
-      if (!this.hasBytes(bytes, cursor, 1)) return this.truncated(fieldName, 'bool', bytes);
       return {
         value: this.readUInt8(bytes, cursor) !== 0,
         cursor: cursor + 1,
@@ -374,7 +444,16 @@ export class MojoDecoder {
         complete: true,
       };
     }
+    return this.decodeCheckedValue(bytes, cursor, typeCode, fieldName, budget);
+  }
 
+  private decodeCheckedValue(
+    bytes: Buffer,
+    cursor: number,
+    typeCode: number,
+    fieldName: string,
+    budget: DecodeBudget,
+  ): DecodedField {
     if (typeCode === FIELD_TYPE_INT16) {
       if (!this.hasBytes(bytes, cursor, 2)) return this.truncated(fieldName, 'int16', bytes);
       return { value: bytes.readInt16LE(cursor), cursor: cursor + 2, handles: 0, complete: true };
@@ -430,11 +509,11 @@ export class MojoDecoder {
     }
 
     if (typeCode === FIELD_TYPE_ARRAY) {
-      return this.decodeArray(bytes, cursor, fieldName);
+      return this.decodeArray(bytes, cursor, fieldName, budget);
     }
 
     if (typeCode === FIELD_TYPE_STRUCT) {
-      return this.decodeStruct(bytes, cursor, fieldName);
+      return this.decodeStruct(bytes, cursor, fieldName, budget);
     }
 
     if (HANDLE_LIKE_TYPES.has(typeCode)) {
@@ -450,10 +529,9 @@ export class MojoDecoder {
       };
     }
 
-    const skip = cursor < bytes.length ? 1 : 0;
     return {
-      value: { unknownType: typeCode, skippedBytes: skip },
-      cursor: cursor + skip,
+      value: { unknownType: typeCode, skippedBytes: 1 },
+      cursor: cursor + 1,
       handles: 0,
       complete: true,
       summary: `unknown field type 0x${typeCode.toString(16).padStart(2, '0')}`,
@@ -489,8 +567,22 @@ export class MojoDecoder {
     };
   }
 
-  private decodeArray(bytes: Buffer, cursor: number, fieldName: string): DecodedField {
+  private decodeArray(
+    bytes: Buffer,
+    cursor: number,
+    fieldName: string,
+    budget: DecodeBudget,
+  ): DecodedField {
     if (!this.hasBytes(bytes, cursor, 3)) return this.truncated(fieldName, 'array header', bytes);
+    if (budget.depth + 1 > MAX_MOJO_DECODE_DEPTH) {
+      return {
+        value: [],
+        cursor: bytes.length,
+        handles: 0,
+        complete: false,
+        summary: `${fieldName} exceeded maximum decode depth (${MAX_MOJO_DECODE_DEPTH})`,
+      };
+    }
     const elementType = this.readUInt8(bytes, cursor);
     const count = this.readUInt16LE(bytes, cursor + 1);
     cursor += 3;
@@ -498,21 +590,49 @@ export class MojoDecoder {
     const values: unknown[] = [];
     let handles = 0;
     const summaries: string[] = [];
-    for (let i = 0; i < count; i += 1) {
-      const decoded = this.decodeFieldValue(bytes, cursor, elementType, `${fieldName}[${i}]`);
-      values.push(decoded.value);
-      handles += decoded.handles;
-      cursor = decoded.cursor;
-      if (decoded.summary) summaries.push(decoded.summary);
-      if (!decoded.complete) {
-        return {
-          value: values,
+    budget.depth += 1;
+    try {
+      for (let i = 0; i < count; i += 1) {
+        if (cursor >= bytes.length) {
+          const truncatedElem = this.truncated(`${fieldName}[${i}]`, typeName(elementType), bytes);
+          if (truncatedElem.summary) summaries.push(truncatedElem.summary);
+          return {
+            value: values,
+            cursor,
+            handles,
+            complete: false,
+            summary: summaries.join('; ') || truncatedElem.summary,
+          };
+        }
+        const decoded = this.decodeFieldValue(
+          bytes,
           cursor,
-          handles,
-          complete: false,
-          summary: summaries.join('; ') || decoded.summary,
-        };
+          elementType,
+          `${fieldName}[${i}]`,
+          budget,
+        );
+        if (!decoded.complete) {
+          if (decoded.value !== null) {
+            values.push(decoded.value);
+          }
+          handles += decoded.handles;
+          cursor = decoded.cursor;
+          if (decoded.summary) summaries.push(decoded.summary);
+          return {
+            value: values,
+            cursor,
+            handles,
+            complete: false,
+            summary: summaries.join('; ') || decoded.summary,
+          };
+        }
+        values.push(decoded.value);
+        handles += decoded.handles;
+        cursor = decoded.cursor;
+        if (decoded.summary) summaries.push(decoded.summary);
       }
+    } finally {
+      budget.depth -= 1;
     }
 
     return {
@@ -524,29 +644,65 @@ export class MojoDecoder {
     };
   }
 
-  private decodeStruct(bytes: Buffer, cursor: number, fieldName: string): DecodedField {
+  private decodeStruct(
+    bytes: Buffer,
+    cursor: number,
+    fieldName: string,
+    budget: DecodeBudget,
+  ): DecodedField {
     if (!this.hasBytes(bytes, cursor, 1)) return this.truncated(fieldName, 'struct header', bytes);
+    if (budget.depth + 1 > MAX_MOJO_DECODE_DEPTH) {
+      return {
+        value: {},
+        cursor: bytes.length,
+        handles: 0,
+        complete: false,
+        summary: `${fieldName} exceeded maximum decode depth (${MAX_MOJO_DECODE_DEPTH})`,
+      };
+    }
     const count = this.readUInt8(bytes, cursor);
     cursor += 1;
 
     const values: Record<string, unknown> = {};
     let handles = 0;
     const summaries: string[] = [];
-    for (let i = 0; i < count; i += 1) {
-      const decoded = this.decodeField(bytes, cursor, `${fieldName}.${i}`);
-      values[`field${i}`] = decoded.value;
-      handles += decoded.handles;
-      cursor = decoded.cursor;
-      if (decoded.summary) summaries.push(decoded.summary);
-      if (!decoded.complete) {
-        return {
-          value: values,
-          cursor,
-          handles,
-          complete: false,
-          summary: summaries.join('; ') || decoded.summary,
-        };
+    budget.depth += 1;
+    try {
+      for (let i = 0; i < count; i += 1) {
+        if (cursor >= bytes.length) {
+          const truncatedField = this.truncated(`${fieldName}.${i}`, 'field type', bytes);
+          if (truncatedField.summary) summaries.push(truncatedField.summary);
+          return {
+            value: values,
+            cursor,
+            handles,
+            complete: false,
+            summary: summaries.join('; ') || truncatedField.summary,
+          };
+        }
+        const decoded = this.decodeField(bytes, cursor, `${fieldName}.${i}`, budget);
+        if (!decoded.complete) {
+          if (decoded.value !== null) {
+            Reflect.set(values, `field${i}`, decoded.value);
+          }
+          handles += decoded.handles;
+          cursor = decoded.cursor;
+          if (decoded.summary) summaries.push(decoded.summary);
+          return {
+            value: values,
+            cursor,
+            handles,
+            complete: false,
+            summary: summaries.join('; ') || decoded.summary,
+          };
+        }
+        Reflect.set(values, `field${i}`, decoded.value);
+        handles += decoded.handles;
+        cursor = decoded.cursor;
+        if (decoded.summary) summaries.push(decoded.summary);
       }
+    } finally {
+      budget.depth -= 1;
     }
 
     return {
