@@ -1241,7 +1241,7 @@ describe('MCPServer', () => {
     const response = await server.executeToolWithTracking('page_wait_for_selector', args);
     expect(JSON.parse(response.content[0].text)._tabContext).toEqual({
       url: TEST_URLS.b,
-      title: '',
+      title: 'B',
       tabIndex: 2,
       pageId,
     });
