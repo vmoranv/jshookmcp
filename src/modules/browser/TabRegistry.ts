@@ -15,12 +15,6 @@ import { logger } from '@utils/logger';
 
 const TITLE_READ_TIMEOUT_MS = 500;
 
-interface PendingTitleConfirmation {
-  url: string;
-  previousTitle: string;
-  retried: boolean;
-}
-
 export interface TabDescriptor<PageLike = unknown> {
   pageId: string;
   index: number;
@@ -53,7 +47,6 @@ export class TabRegistry<PageLike = unknown> {
   private pageIdByHandle = new WeakMap<object, string>();
   private tabsById = new Map<string, { page: PageLike; meta: PageMeta; stale: boolean }>();
   private pendingTitleReads = new WeakMap<object, Promise<string>>();
-  private pendingTitleConfirmations = new WeakMap<object, PendingTitleConfirmation>();
   private aliasToPageId = new Map<string, string>();
   private currentPageId: string | null = null;
   private sharedContext = new Map<string, unknown>();
@@ -287,18 +280,10 @@ export class TabRegistry<PageLike = unknown> {
       return;
     }
 
-    const previousTitle = entry.meta.title;
-    const urlChanged = url !== entry.meta.url;
-    if (urlChanged) {
-      this.pendingTitleConfirmations.set(handle, {
-        url,
-        previousTitle,
-        retried: false,
-      });
+    if (url !== entry.meta.url) {
       entry.meta = { ...entry.meta, url, title: '' };
     }
     if (typeof page.title !== 'function') {
-      this.pendingTitleConfirmations.delete(handle);
       return;
     }
     if (this.pendingTitleReads.has(handle)) return;
@@ -321,37 +306,13 @@ export class TabRegistry<PageLike = unknown> {
     } catch (error) {
       logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
       entry.meta = { ...entry.meta, url: '', title: '' };
-      this.pendingTitleConfirmations.delete(handle);
       return;
     }
     if (currentUrl !== url) {
-      const priorConfirmation = this.pendingTitleConfirmations.get(handle);
       entry.meta = { ...entry.meta, url: currentUrl, title: '' };
-      this.pendingTitleConfirmations.set(handle, {
-        url: currentUrl,
-        previousTitle: priorConfirmation?.previousTitle ?? previousTitle,
-        retried: false,
-      });
-      return;
-    }
-
-    const confirmation = this.pendingTitleConfirmations.get(handle);
-    if (
-      confirmation &&
-      confirmation.url === url &&
-      confirmation.previousTitle &&
-      title === confirmation.previousTitle &&
-      !confirmation.retried
-    ) {
-      // Preserve the live document title so SPA route transitions with an unchanged
-      // <title> never wipe entry.meta.title to '', while keeping confirmation active
-      // for one additional refresh in case an async framework updates <title> next.
-      entry.meta = { ...entry.meta, title };
-      confirmation.retried = true;
       return;
     }
     entry.meta = { ...entry.meta, title };
-    this.pendingTitleConfirmations.delete(handle);
   }
 
   /**
