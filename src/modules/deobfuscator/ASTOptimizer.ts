@@ -29,6 +29,36 @@ function isSafeConstantLiteral(node: t.Node): node is t.Expression {
   );
 }
 
+/**
+ * Build a Babel numeric expression node for `value`, avoiding invalid negative
+ * `NumericLiteral` nodes and preserving `-0` / non-finite expressions.
+ *
+ * @param value - Folded numeric value.
+ * @returns Safe numeric AST node, or `null` when the expression must not be folded.
+ */
+function toSafeNumericNode(value: number): t.Expression | null {
+  if (!Number.isFinite(value) || Object.is(value, -0)) {
+    return null;
+  }
+  if (value < 0) {
+    return t.unaryExpression('-', t.numericLiteral(-value));
+  }
+  return t.numericLiteral(value);
+}
+
+/**
+ * Return `true` when `path` is the callee of a `CallExpression` or `NewExpression`.
+ *
+ * @param path - Identifier path being considered for scalar replacement.
+ * @returns `true` if replacing with a literal would produce invalid call syntax.
+ */
+function isCallCallee(path: NodePath<t.Identifier>): boolean {
+  const parent = path.parentPath;
+  return (
+    (parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === path.node
+  );
+}
+
 export class ASTOptimizer {
   optimize(
     code: string,
@@ -45,30 +75,38 @@ export class ASTOptimizer {
 
       for (let i = 0; i < AST_OPT_PASSES; i++) {
         logger.debug(`AST optimization pass ${i + 1}`);
+        let passChanged = false;
 
-        this.constantFolding(ast);
+        if (this.constantFolding(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
 
-        this.constantPropagation(ast);
+        if (this.constantPropagation(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
 
-        this.deadCodeElimination(ast);
+        if (this.deadCodeElimination(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
 
-        this.expressionSimplification(ast);
+        if (this.expressionSimplification(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
 
-        this.variableInlining(ast);
+        if (this.variableInlining(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
 
-        this.objectPropertyUnfolding(ast);
+        if (this.objectPropertyUnfolding(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
 
-        this.computedPropertyResolution(ast);
+        if (this.computedPropertyResolution(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
 
-        this.sequenceExpressionExpansion(ast);
+        if (this.sequenceExpressionExpansion(ast)) passChanged = true;
         options?.onProgress?.(++currentStep, totalSteps);
+
+        if (!passChanged) {
+          if (currentStep < totalSteps) {
+            options?.onProgress?.(totalSteps, totalSteps);
+          }
+          break;
+        }
       }
 
       const output = generate(ast, {
@@ -83,7 +121,8 @@ export class ASTOptimizer {
     }
   }
 
-  private constantFolding(ast: t.File): void {
+  private constantFolding(ast: t.File): boolean {
+    let changed = false;
     traverse(ast, {
       BinaryExpression(path) {
         const { left, right, operator } = path.node;
@@ -114,17 +153,18 @@ export class ASTOptimizer {
               return;
           }
 
-          // `numericLiteral(Infinity | -0)` would emit the bare `Infinity`
-          // identifier (shadowable) or lose `-0`; leave those expressions alone.
-          if (!Number.isFinite(result) || Object.is(result, -0)) {
+          const folded = toSafeNumericNode(result);
+          if (!folded) {
             return;
           }
 
-          path.replaceWith(t.numericLiteral(result));
+          path.replaceWith(folded);
+          changed = true;
         }
 
         if (t.isStringLiteral(left) && t.isStringLiteral(right) && operator === '+') {
           path.replaceWith(t.stringLiteral(left.value + right.value));
+          changed = true;
         }
       },
 
@@ -132,27 +172,30 @@ export class ASTOptimizer {
         const { argument, operator } = path.node;
 
         if (t.isNumericLiteral(argument)) {
-          if (operator === '-') {
-            path.replaceWith(t.numericLiteral(-argument.value));
-          } else if (operator === '+') {
+          if (operator === '+') {
             path.replaceWith(t.numericLiteral(argument.value));
+            changed = true;
           } else if (operator === '!') {
             path.replaceWith(t.booleanLiteral(!argument.value));
+            changed = true;
           }
         }
 
         if (t.isBooleanLiteral(argument) && operator === '!') {
           path.replaceWith(t.booleanLiteral(!argument.value));
+          changed = true;
         }
       },
     });
+    return changed;
   }
 
-  private constantPropagation(ast: t.File): void {
+  private constantPropagation(ast: t.File): boolean {
     // Keyed by the binding's identifier node (not the name) so same-named
     // variables in sibling scopes never conflate, and only bindings that are
     // never reassigned (`binding.constant`) qualify as constants.
     const constants = new Map<t.Identifier, t.Expression>();
+    let changed = false;
 
     traverse(ast, {
       VariableDeclarator(path) {
@@ -167,16 +210,7 @@ export class ASTOptimizer {
       },
 
       Identifier(path) {
-        if (!path.isReferencedIdentifier()) {
-          return;
-        }
-        // Replacing a callee with a scalar (`const f = 1; f()`) produces
-        // unparseable `1()`; leave call/new targets alone.
-        const parent = path.parentPath;
-        if (
-          (parent.isCallExpression() || parent.isNewExpression()) &&
-          parent.node.callee === path.node
-        ) {
+        if (!path.isReferencedIdentifier() || isCallCallee(path)) {
           return;
         }
         const binding = path.scope.getBinding(path.node.name);
@@ -184,13 +218,16 @@ export class ASTOptimizer {
           const constant = constants.get(binding.identifier);
           if (constant) {
             (path as unknown as NodePath<t.Node>).replaceWith(t.cloneNode(constant));
+            changed = true;
           }
         }
       },
     });
+    return changed;
   }
 
-  private deadCodeElimination(ast: t.File): void {
+  private deadCodeElimination(ast: t.File): boolean {
+    let changed = false;
     traverse(ast, {
       IfStatement(path) {
         const { test, consequent, alternate } = path.node;
@@ -205,6 +242,7 @@ export class ASTOptimizer {
               path.remove();
             }
           }
+          changed = true;
         }
       },
 
@@ -213,6 +251,7 @@ export class ASTOptimizer {
 
         if (t.isBooleanLiteral(test)) {
           path.replaceWith(test.value ? consequent : alternate);
+          changed = true;
         }
       },
 
@@ -222,15 +261,19 @@ export class ASTOptimizer {
         if (t.isBooleanLiteral(left)) {
           if (operator === '&&') {
             path.replaceWith(left.value ? right : left);
+            changed = true;
           } else if (operator === '||') {
             path.replaceWith(left.value ? left : right);
+            changed = true;
           }
         }
       },
     });
+    return changed;
   }
 
-  private expressionSimplification(ast: t.File): void {
+  private expressionSimplification(ast: t.File): boolean {
+    let changed = false;
     traverse(ast, {
       BinaryExpression(path) {
         const { left, right, operator } = path.node;
@@ -243,14 +286,13 @@ export class ASTOptimizer {
 
         if (operator === '+' && t.isNumericLiteral(right) && right.value === 0) {
           path.replaceWith(left);
-        }
-
-        if (operator === '*' && t.isNumericLiteral(right) && right.value === 1) {
+          changed = true;
+        } else if (operator === '*' && t.isNumericLiteral(right) && right.value === 1) {
           path.replaceWith(left);
-        }
-
-        if (operator === '*' && t.isNumericLiteral(right) && right.value === 0) {
+          changed = true;
+        } else if (operator === '*' && t.isNumericLiteral(right) && right.value === 0) {
           path.replaceWith(t.numericLiteral(0));
+          changed = true;
         }
       },
 
@@ -264,16 +306,19 @@ export class ASTOptimizer {
             return;
           }
           path.replaceWith(t.callExpression(t.identifier('Boolean'), [argument.argument]));
+          changed = true;
         }
       },
     });
+    return changed;
   }
 
-  private variableInlining(ast: t.File): void {
+  private variableInlining(ast: t.File): boolean {
     // Scope-aware: keyed by binding identifier so same-named variables in
     // sibling scopes get independent usage counts, and reassigned bindings
     // (`binding.constant === false`) are never inlined.
     const inlineCandidates = new Map<t.Identifier, { value: t.Expression; usageCount: number }>();
+    let changed = false;
 
     traverse(ast, {
       VariableDeclarator(path) {
@@ -303,7 +348,7 @@ export class ASTOptimizer {
 
     traverse(ast, {
       Identifier(path) {
-        if (!path.isReferencedIdentifier()) {
+        if (!path.isReferencedIdentifier() || isCallCallee(path)) {
           return;
         }
         const binding = path.scope.getBinding(path.node.name);
@@ -311,13 +356,16 @@ export class ASTOptimizer {
           const candidate = inlineCandidates.get(binding.identifier);
           if (candidate && candidate.usageCount <= MAX_USAGE_COUNT) {
             (path as unknown as NodePath<t.Node>).replaceWith(t.cloneNode(candidate.value));
+            changed = true;
           }
         }
       },
     });
+    return changed;
   }
 
-  private objectPropertyUnfolding(ast: t.File): void {
+  private objectPropertyUnfolding(ast: t.File): boolean {
+    let changed = false;
     traverse(ast, {
       MemberExpression(path) {
         const { object, property, computed } = path.node;
@@ -325,13 +373,16 @@ export class ASTOptimizer {
         if (computed && t.isStringLiteral(property)) {
           if (DUPLICATE_IDENTIFIER_PATTERN.test(property.value)) {
             path.replaceWith(t.memberExpression(object, t.identifier(property.value), false));
+            changed = true;
           }
         }
       },
     });
+    return changed;
   }
 
-  private computedPropertyResolution(ast: t.File): void {
+  private computedPropertyResolution(ast: t.File): boolean {
+    let changed = false;
     traverse(ast, {
       ObjectProperty(path) {
         const { key, computed } = path.node;
@@ -345,19 +396,24 @@ export class ASTOptimizer {
           if (DUPLICATE_IDENTIFIER_PATTERN.test(key.value)) {
             (path.node as t.ObjectProperty).computed = false;
             (path.node as t.ObjectProperty).key = t.identifier(key.value);
+            changed = true;
           }
         }
       },
     });
+    return changed;
   }
 
-  private sequenceExpressionExpansion(ast: t.File): void {
+  private sequenceExpressionExpansion(ast: t.File): boolean {
+    let changed = false;
     traverse(ast, {
       SequenceExpression(path: NodePath<t.SequenceExpression>) {
         const { expressions } = path.node;
 
         if (expressions.length === 1 && expressions[0]) {
           path.replaceWith(expressions[0]);
+          changed = true;
+          return;
         }
 
         if (path.parentPath.isExpressionStatement()) {
@@ -377,8 +433,10 @@ export class ASTOptimizer {
           }
           const statements = expressions.map((expr: t.Expression) => t.expressionStatement(expr));
           path.parentPath.replaceWithMultiple(statements);
+          changed = true;
         }
       },
     });
+    return changed;
   }
 }
