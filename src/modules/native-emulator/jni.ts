@@ -149,6 +149,8 @@ const STUB_BASE = 0x6010_0000; // unique guest addr per implemented function stu
 const VM_PTR_ADDR = 0x6002_0000; // holds the invoke-table base (what JavaVM* points at)
 const VM_TABLE_ADDR = 0x6002_0100; // JNIInvokeInterface table base
 const VM_STUB_BASE = 0x6012_0000;
+const JNI_GUEST_BUF_BASE = 0x6200_0000; // isolated from TLS_BASE (0x7000_0000) and IMPORT_STUB_BASE (0x6800_0000)
+const JNI_GUEST_BUF_CEIL = 0x6800_0000;
 
 // Host-side handle space (opaque jobject/jclass/jstring/jarray values).
 const HANDLE_BASE = 0x7000_0000;
@@ -301,6 +303,7 @@ export class JniEnvironment {
     // Clear handle table (releases all jclass/jstring/jbyteArray/jmethodID/jfieldID)
     this.handles.clear();
     this.handleBump = HANDLE_BASE;
+    this.guestBufBump = JNI_GUEST_BUF_BASE;
 
     // Clear class registry
     this.classes.clear();
@@ -998,11 +1001,20 @@ export class JniEnvironment {
 
   // ── Guest memory helpers ──
 
-  /** Map a fresh guest buffer, copy bytes in, return its address. */
+  private guestBufBump = JNI_GUEST_BUF_BASE;
+
+  /** Map a fresh guest buffer inside [JNI_GUEST_BUF_BASE, JNI_GUEST_BUF_CEIL), copy bytes in, return its address. */
   private allocGuestBuffer(bytes: Uint8Array): number {
-    const addr = this.handleBump;
-    this.handleBump += Math.max(POINTER_SIZE, bytes.length + 8);
-    this.engine.mapMemory(addr, Math.max(POINTER_SIZE, bytes.length + 8));
+    const rawSize = Math.max(POINTER_SIZE, bytes.length + 8);
+    const alignedSize = Math.ceil(rawSize / 16) * 16;
+    const addr = this.guestBufBump;
+    if (addr + alignedSize > JNI_GUEST_BUF_CEIL) {
+      throw new Error(
+        `JNI guest buffer arena exhausted: cannot allocate ${alignedSize} bytes (addr=0x${addr.toString(16)}, ceil=0x${JNI_GUEST_BUF_CEIL.toString(16)})`,
+      );
+    }
+    this.engine.mapMemory(addr, alignedSize);
+    this.guestBufBump = addr + alignedSize;
     if (bytes.length > 0) this.engine.writeCode(addr, bytes);
     return addr;
   }

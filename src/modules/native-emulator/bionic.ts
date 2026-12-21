@@ -64,8 +64,14 @@ export type {
  * anti-tamper code (RootBeer's exists()/fopen, Frida-server path probes) asks. An
  * empty/absent `files` map means a clean device: every fopen returns NULL.
  */
-/** Bump-allocator heap base — distinct from typical code/data vaddrs. */
-const HEAP_BASE = 0x41000000;
+/**
+ * Dedicated Bionic libc bump-allocator arena [0x4800_0000, 0x5000_0000) —
+ * strictly isolated from NativeEmulator guest heap [0x4000_0000, 0x4800_0000),
+ * Android syscall mmap [0x5000_0000, 0x6000_0000), and TLS [0x7000_0000, 0x7000_2000).
+ */
+export const BIONIC_HEAP_BASE = 0x4800_0000;
+export const BIONIC_HEAP_MAX_SPAN = 0x0800_0000; // 128 MiB
+const HEAP_BASE = BIONIC_HEAP_BASE;
 /** Allocation granularity (bytes); keeps returned pointers naturally aligned. */
 const HEAP_ALIGN = 16;
 
@@ -108,12 +114,26 @@ function createBumpAllocator(
   heapBase: number,
 ): { malloc(ctx: HostContext): bigint; free(ctx: HostContext): void } {
   let bump = heapBase;
+  const heapCeil = heapBase + BIONIC_HEAP_MAX_SPAN;
   return {
     malloc: (ctx: HostContext): bigint => {
       const size = Number(ctx.x(0));
-      const roundedSize = Math.max(HEAP_ALIGN, (size + HEAP_ALIGN - 1) & ~(HEAP_ALIGN - 1));
+      if (!Number.isFinite(size) || size < 0 || size > BIONIC_HEAP_MAX_SPAN) {
+        return 0n;
+      }
+      const roundedSize = Math.max(
+        HEAP_ALIGN,
+        Math.ceil(Math.trunc(size) / HEAP_ALIGN) * HEAP_ALIGN,
+      );
       const ptr = Math.ceil(bump / HEAP_ALIGN) * HEAP_ALIGN;
-      engine.mapMemory(ptr, roundedSize);
+      if (ptr + roundedSize > heapCeil) {
+        return 0n;
+      }
+      try {
+        engine.mapMemory(ptr, roundedSize);
+      } catch {
+        return 0n;
+      }
       bump = ptr + roundedSize;
       return BigInt(ptr);
     },
@@ -148,14 +168,25 @@ export function createBionicLibrary(
   options: BionicOptions = {},
 ): BionicLibrary {
   const lib = new BionicLibrary();
-  let bump = options.heapBase ?? HEAP_BASE;
+  const initialHeapBase = options.heapBase ?? HEAP_BASE;
+  const heapCeil = initialHeapBase + BIONIC_HEAP_MAX_SPAN;
+  let bump = initialHeapBase;
   // Track allocation sizes so realloc can copy the old contents forward.
   const sizes = new Map<number, number>();
 
   const allocAligned = (size: number, alignment: number): number => {
+    if (!Number.isFinite(size) || size < 0 || size > BIONIC_HEAP_MAX_SPAN) {
+      throw new RangeError(`Bionic heap allocation out of bounds: ${size} bytes`);
+    }
     const normalizedSize = Math.max(0, Math.trunc(size));
     const rounded = Math.max(HEAP_ALIGN, Math.ceil(normalizedSize / HEAP_ALIGN) * HEAP_ALIGN);
-    const ptr = Math.ceil(bump / alignment) * alignment;
+    const safeAlign = Math.max(HEAP_ALIGN, Math.trunc(alignment) || HEAP_ALIGN);
+    const ptr = Math.ceil(bump / safeAlign) * safeAlign;
+    if (ptr + rounded > heapCeil) {
+      throw new Error(
+        `Bionic libc heap exhausted: cannot allocate ${rounded} bytes (bump=0x${ptr.toString(16)}, ceil=0x${heapCeil.toString(16)})`,
+      );
+    }
     engine.mapMemory(ptr, rounded);
     bump = ptr + rounded;
     sizes.set(ptr, normalizedSize);

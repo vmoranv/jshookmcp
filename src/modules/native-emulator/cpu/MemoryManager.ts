@@ -16,11 +16,16 @@ interface MappedRegion {
 
 export type ReadHook = (address: number, length: number) => Uint8Array | null;
 
+/** Default per-emulator guest physical memory allocation budget (256 MiB). */
+const DEFAULT_MAX_MAPPED_MEMORY_BYTES = 256 * 1024 * 1024;
+
 export class MemoryManager {
   private readonly regions: MappedRegion[] = [];
   private readonly regionsByBase: MappedRegion[] = [];
   private lastRegion: MappedRegion | undefined;
   private regionFastPathSafe = true;
+  private totalMappedBytes = 0;
+  private readonly maxMappedBytes: number;
   /** Exported dynamic symbols (name → vaddr), populated by loadElf. */
   private readonly symbols = new Map<string, number>();
   /** Optional read hook for shadow memory. If returns non-null, use shadow data. */
@@ -32,7 +37,25 @@ export class MemoryManager {
    */
   private readonly writeProtectRegions: { base: number; size: number }[] = [];
 
+  constructor(maxMappedBytes = DEFAULT_MAX_MAPPED_MEMORY_BYTES) {
+    this.maxMappedBytes = maxMappedBytes;
+  }
+
   // ── Memory region management ──
+
+  /**
+   * Release all mapped regions, symbols, hooks, and write protections and restore initial allocator state.
+   */
+  reset(): void {
+    this.regions.length = 0;
+    this.regionsByBase.length = 0;
+    this.lastRegion = undefined;
+    this.regionFastPathSafe = true;
+    this.totalMappedBytes = 0;
+    this.readHook = null;
+    this.clearWriteProtect();
+    this.clearSymbols();
+  }
 
   /**
    * Map a zero-filled region of guest memory.
@@ -40,6 +63,7 @@ export class MemoryManager {
    * @param size - Size in bytes
    */
   mapMemory(address: number, size: number): void {
+    this.ensureBudget(size);
     this.addRegion({ base: address, size, data: new Uint8Array(size) });
   }
 
@@ -54,11 +78,24 @@ export class MemoryManager {
     region.data.set(bytes, address - region.base);
   }
 
+  private ensureBudget(additionalBytes: number): void {
+    if (!Number.isFinite(additionalBytes) || additionalBytes < 0) {
+      throw new RangeError(`Invalid guest memory mapping size: ${additionalBytes}`);
+    }
+    if (this.totalMappedBytes + additionalBytes > this.maxMappedBytes) {
+      throw new Error(
+        `Emulator memory budget exceeded: cannot map ${additionalBytes} bytes ` +
+          `(mapped=${this.totalMappedBytes}, limit=${this.maxMappedBytes})`,
+      );
+    }
+  }
+
   /**
    * Add a pre-allocated region to the memory map.
    * @param region - Region to add
    */
   addRegion(region: MappedRegion): void {
+    this.ensureBudget(region.size);
     if (
       this.regionFastPathSafe &&
       this.regions.some((existing) => regionsOverlap(existing, region.base, region.size))
@@ -68,6 +105,7 @@ export class MemoryManager {
       this.regionsByBase.length = 0;
     }
     this.regions.push(region);
+    this.totalMappedBytes += region.size;
     if (this.regionFastPathSafe) insertRegionByBase(this.regionsByBase, region);
   }
 

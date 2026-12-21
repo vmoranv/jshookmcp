@@ -113,12 +113,21 @@ export const SYSCALL_NAMES: Readonly<Record<number, SyscallMeta>> = {
   [NR_GETRANDOM]: { name: 'getrandom', params: ['buf', 'len', 'flags'] },
 };
 
-/** mmap hint base for MAP_ANONYMOUS allocations the emulator backs on demand. */
-const MMAP_BASE = 0x5000_0000;
+/**
+ * Isolated mmap arena [0x5000_0000, 0x6000_0000) — strictly disjoint from
+ * NativeEmulator guest heap [0x4000_0000, 0x4800_0000), Bionic libc heap
+ * [0x4800_0000, 0x5000_0000), and JNI tables [0x6000_0000, 0x6800_0000).
+ */
+export const MMAP_ARENA_BASE = 0x5000_0000;
+export const MMAP_ARENA_CEIL = 0x6000_0000;
+/** Single-call byte ceiling for `getrandom(2)` to prevent multi-GB host allocations. */
+export const MAX_GETRANDOM_CALL_BYTES = 1024 * 1024;
 const MMAP_ALIGN = getReverseEngineeringConfig().nativeEmulator.guestPageSizeBytes;
 /** First fd handed out by openat (0/1/2 reserved for stdio). */
 const FD_BASE = 3;
 const ENOENT = -2; // negative errno, as the raw kernel ABI returns.
+const ENOMEM = -12n;
+const EINVAL = -22n;
 
 export function installAndroidSyscalls(engine: CpuEngine, opts: AndroidSyscallOptions = {}): void {
   const pid = opts.pid ?? 10000;
@@ -165,15 +174,22 @@ export function installAndroidSyscalls(engine: CpuEngine, opts: AndroidSyscallOp
   // close(fd): always succeeds in the emulator.
   engine.registerSyscall(NR_CLOSE, () => 0n);
 
-  // mmap(addr, length, prot, flags, fd, offset): page-aligned anonymous bump.
-  let mmapBump = MMAP_BASE;
+  // mmap(addr, length, prot, flags, fd, offset): page-aligned anonymous bump within [MMAP_ARENA_BASE, MMAP_ARENA_CEIL).
+  let mmapBump = MMAP_ARENA_BASE;
   engine.registerSyscall(NR_MMAP, (ctx: SyscallContext) => {
     const length = Number(ctx.x(1));
     // length == 0 (or garbage) is EINVAL, not a page-sized mapping.
-    if (!Number.isFinite(length) || length <= 0) return -22n;
+    if (!Number.isFinite(length) || length <= 0) return EINVAL;
     const rounded = Math.max(MMAP_ALIGN, Math.ceil(length / MMAP_ALIGN) * MMAP_ALIGN);
     const addr = mmapBump;
-    engine.mapMemory(addr, rounded);
+    if (addr + rounded > MMAP_ARENA_CEIL) {
+      return ENOMEM;
+    }
+    try {
+      engine.mapMemory(addr, rounded);
+    } catch {
+      return ENOMEM;
+    }
     mmapBump += rounded;
     return BigInt(addr);
   });
@@ -195,14 +211,17 @@ export function installAndroidSyscalls(engine: CpuEngine, opts: AndroidSyscallOp
   engine.registerSyscall(NR_RT_SIGPROCMASK, () => 0n);
   engine.registerSyscall(NR_SET_TID_ADDRESS, () => BigInt(opts.tid ?? pid));
 
-  // getrandom(buf, buflen, flags): fill the guest buffer, return bytes written.
-  // Defaults to a deterministic PRNG so emulated crypto is reproducible; a
-  // caller can inject real entropy via onGetrandom.
+  // getrandom(buf, buflen, flags): fill up to MAX_GETRANDOM_CALL_BYTES per call, return bytes written.
+  // Linux getrandom(2) legally returns partial fills on large requests; bounding
+  // prevents a malicious/corrupt x1 (e.g. 1 GiB) from triggering synchronous host OOM.
   engine.registerSyscall(NR_GETRANDOM, (ctx: SyscallContext) => {
     const buf = Number(ctx.x(0));
     const len = Number(ctx.x(1));
-    const bytes = opts.onGetrandom?.(len) ?? deterministicRandom(len);
-    const n = Math.min(bytes.length, len);
+    if (!Number.isFinite(len) || len < 0) return EINVAL;
+    if (len === 0) return 0n;
+    const boundedLen = Math.min(Math.trunc(len), MAX_GETRANDOM_CALL_BYTES);
+    const bytes = opts.onGetrandom?.(boundedLen) ?? deterministicRandom(boundedLen);
+    const n = Math.min(bytes.length, boundedLen);
     if (n > 0) ctx.write(buf, bytes.subarray(0, n));
     return BigInt(n);
   });

@@ -120,6 +120,8 @@ const IMPORT_STUB_SIZE = 0x100000;
  */
 const TLS_BASE = 0x7000_0000;
 const TLS_SIZE = 0x2000; // 8 KB — covers obfuscated SOs that stash pointers at large TLS offsets (e.g. frame-table ptr @ +0x1768)
+/** Maximum inter-segment gap in a bias=0 ELF that loadElf eagerly zero-fills (larger sparse gaps stay unmapped to prevent multi-GB OOM). */
+export const MAX_ELF_GAP_ZERO_FILL_BYTES = 4 * 1024 * 1024;
 
 type HostSymbolResolver = GuestSymbolResolver<HostFunction>;
 
@@ -332,11 +334,9 @@ export class CpuEngine implements ExecutionContext {
    *   https://dl.acm.org/doi/10.1145/3611018
    */
   dispose(): void {
-    // Clear all memory regions (releases backing buffers)
-    this.memory['regions'].length = 0;
-    this.memory['regionsByBase'].length = 0;
-    this.memory['lastRegion'] = undefined;
-    this.memory.clearSymbols();
+    // Clear all memory regions, readHook, write-protections, symbols, and budget counters
+    this.memory.reset();
+    this.shadows.clear();
 
     // Reset register file to zero state
     for (let i = 0; i < 31; i++) {
@@ -358,11 +358,18 @@ export class CpuEngine implements ExecutionContext {
     // Clear instruction hooks
     this.instructionHooks.length = 0;
 
-    // Clear diagnostic logs
+    // Clear diagnostic logs and host-saved register state
     this.constructorFaults.length = 0;
     this.unresolvedImportDiagnostics.length = 0;
+    this.nullCallPatches.length = 0;
+    this.pacMismatchLog.length = 0;
+    this.regSnapshots.clear();
+    this.regSnapHandle = 1;
+    this.persistRegs.clear();
 
-    // Reset allocator state
+    // Reset allocator & segment bounds state
+    this.textStart = -1;
+    this.textEnd = 0;
     this.stackTop = 0;
     this.tlsBase = 0;
     this.importStubBump = IMPORT_STUB_BASE;
@@ -381,7 +388,7 @@ export class CpuEngine implements ExecutionContext {
 
   /** Map a zero-filled region of guest memory. */
   mapMemory(address: number, size: number): void {
-    this.memory.addRegion({ base: address, size, data: new Uint8Array(size) });
+    this.memory.mapMemory(address, size);
   }
 
   /** Shadow memory overlay (address → bytes). Reads from shadow take priority. */
@@ -411,10 +418,9 @@ export class CpuEngine implements ExecutionContext {
     return null;
   }
 
-  /** Write bytes (machine code or data) into a mapped region. */
+  /** Write bytes (machine code or data) into a mapped region, respecting write-protection and shadow bypass. */
   writeCode(address: number, bytes: Uint8Array): void {
-    const region = this.memory.findRegion(address, bytes.length);
-    region.data.set(bytes, address - region.base);
+    this.memory.writeCode(address, bytes);
   }
 
   /**
@@ -464,7 +470,11 @@ export class CpuEngine implements ExecutionContext {
     for (const seg of segments) {
       if (bias === 0 && seg.vaddr > prevEnd) {
         const gapSize = seg.vaddr - prevEnd;
-        this.memory.addRegion({ base: prevEnd, size: gapSize, data: new Uint8Array(gapSize) });
+        // Bound eager zero-fill to MAX_ELF_GAP_ZERO_FILL_BYTES so sparse ELF images
+        // with multi-GB virtual gaps between PT_LOAD segments never trigger host OOM.
+        if (gapSize <= MAX_ELF_GAP_ZERO_FILL_BYTES) {
+          this.memory.addRegion({ base: prevEnd, size: gapSize, data: new Uint8Array(gapSize) });
+        }
       }
       this.memory.addRegion({ base: bias + seg.vaddr, size: seg.data.length, data: seg.data });
       prevEnd = seg.vaddr + seg.data.length;
