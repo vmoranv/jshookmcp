@@ -66,7 +66,7 @@ describe('V8 heap shared parser cache, TrackedSnapshotMap, and parent-pointer re
   });
 
   it('reuses one shared HeapSnapshotParser across loads and purges fileSnapshotCache on delete', async () => {
-    const chunks = [makeMinimalSnapshotJson()];
+    const chunks: [string] = [makeMinimalSnapshotJson()];
     storeSnapshot({
       id: 'snap-shared-1',
       chunks,
