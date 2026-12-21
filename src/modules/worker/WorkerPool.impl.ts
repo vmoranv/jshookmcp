@@ -270,7 +270,14 @@ class WorkerPoolImpl {
     this.dispatchQueue.length = 0;
   }
 
-  private createWorker(): Worker {
+  /**
+   * Spawn a worker thread, register lifecycle listeners, and optionally place
+   * it in the idle queue.
+   *
+   * @param addToIdle - Whether to enqueue the new worker in `idleWorkers`.
+   * @returns The newly created Worker instance.
+   */
+  private createWorker(addToIdle = true): Worker {
     const worker = new Worker(this.workerScript, { eval: this.workerEval });
     const state: WorkerState = {
       id: this.nextWorkerId,
@@ -280,7 +287,9 @@ class WorkerPoolImpl {
 
     this.nextWorkerId += 1;
     this.workerStates.set(worker, state);
-    this.idleWorkers.push(worker);
+    if (addToIdle) {
+      this.idleWorkers.push(worker);
+    }
 
     worker.on('message', (message) => {
       this.handleWorkerMessage(worker, message);
@@ -319,6 +328,11 @@ class WorkerPoolImpl {
     }
   }
 
+  /**
+   * Acquire an idle worker or spawn a replacement worker when below `maxWorkers`.
+   *
+   * @returns An available worker ready for immediate dispatch, or `undefined` if at capacity.
+   */
   private acquireIdleWorker(): Worker | undefined {
     const idleWorker = this.idleWorkers.shift();
     if (idleWorker) {
@@ -329,7 +343,7 @@ class WorkerPoolImpl {
       return undefined;
     }
 
-    return this.createWorker();
+    return this.createWorker(false);
   }
 
   private releaseWorker(worker: Worker): void {
@@ -342,6 +356,12 @@ class WorkerPoolImpl {
     this.idleWorkers.push(worker);
   }
 
+  /**
+   * Dispatch a pending task to a worker and arm its timeout timer.
+   *
+   * @param worker - Worker instance assigned to execute the task.
+   * @param controller - Pending task controller holding callbacks and timeout config.
+   */
   private startTask(worker: Worker, controller: PendingTaskController): void {
     const state = this.workerStates.get(worker);
     if (!state) {
@@ -363,12 +383,13 @@ class WorkerPoolImpl {
         id: controller.task.id,
         payload: controller.task.payload,
       });
-    } catch {
+    } catch (error) {
       // postMessage throws synchronously for non-cloneable payloads or a worker
-      // that already exited. Retire the worker (fails the current task) and let
-      // the queue drain instead of leaving this task pending forever.
-      this.removeWorker(worker);
-      this.scheduleDispatch();
+      // that already exited. Retire and terminate the worker (fails the current
+      // task) and let the queue drain on a fresh replacement worker.
+      const failure =
+        error instanceof Error ? error : new Error(`Worker ${state.id} failed to accept task`);
+      this.retireWorker(worker, failure);
     }
   }
 
@@ -393,6 +414,14 @@ class WorkerPoolImpl {
     }
   }
 
+  /**
+   * Handle an uncaught worker error by marking it unhealthy, retiring and
+   * terminating it instead of returning it to `idleWorkers`, and resuming
+   * queued work on a fresh replacement worker.
+   *
+   * @param worker - Worker that emitted an error event.
+   * @param error - Error payload emitted by the worker.
+   */
   private handleWorkerFailure(worker: Worker, error: unknown): void {
     const state = this.workerStates.get(worker);
     if (!state) {
@@ -400,20 +429,28 @@ class WorkerPoolImpl {
     }
 
     state.healthy = false;
-    const currentTaskId = state.currentTaskId;
     const failure =
       error instanceof Error
         ? error
         : new Error(typeof error === 'string' ? error : 'Worker failed');
-    if (currentTaskId) {
-      this.finishTask(worker, currentTaskId, failure);
-    } else {
-      this.removeWorker(worker);
-    }
+    this.retireWorker(worker, failure);
   }
 
+  /**
+   * Handle a task timeout by retiring and terminating the hung worker instead
+   * of returning it to `idleWorkers`, then scheduling queued tasks onto a fresh
+   * replacement worker.
+   *
+   * @param worker - Worker whose assigned task exceeded its timeout.
+   * @param taskId - Identifier of the timed-out task.
+   */
   private handleTaskTimeout(worker: Worker, taskId: string): void {
-    this.finishTask(worker, taskId, new Error(`Worker task ${taskId} timed out`));
+    const state = this.workerStates.get(worker);
+    if (!state || state.currentTaskId !== taskId || !this.pendingTasks.has(taskId)) {
+      return;
+    }
+
+    this.retireWorker(worker, new Error(`Worker task ${taskId} timed out`));
   }
 
   private finishTask(worker: Worker, taskId: string, error?: Error, data?: unknown): void {
@@ -443,6 +480,67 @@ class WorkerPoolImpl {
     this.scheduleDispatch();
   }
 
+  /**
+   * Fail the in-flight task (if any) owned by a removed or retired worker.
+   *
+   * @param currentTaskId - Active task id assigned to the worker, if any.
+   * @param failure - Error to reject the pending task promise with.
+   */
+  private failCurrentTask(currentTaskId: string | undefined, failure: Error): void {
+    if (!currentTaskId) {
+      return;
+    }
+
+    const controller = this.pendingTasks.get(currentTaskId);
+    if (!controller) {
+      return;
+    }
+
+    if (controller.timeoutHandle) {
+      clearTimeout(controller.timeoutHandle);
+    }
+    this.pendingTasks.delete(currentTaskId);
+    this.totalFailed += 1;
+    controller.fail(failure);
+  }
+
+  /**
+   * Permanently remove a timed-out or unhealthy worker from the pool,
+   * terminate its underlying thread, fail its active task, and resume queued
+   * task dispatch on demand.
+   *
+   * @param worker - Worker instance to retire and terminate.
+   * @param failure - Error describing why the worker was retired.
+   */
+  private retireWorker(worker: Worker, failure: Error): void {
+    const state = this.workerStates.get(worker);
+    if (!state) {
+      return;
+    }
+
+    const idleIndex = this.idleWorkers.indexOf(worker);
+    if (idleIndex >= 0) {
+      this.idleWorkers.splice(idleIndex, 1);
+    }
+
+    const currentTaskId = state.currentTaskId;
+    this.workerStates.delete(worker);
+    worker.removeAllListeners();
+    void Promise.resolve(worker.terminate()).catch(() => undefined);
+
+    this.failCurrentTask(currentTaskId, failure);
+
+    if (!this.shuttingDown && !this.terminated && this.dispatchQueue.length > 0) {
+      this.scheduleDispatch();
+    }
+  }
+
+  /**
+   * Remove an exited worker from pool tracking, fail its active task if any,
+   * and resume dispatching queued tasks when the pool is still active.
+   *
+   * @param worker - Worker that exited.
+   */
   private removeWorker(worker: Worker): void {
     const state = this.workerStates.get(worker);
     if (!state) {
@@ -456,20 +554,15 @@ class WorkerPoolImpl {
 
     const currentTaskId = state.currentTaskId;
     this.workerStates.delete(worker);
+    this.failCurrentTask(currentTaskId, new Error(`Worker ${state.id} exited unexpectedly`));
 
-    if (currentTaskId) {
-      const controller = this.pendingTasks.get(currentTaskId);
-      if (controller && controller.timeoutHandle) {
-        clearTimeout(controller.timeoutHandle);
-      }
-      if (controller) {
-        this.pendingTasks.delete(currentTaskId);
-        this.totalFailed += 1;
-        controller.fail(new Error(`Worker ${state.id} exited unexpectedly`));
-      }
+    if (!this.shuttingDown && !this.terminated && this.dispatchQueue.length > 0) {
+      this.scheduleDispatch();
     }
   }
 }
+
+const MAX_INTERVAL_MS = 2_147_483_647;
 
 export interface WorkerPoolOptions {
   poolSize?: number;
@@ -515,9 +608,13 @@ export class WorkerPool extends WorkerPoolImpl {
     const interval =
       typeof options.healthCheckInterval === 'number' ? options.healthCheckInterval : 0;
     if (interval > 0) {
-      this.healthCheckTimer = setInterval(() => {
-        this.healthCheck();
-      }, interval);
+      this.healthCheckTimer = setInterval(
+        () => {
+          this.healthCheck();
+        },
+        Math.min(interval, MAX_INTERVAL_MS),
+      );
+      this.healthCheckTimer.unref();
     }
   }
 
