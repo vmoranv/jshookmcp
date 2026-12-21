@@ -320,7 +320,9 @@ export class CodeCompressor {
   ): Promise<string[]> {
     const results = Array.from({ length: chunks.length }, () => '');
     let cursor = 0;
-    const workerCount = Math.min(MAX_DECOMPRESS_CONCURRENCY, Math.max(1, chunks.length));
+    // Only the outermost envelope starts concurrent workers. Nested envelopes
+    // stay on their parent's worker so fan-out cannot multiply at each level.
+    const workerCount = nextDepth === 1 ? Math.min(MAX_DECOMPRESS_CONCURRENCY, chunks.length) : 1;
 
     const worker = async (): Promise<void> => {
       while (cursor < chunks.length) {
