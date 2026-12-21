@@ -23,6 +23,7 @@ export interface SnapshotSource {
   exportSnapshot(): unknown;
   restoreSnapshot(data: unknown): void | SnapshotRestoreSummary;
   markPersisted(): void;
+  getSnapshotSeq?(): number;
 }
 
 interface SnapshotSourceEntry {
@@ -34,6 +35,8 @@ interface SnapshotSourceEntry {
 const DEFAULT_DEBOUNCE_MS = 2000;
 /** Default periodic flush interval (ms) for dirty snapshots while the scheduler is started. */
 const DEFAULT_PERIODIC_MS = 30_000;
+/** Upper bound on catch-up flush passes inside `flushAll()` when mutations overlap in-flight writes. */
+const MAX_FLUSH_ALL_PASSES = 4;
 
 export class RuntimeSnapshotScheduler {
   private readonly sources: SnapshotSourceEntry[] = [];
@@ -46,6 +49,8 @@ export class RuntimeSnapshotScheduler {
   /** Per-entry in-flight write so overlapping flushes coalesce instead of racing. */
   private readonly inFlightWrites = new Map<SnapshotSourceEntry, Promise<void>>();
   private nextTempId = 0;
+  /** Monotonic generation counter incremented on external `notifyDirty()` signals to guard `markPersisted()`. */
+  private dirtyGeneration = 0;
 
   constructor(options?: { debounceMs?: number; periodicMs?: number }) {
     this.debounceMs = options?.debounceMs ?? DEFAULT_DEBOUNCE_MS;
@@ -122,20 +127,51 @@ export class RuntimeSnapshotScheduler {
     }
   }
 
+  /**
+   * Signal that one or more registered snapshot sources mutated and schedule a
+   * debounced background flush. Bumps `dirtyGeneration` so any currently
+   * in-flight write knows not to prematurely clear the source's dirty flag.
+   */
   notifyDirty(): void {
+    this.dirtyGeneration += 1;
+    this.armDebounceFlush();
+  }
+
+  /**
+   * Schedule or reset the debounce timer without advancing `dirtyGeneration`.
+   */
+  private armDebounceFlush(): void {
     if (this.disposed) return;
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = null;
       this.scheduleFlush().catch((err) => logger.warn('debounce snapshot failed:', err));
     }, this.debounceMs);
   }
 
+  /**
+   * Flush all dirty snapshot sources to disk, repeating a bounded catch-up pass
+   * when an already in-flight write finished or new dirty mutations arrived
+   * while disk I/O was in progress.
+   */
   async flushAll(): Promise<void> {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
-    await this.writeDirtySources();
+
+    for (let pass = 0; pass < MAX_FLUSH_ALL_PASSES; pass++) {
+      const joinedInFlightWrite = this.inFlightWrites.size > 0;
+      const generationAtPassStart = this.dirtyGeneration;
+      await this.writeDirtySources();
+      const mutatedDuringPass = this.dirtyGeneration !== generationAtPassStart;
+      if (!joinedInFlightWrite && !mutatedDuringPass) {
+        break;
+      }
+      if (!this.sources.some((entry) => entry.source.isPersistDirty())) {
+        break;
+      }
+    }
   }
 
   dispose(): void {
@@ -201,7 +237,13 @@ export class RuntimeSnapshotScheduler {
   private async performWriteSnapshot(entry: SnapshotSourceEntry): Promise<void> {
     const dir = dirname(entry.filePath);
     await mkdir(dir, { recursive: true });
-    const data = JSON.stringify(entry.source.exportSnapshot());
+    const capturedSource = entry.source;
+    const capturedDirtyGeneration = this.dirtyGeneration;
+    const capturedSourceSeq =
+      typeof capturedSource.getSnapshotSeq === 'function'
+        ? capturedSource.getSnapshotSeq()
+        : undefined;
+    const data = JSON.stringify(capturedSource.exportSnapshot());
     // Unique temp name: even a writer from another process cannot collide.
     const tmpPath = `${entry.filePath}.${process.pid}.${this.nextTempId++}.tmp`;
     try {
@@ -211,12 +253,26 @@ export class RuntimeSnapshotScheduler {
       await rm(tmpPath, { force: true }).catch(() => undefined);
       throw error;
     }
-    entry.source.markPersisted();
-    // A mutation can land while the write above was in flight. markPersisted()
-    // cleared the flag, but the on-disk snapshot predates that mutation, so
-    // re-schedule a flush rather than waiting for the next unrelated change.
+
+    const currentSourceSeq =
+      typeof capturedSource.getSnapshotSeq === 'function'
+        ? capturedSource.getSnapshotSeq()
+        : undefined;
+    const mutatedDuringWrite =
+      entry.source !== capturedSource ||
+      this.dirtyGeneration !== capturedDirtyGeneration ||
+      (capturedSourceSeq !== undefined && currentSourceSeq !== capturedSourceSeq);
+
+    if (!mutatedDuringWrite) {
+      capturedSource.markPersisted();
+    } else if (this.dirtyGeneration === capturedDirtyGeneration) {
+      this.dirtyGeneration += 1;
+    }
+    // When a mutation landed while the write above was in flight, we skipped
+    // `markPersisted()` so the source remains dirty, and re-arm the debounce
+    // flush so the post-export mutation is persisted without waiting for an unrelated change.
     if (entry.source.isPersistDirty()) {
-      this.notifyDirty();
+      this.armDebounceFlush();
     }
   }
 }
