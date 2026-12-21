@@ -112,7 +112,7 @@ function percentile(sorted: number[], p: number): number {
 export const DEFAULT_MAX_SEARCH_SESSIONS = 256;
 
 /** Fallback session key used when calls execute outside a session-scoped `ToolRequestContext`. */
-const DEFAULT_SEARCH_SESSION_BUCKET = 'default-session';
+const DEFAULT_SEARCH_SESSION_BUCKET = '';
 
 /** Ring-buffer capacity for recent search query records. */
 const MAX_SEARCH_HISTORY = 1000;
@@ -167,7 +167,7 @@ export class SearchQualityTracker implements SnapshotSource {
     this.records.push(record);
     const sessionKey = this.resolveSessionKey(options?.sessionId);
     this.setSessionLastRecordId(sessionKey, id);
-    this.lastRecordId = id;
+    if (sessionKey === DEFAULT_SEARCH_SESSION_BUCKET) this.lastRecordId = id;
     this.dirty = true;
     return id;
   }

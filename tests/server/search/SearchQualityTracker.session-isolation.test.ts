@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { SearchQualityTracker } from '@server/search/SearchQualityTracker';
 
 describe('SearchQualityTracker per-session isolation', () => {
+  it('keeps anonymous feedback separate from a named session after restore', () => {
+    const tracker = new SearchQualityTracker();
+    tracker.recordSearch('anonymous', ['a'], [1], 1);
+    tracker.recordSearch('named', ['b'], [1], 1, { sessionId: 'default-session' });
+    expect(tracker.associateLastSearch('a')).toBe(0);
+    const restored = new SearchQualityTracker();
+    restored.restoreSnapshot(tracker.exportSnapshot());
+    expect(restored.associateLastSearch('b')).toBeUndefined();
+    expect(restored.associateLastSearch('a')).toBe(0);
+  });
+
   it('isolates last-search association across concurrent sessions', () => {
     const tracker = new SearchQualityTracker();
     tracker.recordSearch('debug', ['debugger_pause', 'debugger_resume'], [0.9, 0.7], 5, {
