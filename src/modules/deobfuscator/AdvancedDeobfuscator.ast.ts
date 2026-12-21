@@ -5,8 +5,6 @@ import traverse, { type NodePath } from '@babel/traverse';
 import * as t from '@babel/types';
 import { logger } from '@utils/logger';
 
-const MAX_ROTATION_IIFE_TOP_STATEMENTS = 6;
-
 /** Chunk size for `String.fromCharCode` to avoid JS call-stack overflow. */
 const CHAR_CODE_CHUNK_SIZE = 8_192;
 
@@ -40,139 +38,6 @@ function isHoistedDeclaration(stmt: t.Statement): boolean {
   return t.isFunctionDeclaration(stmt) || (t.isVariableDeclaration(stmt) && stmt.kind === 'var');
 }
 
-/**
- * Extract the static property name of a member expression (`arr.push` or `arr['push']`).
- */
-function getStaticMemberName(member: t.MemberExpression): string | null {
-  if (!member.computed && t.isIdentifier(member.property)) {
-    return member.property.name;
-  }
-  if (member.computed && t.isStringLiteral(member.property)) {
-    return member.property.value;
-  }
-  return null;
-}
-
-/**
- * Check whether an AST node is an exact `<ident>.push(<ident>.shift())` call
- * targeting the same array binding (`arr.push(arr.shift())` or `arr['push'](arr['shift']())`).
- */
-function isArrayPushShiftCall(node: t.Node): boolean {
-  if (!t.isCallExpression(node) || !t.isMemberExpression(node.callee)) {
-    return false;
-  }
-  if (getStaticMemberName(node.callee) !== 'push' || !t.isIdentifier(node.callee.object)) {
-    return false;
-  }
-  if (node.arguments.length !== 1) {
-    return false;
-  }
-  const firstArg = node.arguments.at(0);
-  if (
-    firstArg === undefined ||
-    !t.isCallExpression(firstArg) ||
-    !t.isMemberExpression(firstArg.callee)
-  ) {
-    return false;
-  }
-  if (
-    getStaticMemberName(firstArg.callee) !== 'shift' ||
-    !t.isIdentifier(firstArg.callee.object) ||
-    firstArg.arguments.length !== 0
-  ) {
-    return false;
-  }
-  return node.callee.object.name === firstArg.callee.object.name;
-}
-
-/**
- * Recursively search a statement subtree (without crossing into nested
- * functions) for a `<ident>.push(<ident>.shift())` rotation expression.
- */
-function statementContainsRotationStep(stmt: t.Statement | null | undefined): boolean {
-  if (!stmt) {
-    return false;
-  }
-  if (t.isExpressionStatement(stmt)) {
-    if (isArrayPushShiftCall(stmt.expression)) {
-      return true;
-    }
-    if (t.isSequenceExpression(stmt.expression)) {
-      return stmt.expression.expressions.some((expr) => isArrayPushShiftCall(expr));
-    }
-    return false;
-  }
-  if (t.isBlockStatement(stmt)) {
-    return stmt.body.some((child) => statementContainsRotationStep(child));
-  }
-  if (t.isIfStatement(stmt)) {
-    return (
-      statementContainsRotationStep(stmt.consequent) ||
-      statementContainsRotationStep(stmt.alternate)
-    );
-  }
-  if (t.isTryStatement(stmt)) {
-    return (
-      statementContainsRotationStep(stmt.block) ||
-      statementContainsRotationStep(stmt.handler?.body) ||
-      statementContainsRotationStep(stmt.finalizer)
-    );
-  }
-  if (t.isWhileStatement(stmt) || t.isDoWhileStatement(stmt) || t.isForStatement(stmt)) {
-    return statementContainsRotationStep(stmt.body);
-  }
-  return false;
-}
-
-/**
- * Structurally verify that a CallExpression is a dedicated obfuscator string-array
- * rotation IIFE rather than a business application wrapper IIFE that merely mentions
- * `'push'` and `'shift'` somewhere in its serialized AST.
- */
-function isStringArrayRotationIIFE(callExpr: t.CallExpression): boolean {
-  const callee = callExpr.callee;
-  if (!t.isFunctionExpression(callee) && !t.isArrowFunctionExpression(callee)) {
-    return false;
-  }
-  if (!t.isBlockStatement(callee.body)) {
-    return false;
-  }
-  const statements = callee.body.body;
-  if (statements.length === 0 || statements.length > MAX_ROTATION_IIFE_TOP_STATEMENTS) {
-    return false;
-  }
-
-  let foundRotationLoop = false;
-  for (const stmt of statements) {
-    if (t.isWhileStatement(stmt) || t.isForStatement(stmt)) {
-      if (!statementContainsRotationStep(stmt.body)) {
-        return false;
-      }
-      foundRotationLoop = true;
-      continue;
-    }
-    if (
-      t.isVariableDeclaration(stmt) ||
-      t.isFunctionDeclaration(stmt) ||
-      t.isEmptyStatement(stmt)
-    ) {
-      continue;
-    }
-    // Any other top-level statement (business calls, exports, returns, DOM setup)
-    // disqualifies this IIFE from removal.
-    return false;
-  }
-
-  return foundRotationLoop;
-}
-
-/**
- * Remove dedicated string-array rotation IIFEs using exact AST structural
- * verification so business application IIFEs are never deleted.
- *
- * @param code - Input JavaScript source code.
- * @returns De-rotated JavaScript source code.
- */
 export function derotateStringArray(code: string): string {
   logger.info('Derotating string array...');
 
@@ -186,12 +51,28 @@ export function derotateStringArray(code: string): string {
 
     traverse(ast, {
       CallExpression(path) {
-        if (!isStringArrayRotationIIFE(path.node)) {
+        if (
+          !t.isFunctionExpression(path.node.callee) &&
+          !t.isArrowFunctionExpression(path.node.callee)
+        ) {
           return;
         }
-        logger.debug('Found string array rotation IIFE');
-        path.remove();
-        derotated++;
+
+        const func = path.node.callee;
+        if (!t.isFunctionExpression(func) || !t.isBlockStatement(func.body)) {
+          return;
+        }
+
+        const hasWhileLoop = func.body.body.some((stmt) => t.isWhileStatement(stmt));
+        const hasArrayRotation =
+          JSON.stringify(func.body).includes('push') && JSON.stringify(func.body).includes('shift');
+
+        if (hasWhileLoop && hasArrayRotation) {
+          logger.debug('Found string array rotation IIFE');
+
+          path.remove();
+          derotated++;
+        }
       },
     });
 
@@ -358,12 +239,13 @@ export function removeOpaquePredicates(code: string): string {
           if (
             t.isBinaryExpression(left) &&
             left.operator === '*' &&
-            t.isNumericLiteral(left.left) &&
-            t.isNumericLiteral(left.right) &&
             t.isNumericLiteral(right) &&
             right.value === 0
           ) {
-            if (left.left.value === 0 || left.right.value === 0) {
+            if (
+              (t.isNumericLiteral(left.left) && left.left.value === 0) ||
+              (t.isNumericLiteral(left.right) && left.right.value === 0)
+            ) {
               path.replaceWith(path.node.consequent);
               removed++;
             }
@@ -467,12 +349,8 @@ export function applyASTOptimizations(code: string): string {
               break;
           }
 
-          if (result !== undefined && Number.isFinite(result) && !Object.is(result, -0)) {
-            const replacement =
-              result < 0
-                ? t.unaryExpression('-', t.numericLiteral(-result))
-                : t.numericLiteral(result);
-            path.replaceWith(replacement);
+          if (result !== undefined) {
+            path.replaceWith(t.numericLiteral(result));
             optimized++;
           }
         }

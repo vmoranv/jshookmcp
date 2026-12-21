@@ -20,7 +20,7 @@ describe('AdvancedDeobfuscator hoisted declaration preservation and chunked from
   });
 
   it('decodes String.fromCharCode calls with >10,000 arguments without stack overflow', () => {
-    const codes = Array.from({ length: 10_000 }, () => 65).join(',');
+    const codes = Array.from({ length: 150_000 }, () => 65).join(',');
     const src = `const big = String.fromCharCode(${codes});`;
     const decoded = decodeStrings(src);
     expect(decoded).toContain('A'.repeat(100));
