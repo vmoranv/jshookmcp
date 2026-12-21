@@ -21,7 +21,7 @@ describe('HookManager cleanupOldestRecords single-record eviction', () => {
       manager.recordHookCall(`one-shot-hook-${i}`, {
         hookId: `one-shot-hook-${i}`,
         timestamp: 1000 + i,
-        args: [i],
+        context: { target: 'test', args: [i], callStack: [], timestamp: 1000 + i },
       });
     }
 
