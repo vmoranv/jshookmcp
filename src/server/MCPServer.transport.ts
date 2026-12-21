@@ -37,6 +37,8 @@ import type { BrowserFleetRouter } from '@server/runtime/BrowserFleetRouter';
 import type { SessionScopedResourcePool } from '@server/runtime/SessionScopedResourcePool';
 import type { ConsoleMonitor } from '@modules/monitor/ConsoleMonitor';
 
+const httpEvents = new WeakMap<object, EventsEndpoint>();
+
 export async function startStdioTransport(ctx: MCPServerContext): Promise<void> {
   const transport = new StdioServerTransport();
 
@@ -262,6 +264,7 @@ export async function startHttpTransport(ctx: MCPServerContext): Promise<void> {
   httpServer.headersTimeout = httpConfig?.headersTimeoutMs ?? MCP_HTTP_HEADERS_TIMEOUT_MS;
   httpServer.keepAliveTimeout = httpConfig?.keepAliveTimeoutMs ?? MCP_HTTP_KEEPALIVE_TIMEOUT_MS;
 
+  if (eventsEndpoint) httpEvents.set(httpServer, eventsEndpoint);
   httpServer.on('connection', (socket: Socket) => {
     ctx.httpSockets.add(socket);
     socket.on('close', () => ctx.httpSockets.delete(socket));
@@ -619,6 +622,8 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
 
     if (ctx.httpServer) {
       const httpServer = ctx.httpServer;
+      httpEvents.get(httpServer)?.closeAll();
+      httpEvents.delete(httpServer);
       const closePromise = new Promise<void>((resolve) => httpServer.close(() => resolve()));
       const forceTimeout = setTimeout(() => {
         for (const socket of ctx.httpSockets) {

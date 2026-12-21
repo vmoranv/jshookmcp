@@ -55,7 +55,7 @@ describe('EventsEndpoint closeAll() and per-client backpressure eviction', () =>
     expect(c2.endSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('evicts slow SSE clients whose write buffer exceeds maxBufferBytes', () => {
+  it('evicts slow SSE clients whose write buffer exceeds maxBufferBytes', async () => {
     const bus = createServerEventBus();
     const endpoint = createEventsEndpoint(bus, { heartbeatMs: 60_000, maxBufferBytes: 64 });
     const slow = createFakeClient(128);
@@ -63,7 +63,12 @@ describe('EventsEndpoint closeAll() and per-client backpressure eviction', () =>
     endpoint.handleRequest(slow.req, slow.res);
     expect(endpoint.getStats().activeClients).toBe(1);
 
-    bus.emit('tool.execution.started', { toolName: 'page_navigate' });
+    await bus.emit('tool.execution.started', {
+      toolName: 'page_navigate',
+      domain: 'browser',
+      sessionId: 'sess-1',
+      timestamp: new Date().toISOString(),
+    });
     expect(endpoint.getStats().activeClients).toBe(0);
     expect(slow.destroySpy).toHaveBeenCalledTimes(1);
   });
