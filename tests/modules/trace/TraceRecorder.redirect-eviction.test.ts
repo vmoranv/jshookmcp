@@ -1,3 +1,4 @@
+import { TEST_URLS, withPath } from '@tests/shared/test-urls';
 import { describe, expect, it, vi } from 'vitest';
 import type { TraceDB } from '@modules/trace/TraceDB';
 import type { NetworkTraceResource } from '@modules/trace/TraceDB.types';
@@ -18,14 +19,14 @@ describe('TraceNetworkCapture redirect hop finalization & requestKeys bounding',
       getCdpSession: () => null,
       trackOperation: () => undefined,
     });
-    capture.configure({ enabled: true });
+    capture.configure();
 
     // Initial request hop 0
     capture.handleEvent(
       'Network.requestWillBeSent',
       {
         requestId: 'req-redir',
-        request: { url: 'https://example.com/start', method: 'GET', headers: {} },
+        request: { url: withPath(TEST_URLS.root, '/start'), method: 'GET', headers: {} },
       },
       { timestamp: 1000, wallTime: 1000, monotonicTime: 10 },
     );
@@ -35,12 +36,12 @@ describe('TraceNetworkCapture redirect hop finalization & requestKeys bounding',
       'Network.requestWillBeSent',
       {
         requestId: 'req-redir',
-        request: { url: 'https://example.com/final', method: 'GET', headers: {} },
+        request: { url: withPath(TEST_URLS.root, '/final'), method: 'GET', headers: {} },
         redirectResponse: {
-          url: 'https://example.com/start',
+          url: withPath(TEST_URLS.root, '/start'),
           status: 302,
           statusText: 'Found',
-          headers: { location: 'https://example.com/final' },
+          headers: { location: withPath(TEST_URLS.root, '/final') },
           mimeType: 'text/html',
           protocol: 'h2',
         },
@@ -54,7 +55,7 @@ describe('TraceNetworkCapture redirect hop finalization & requestKeys bounding',
     expect(hop0?.finishedMonotonicTime).toBe(60);
 
     const hop1 = persisted.get('req-redir#1');
-    expect(hop1?.url).toBe('https://example.com/final');
+    expect(hop1?.url).toBe(withPath(TEST_URLS.root, '/final'));
 
     // Feed 520 more requests without terminal events and verify in-memory map stays bounded <= 500
     for (let i = 0; i < 520; i += 1) {
@@ -62,7 +63,7 @@ describe('TraceNetworkCapture redirect hop finalization & requestKeys bounding',
         'Network.requestWillBeSent',
         {
           requestId: `req-flood-${i}`,
-          request: { url: `https://example.com/item/${i}`, method: 'GET', headers: {} },
+          request: { url: withPath(TEST_URLS.root, `/item/${i}`), method: 'GET', headers: {} },
         },
         { timestamp: 2000 + i, wallTime: 2000 + i, monotonicTime: 100 + i },
       );
@@ -78,7 +79,7 @@ describe('TraceNetworkCapture redirect hop finalization & requestKeys bounding',
       getCdpSession: () => null,
       trackOperation: () => undefined,
     });
-    capture.configure({ enabled: true });
+    capture.configure();
 
     for (let i = 0; i < 4250; i += 1) {
       const id = `req-${i}`;
@@ -86,7 +87,7 @@ describe('TraceNetworkCapture redirect hop finalization & requestKeys bounding',
         'Network.requestWillBeSent',
         {
           requestId: id,
-          request: { url: 'https://example.com/ping', method: 'GET', headers: {} },
+          request: { url: withPath(TEST_URLS.root, '/ping'), method: 'GET', headers: {} },
         },
         { timestamp: 1000 + i, wallTime: 1000 + i, monotonicTime: i },
       );

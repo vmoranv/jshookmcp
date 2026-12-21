@@ -65,6 +65,7 @@ export class TraceNetworkCapture {
    * derives `${requestId}:redirect`. Keys are never reused, so a persisted
    * row is never clobbered. Only id strings + small ints live here.
    */
+  private keysEvicted = false;
   private readonly requestKeys = new Map<string, { key: string; hop: number }>();
   private options: Required<TraceNetworkCaptureOptions> = { ...DEFAULT_NETWORK_CAPTURE };
   private counts: TraceNetworkCaptureCounts = {
@@ -81,6 +82,7 @@ export class TraceNetworkCapture {
     this.resources.clear();
     this.pendingCaptures.clear();
     this.requestKeys.clear();
+    this.keysEvicted = false;
     this.counts = {
       networkRequestCount: 0,
       networkChunkCount: 0,
@@ -97,6 +99,7 @@ export class TraceNetworkCapture {
     this.resources.clear();
     this.pendingCaptures.clear();
     this.requestKeys.clear();
+    this.keysEvicted = false;
     this.counts = {
       networkRequestCount: 0,
       networkChunkCount: 0,
@@ -524,7 +527,16 @@ export class TraceNetworkCapture {
 
   private deriveNextKey(requestId: string): string {
     const tracked = this.requestKeys.get(requestId);
-    const hop = tracked ? tracked.hop + 1 : 0;
+    let hop = tracked ? tracked.hop + 1 : 0;
+    // A retired ID may have fallen out of the LRU while its rows still exist.
+    if (!tracked && this.keysEvicted) {
+      const db = this.deps.getDb();
+      while (true) {
+        const candidate = hop === 0 ? requestId : `${requestId}#${hop}`;
+        if (!this.resources.has(candidate) && !db?.getNetworkResource(candidate)) break;
+        hop++;
+      }
+    }
     const key = hop === 0 ? requestId : `${requestId}#${hop}`;
     if (tracked) {
       this.requestKeys.delete(requestId);
@@ -540,6 +552,7 @@ export class TraceNetworkCapture {
    */
   private evictRequestKeysIfOverCap(): void {
     while (this.requestKeys.size > MAX_TRACKED_REQUEST_KEYS) {
+      this.keysEvicted = true;
       let evicted = false;
       for (const [rawId, entry] of this.requestKeys) {
         if (this.pendingCaptures.has(entry.key)) continue;
