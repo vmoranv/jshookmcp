@@ -33,17 +33,13 @@ const STDERR_TRUNCATED_SUFFIX = '...[truncated]';
  * @returns Updated bounded stderr buffer.
  */
 function appendBoundedStderr(current: string, chunk: string): string {
-  if (chunk.length === 0 || current.length > MAX_STDERR_BYTES) {
-    return current;
-  }
-  if (current.length === MAX_STDERR_BYTES) {
-    return `${current}${STDERR_TRUNCATED_SUFFIX}`;
-  }
-  const remaining = MAX_STDERR_BYTES - current.length;
-  if (chunk.length <= remaining) {
-    return current + chunk;
-  }
-  return `${current}${chunk.slice(0, remaining)}${STDERR_TRUNCATED_SUFFIX}`;
+  if (!chunk) return current;
+  const remaining = MAX_STDERR_BYTES - Buffer.byteLength(current);
+  if (remaining < 0 || current.endsWith(STDERR_TRUNCATED_SUFFIX)) return current;
+  if (Buffer.byteLength(chunk) <= remaining) return current + chunk;
+  const prefix = Buffer.alloc(remaining);
+  const written = prefix.write(chunk, 'utf8');
+  return current + prefix.toString('utf8', 0, written) + STDERR_TRUNCATED_SUFFIX;
 }
 
 interface RgBeginEvent {

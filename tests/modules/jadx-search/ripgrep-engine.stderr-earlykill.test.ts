@@ -41,26 +41,29 @@ describe('RipgrepEngine stderr cap & early-stop SIGKILL fallback', () => {
     vi.useRealTimers();
   });
 
-  it('caps accumulated stderr to 64 KiB + truncation suffix on exit error', async () => {
-    const child = makeChild();
-    spawnMock.mockReturnValue(child);
+  it.each(['E', '错'])(
+    'caps accumulated stderr to 64 KiB + truncation suffix on exit error (%s)',
+    async (character) => {
+      const child = makeChild();
+      spawnMock.mockReturnValue(child);
 
-    const engine = new RipgrepEngine(spawnMock as unknown as typeof spawn, 'rg');
-    const promise = engine.run(BASE_OPTS);
-    const caught = promise.catch((err: unknown) => err);
+      const engine = new RipgrepEngine(spawnMock as unknown as typeof spawn, 'rg');
+      const promise = engine.run(BASE_OPTS);
+      const caught = promise.catch((err: unknown) => err);
 
-    const chunk = 'E'.repeat(40 * 1024);
-    child.stderr.emit('data', chunk);
-    child.stderr.emit('data', chunk);
-    child.stderr.emit('data', chunk);
-    child.emit('close', 2, null);
+      const chunk = character.repeat(40 * 1024);
+      child.stderr.emit('data', chunk);
+      child.stderr.emit('data', chunk);
+      child.stderr.emit('data', chunk);
+      child.emit('close', 2, null);
 
-    const err = await caught;
-    expect(err).toBeInstanceOf(Error);
-    const msg = (err as Error).message;
-    expect(msg).toContain('...[truncated]');
-    expect(msg.length).toBeLessThan(70 * 1024);
-  });
+      const err = await caught;
+      expect(err).toBeInstanceOf(Error);
+      const msg = (err as Error).message;
+      expect(msg).toContain('...[truncated]');
+      expect(Buffer.byteLength(msg)).toBeLessThan(70 * 1024);
+    },
+  );
 
   it('arms a SIGKILL fallback timer if early-stopped rg ignores SIGTERM', async () => {
     const child = makeChild();
