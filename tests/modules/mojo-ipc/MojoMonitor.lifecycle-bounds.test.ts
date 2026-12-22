@@ -82,4 +82,29 @@ describe('MojoMonitor chunked JSON reassembly, subprocess cleanup, and interface
     const interfaces = await monitor.listInterfaces();
     expect(interfaces.length).toBeLessThanOrEqual(4);
   });
+
+  it('drops late lines and a buffered tail after the owning child is replaced', async () => {
+    vi.useFakeTimers();
+    const first = makeMockChild();
+    const second = makeMockChild();
+    spawnMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+    const monitor = new MojoMonitor();
+    Reflect.set(monitor, 'active', true);
+    const line = JSON.stringify({
+      type: 'mojo-message',
+      iface: 'old.Test',
+      method: 'stale',
+      hex: '00',
+      size: 1,
+    });
+    const old = monitor.captureWithFrida('fake');
+    first.stdout.emit('data', line);
+    const next = monitor.captureWithFrida('fake');
+    first.emit('close', 0, null);
+    first.stdout.emit('data', line + '\n');
+    second.emit('close', 0, null);
+    await Promise.all([old, next]);
+    const messages = await monitor.getMessages();
+    expect(messages.messages.some((m) => m.interfaceName === 'old.Test')).toBe(false);
+  });
 });

@@ -864,6 +864,7 @@ export class MojoMonitor {
       const childStdout = child.stdout as OptionalStreamLike | null | undefined;
       childStdout?.setEncoding?.('utf8');
       childStdout?.on?.('data', (chunk: unknown) => {
+        if (this.fridaChild !== child) return;
         const text =
           typeof chunk === 'string'
             ? chunk
@@ -907,7 +908,7 @@ export class MojoMonitor {
         handleChildTerminate();
       });
       child.on('close', () => {
-        if (stdoutRemainder.length > 0) {
+        if (this.fridaChild === child && stdoutRemainder.length > 0) {
           this.processFridaStdoutLine(stdoutRemainder);
           stdoutRemainder = '';
         }
