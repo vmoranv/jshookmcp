@@ -74,4 +74,14 @@ describe('APCDetector parseSystemProcessThreadsX64', () => {
     ]);
     expect(parseSystemProcessThreadsX64(raw, 9999).size).toBe(0);
   });
+
+  it('does not let a corrupt count read thread data from the next record', () => {
+    const raw = Buffer.alloc(512);
+    raw.writeUInt32LE(256, 0);
+    raw.writeUInt32LE(1, 4);
+    raw.writeBigUInt64LE(1n, 80);
+    raw.writeBigUInt64LE(31n, 304);
+    raw.writeBigUInt64LE(2n, 336);
+    expect(parseSystemProcessThreadsX64(raw, 1).size).toBe(0);
+  });
 });

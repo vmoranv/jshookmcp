@@ -181,6 +181,8 @@ export function parseSystemProcessThreadsX64(
 
   while (procOffset + SYS_PROC_INFO_SIZE_X64 <= buf.length) {
     const nextEntryOffset = buf.readUInt32LE(procOffset);
+    const recordEnd = nextEntryOffset === 0 ? buf.length : procOffset + nextEntryOffset;
+    if (recordEnd > buf.length || recordEnd < procOffset + SYS_PROC_INFO_SIZE_X64) break;
     const numberOfThreads = buf.readUInt32LE(procOffset + 4);
     const uniquePid = Number(buf.readBigUInt64LE(procOffset + SYS_PROC_PID_OFFSET_X64));
 
@@ -188,7 +190,7 @@ export function parseSystemProcessThreadsX64(
       const threadsBase = procOffset + SYS_PROC_INFO_SIZE_X64;
       for (
         let i = 0;
-        i < numberOfThreads && threadsBase + (i + 1) * SYS_THREAD_INFO_SIZE_X64 <= buf.length;
+        i < numberOfThreads && threadsBase + (i + 1) * SYS_THREAD_INFO_SIZE_X64 <= recordEnd;
         i++
       ) {
         const tOff = threadsBase + i * SYS_THREAD_INFO_SIZE_X64;
@@ -366,7 +368,8 @@ function probeThreadApc(
     if (isEarlyBirdSuspended || lengthMismatch || (alertableWait && ioPending)) {
       info.hasPendingApc = true;
       info.isAlertable = alertableWait || lengthMismatch;
-      info.userApcCount = info.isAlertable ? 1 : 0;
+      // 等待状态只能提供线索，无法据此给出已测量的队列长度。
+      info.userApcCount = null;
       info.kernelApcCount = ioPending && !isEarlyBirdSuspended ? 1 : 0;
     }
 
@@ -423,7 +426,7 @@ export function detectApcInjection(pid: number): ApcDetectionResult {
 
         if (info.isAlertable) {
           riskReasons.push(
-            `Thread ${t.threadId}: pending user-mode APC(s) + alertable wait — likely injection target`,
+            `Thread ${t.threadId}: possible APC activity inferred from thread state (queue length unknown)`,
           );
         } else if (info.kernelApcCount > 0) {
           riskReasons.push(
