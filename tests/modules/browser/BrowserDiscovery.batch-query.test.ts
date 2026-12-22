@@ -47,4 +47,23 @@ describe('BrowserDiscovery batched PowerShell discovery', () => {
     expect(edge?.type).toBe('edge');
     expect(edge?.debugPort).toBe(9222);
   });
+
+  it('keeps class-only results while deduplicating process matches', async () => {
+    const discovery = new BrowserDiscovery();
+    const run = vi.fn(async (_command: string) =>
+      JSON.stringify({
+        processes: [{ Id: 101, ProcessName: 'chrome', MainWindowTitle: 'Browser' }],
+        windows: [
+          { ProcessId: 101, ClassName: 'Chrome_WidgetWin_1', Title: 'Browser', Handle: 'abc' },
+          { ProcessId: 9001, ClassName: 'Chrome_WidgetWin_1', Title: 'Demo', Handle: 'def' },
+        ],
+      }),
+    );
+    Reflect.set(discovery, 'execPowerShell', run);
+    const result = await discovery.discoverBrowsers();
+    expect(result.map((item) => item.pid)).toEqual([101, 9001]);
+    expect(result[1]).toMatchObject({ type: 'chrome', title: 'Demo' });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]?.[0]).toContain('enum-windows-by-class.ps1');
+  });
 });

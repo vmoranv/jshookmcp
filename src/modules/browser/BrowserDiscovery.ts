@@ -40,6 +40,7 @@ interface BatchListenerRow {
 }
 
 interface BatchPowerShellPayload {
+  windows?: unknown;
   processes?: BatchProcessRow | BatchProcessRow[] | null;
   commandLines?: BatchCommandLineRow | BatchCommandLineRow[] | null;
   listeners?: BatchListenerRow | BatchListenerRow[] | null;
@@ -53,6 +54,7 @@ interface NormalizedProcessRecord {
 }
 
 interface BatchDiscoverySnapshot {
+  windows: BrowserInfo[];
   processes: NormalizedProcessRecord[];
   commandLines: Map<number, string>;
   listeningPorts: Map<number, Set<number>>;
@@ -225,17 +227,26 @@ export class BrowserDiscovery {
   private async collectBatchSnapshot(): Promise<BatchDiscoverySnapshot> {
     const emptySnapshot: BatchDiscoverySnapshot = {
       processes: [],
+      windows: [],
       commandLines: new Map(),
       listeningPorts: new Map(),
     };
 
     const normalizedPatterns = this.collectTargetProcessPatterns();
-    if (normalizedPatterns.length === 0) {
+    const classes = Array.from(this.browserSignatures.values())
+      .flatMap((signature) => signature.windowClasses)
+      .filter((pattern) => /^[a-zA-Z0-9_.*-]+$/.test(pattern));
+    if (normalizedPatterns.length === 0 && classes.length === 0) {
       return emptySnapshot;
     }
 
+    const windowScript = this.scriptLoader
+      .getScriptPath('enum-windows-by-class.ps1')
+      .replaceAll("'", "''");
+    const classList = classes.map((name) => "'" + name + "'").join(', ');
     const psPatternsLiteral = normalizedPatterns.map((pat) => `'${pat}'`).join(', ');
     const psCommand =
+      `$windows = @(& '${windowScript}' -ClassPattern @(${classList}) | ConvertFrom-Json); ` +
       `$patterns = @(${psPatternsLiteral}); ` +
       `$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { ` +
       `$pn = [string]$_.ProcessName; ` +
@@ -256,7 +267,7 @@ export class BrowserDiscovery {
       `Where-Object { $pidMap.ContainsKey([int]$_.OwningProcess) } | ` +
       `Select-Object OwningProcess, LocalPort) ` +
       `} else { @() }; ` +
-      `@{ processes = $procs; commandLines = $cmdlines; listeners = $listeners } | ` +
+      `@{ windows = $windows; processes = $procs; commandLines = $cmdlines; listeners = $listeners } | ` +
       `ConvertTo-Json -Compress -Depth 4`;
 
     try {
@@ -298,6 +309,7 @@ export class BrowserDiscovery {
   private parseBatchSnapshot(stdout: string): BatchDiscoverySnapshot {
     const snapshot: BatchDiscoverySnapshot = {
       processes: [],
+      windows: [],
       commandLines: new Map(),
       listeningPorts: new Map(),
     };
@@ -313,6 +325,8 @@ export class BrowserDiscovery {
         return snapshot;
       }
 
+      if (payload.windows)
+        snapshot.windows = this.parseWindowsResult(JSON.stringify(payload.windows), '');
       for (const rawProc of normalizeJsonCollection(payload.processes)) {
         const pid = readPositivePid(rawProc.Id);
         if (pid === null) {
@@ -417,6 +431,11 @@ export class BrowserDiscovery {
       results.push(entry);
     }
 
+    for (const win of snapshot.windows) {
+      if (win.type !== type || seenPids.has(win.pid)) continue;
+      seenPids.add(win.pid);
+      results.push(win);
+    }
     return results;
   }
 
