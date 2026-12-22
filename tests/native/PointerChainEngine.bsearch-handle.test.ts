@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  PointerChainEngine,
-  binarySearchLevelMatch,
-  type PointerChain,
-} from '@native/PointerChainEngine';
+import { PointerChainEngine, binarySearchLevelMatch } from '@native/PointerChainEngine';
+import type { PointerChain } from '@native/PointerChainEngine.types';
 
 describe('PointerChainEngine binary-search range lookup and batch handle reuse', () => {
   it('finds the closest level match within [pointsTo - maxOff, pointsTo + maxOff]', () => {
@@ -43,6 +40,8 @@ describe('PointerChainEngine binary-search range lookup and batch handle reuse',
       targetAddress: '0x5000',
       depth: 1,
       isStatic: true,
+      lastValidated: 0,
+      isValid: false,
       links: [{ address: '0x1000', offset: 0 }],
     });
 
