@@ -142,6 +142,9 @@ export function applyGdbMemoryWrite(
   len: number,
   hexData: string,
 ): boolean {
+  if (typeof address === 'bigint' && (address < 0n || address > 0xffff_ffff_ffff_ffffn)) {
+    return false;
+  }
   if (!Number.isInteger(len) || len < 0 || len > MAX_RSP_MEMORY_IO_BYTES) {
     return false;
   }
