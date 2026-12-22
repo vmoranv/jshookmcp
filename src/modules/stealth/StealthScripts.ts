@@ -317,10 +317,9 @@ export class StealthScripts {
 
       const applySinglePassLsbNoise = (data: Uint8ClampedArray): void => {
         for (let i = 0; i + 2 < data.length; i += RGBA_STRIDE) {
-          const r = (data.at(i) ?? 0) ^ 1;
-          const g = (data.at(i + 1) ?? 0) ^ 1;
-          const b = (data.at(i + 2) ?? 0) ^ 1;
-          data.set([r, g, b], i);
+          data[i] = (data[i] ?? 0) ^ 1;
+          data[i + 1] = (data[i + 1] ?? 0) ^ 1;
+          data[i + 2] = (data[i + 2] ?? 0) ^ 1;
         }
       };
 
@@ -333,7 +332,32 @@ export class StealthScripts {
               if (imageData.data) {
                 applySinglePassLsbNoise(imageData.data);
               }
+
+              // Serialize from a detached clone canvas so source pixels are never mutated
+              // and repeated exports stay consistent instead of alternating fingerprints.
+              const doc = typeof document !== 'undefined' ? document : undefined;
+              if (doc && typeof doc.createElement === 'function') {
+                const clone = doc.createElement('canvas');
+                clone.width = this.width;
+                clone.height = this.height;
+                const cloneContext = clone.getContext('2d');
+                if (cloneContext) {
+                  cloneContext.putImageData(imageData, 0, 0);
+                  return originalToDataURL.apply(clone, args);
+                }
+              }
+
+              // Fallback for minimal non-DOM environments without document.createElement:
+              // serialize and restore the exact pre-export pixels (XOR-1 is self-inverse).
               context.putImageData(imageData, 0, 0);
+              try {
+                return originalToDataURL.apply(this, args);
+              } finally {
+                if (imageData.data) {
+                  applySinglePassLsbNoise(imageData.data);
+                }
+                context.putImageData(imageData, 0, 0);
+              }
             }
           } catch {
             // Cross-origin tainted or non-2d canvas: fall back to native toDataURL.
