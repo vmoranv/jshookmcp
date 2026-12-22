@@ -44,6 +44,9 @@ import {
 } from './breakpoint-registers';
 
 const toHex = (v: bigint) => `0x${v.toString(16).toUpperCase()}`;
+const X64_EFLAGS_OFFSET = 0x44;
+const X64_DR6_OFFSET = 0x68;
+const X64_EFLAGS_RESUME_FLAG = 0x00010000;
 
 interface ActiveBreakpoint extends BreakpointConfig {
   drIndex: number;
@@ -51,10 +54,16 @@ interface ActiveBreakpoint extends BreakpointConfig {
   lastHit?: number;
 }
 
+interface PendingBreakpointHit {
+  pid: number;
+  hit: BreakpointHit;
+}
+
 export class HardwareBreakpointEngine {
   private breakpoints = new Map<string, ActiveBreakpoint>();
   private attachedPids = new Set<number>();
   private drAllocation = [false, false, false, false]; // DR0–DR3
+  private pendingHits: PendingBreakpointHit[] = [];
 
   /** Attach to process as debugger (required before setting breakpoints) */
   async attach(pid: number): Promise<void> {
@@ -83,6 +92,7 @@ export class HardwareBreakpointEngine {
         this.drAllocation[bp.drIndex] = false;
       }
     }
+    this.pendingHits = this.pendingHits.filter((entry) => entry.pid !== pid);
 
     if (this.attachedPids.has(pid)) {
       try {
@@ -101,6 +111,9 @@ export class HardwareBreakpointEngine {
 
   /** Wait for a breakpoint hit */
   async waitForHit(timeoutMs?: number): Promise<BreakpointHit | null> {
+    const queued = this.pendingHits.shift();
+    if (queued) return queued.hit;
+
     const deadline = hitPollWindow(timeoutMs).deadline;
     while (Date.now() < deadline) {
       const remaining = Math.max(100, deadline - Date.now());
@@ -235,11 +248,12 @@ export class HardwareBreakpointEngine {
       const ctxBuf = GetThreadContext(hThread, CONTEXT_FLAGS.ALL);
       const ctx = parseContext(ctxBuf);
 
-      // AMD64: DR6 bits 0-3 indicate which breakpoint was hit.
+      // AMD64: DR6 bits 0-3 indicate which breakpoint(s) were hit.
       // ARM64: no DR6; watchpoint faults don't tag the Wvr index in CONTEXT. With
       // only 2 watchpoints we match the ARM64 breakpoint whose address equals the
       // faulting address when the caller supplies it, else the first enabled one
       // for this pid. (Runtime semantics not exercisable on an x64 host.)
+      const matched: Array<{ id: string; bp: ActiveBreakpoint }> = [];
       for (const [id, bp] of this.breakpoints) {
         if (bp.pid !== processId) continue;
 
@@ -261,25 +275,50 @@ export class HardwareBreakpointEngine {
           hit = (ctx.dr6 & drBit) !== 0n;
         }
         if (!hit) continue;
+        matched.push({ id, bp });
+      }
 
-        bp.hitCount++;
-        bp.lastHit = Date.now();
+      if (matched.length === 0) return null;
 
-        // Clear debug-register hit state (DR6 on AMD64; no-op on ARM64).
-        // For fault-class instruction execution breakpoints on AMD64, set EFLAGS.RF (0x10000)
-        // so resuming the thread steps past the breakpoint instruction instead of re-trapping.
-        if (!IS_ARM64_WINDOWS) {
-          const x64Dr6Offset = 0x68;
-          const x64EflagsOffset = 0x44;
-          const x64EflagsResumeFlag = 0x00010000;
-          ctxBuf.writeBigUInt64LE(0n, x64Dr6Offset);
-          if (bp.access === 'execute') {
-            const currentEflags = ctxBuf.readUInt32LE(x64EflagsOffset);
-            ctxBuf.writeUInt32LE((currentEflags | x64EflagsResumeFlag) >>> 0, x64EflagsOffset);
-          }
+      const hitTimestamp = Date.now();
+      const hasExecuteHit = matched.some(({ bp }) => bp.access === 'execute');
+
+      // Clear debug-register hit state (DR6 on AMD64; no-op on ARM64).
+      // For fault-class instruction execution breakpoints on AMD64, set EFLAGS.RF (0x10000)
+      // so resuming the thread steps past the breakpoint instruction instead of re-trapping.
+      if (!IS_ARM64_WINDOWS) {
+        ctxBuf.writeBigUInt64LE(0n, X64_DR6_OFFSET);
+        if (hasExecuteHit) {
+          const currentEflags = ctxBuf.readUInt32LE(X64_EFLAGS_OFFSET);
+          ctxBuf.writeUInt32LE((currentEflags | X64_EFLAGS_RESUME_FLAG) >>> 0, X64_EFLAGS_OFFSET);
         }
-        SetThreadContext(hThread, ctxBuf);
+      }
+      SetThreadContext(hThread, ctxBuf);
 
+      const registers = {
+        rax: toHex(ctx.rax),
+        rbx: toHex(ctx.rbx),
+        rcx: toHex(ctx.rcx),
+        rdx: toHex(ctx.rdx),
+        rsi: toHex(ctx.rsi),
+        rdi: toHex(ctx.rdi),
+        rsp: toHex(ctx.rsp),
+        rbp: toHex(ctx.rbp),
+        r8: toHex(ctx.r8),
+        r9: toHex(ctx.r9),
+        r10: toHex(ctx.r10),
+        r11: toHex(ctx.r11),
+        r12: toHex(ctx.r12),
+        r13: toHex(ctx.r13),
+        r14: toHex(ctx.r14),
+        r15: toHex(ctx.r15),
+        rip: toHex(ctx.rip),
+        rflags: `0x${ctx.eflags.toString(16).toUpperCase()}`,
+      };
+
+      const hits: BreakpointHit[] = matched.map(({ id, bp }) => {
+        bp.hitCount++;
+        bp.lastHit = hitTimestamp;
         return {
           breakpointId: id,
           address: bp.address,
@@ -287,31 +326,16 @@ export class HardwareBreakpointEngine {
           instructionAddress: toHex(ctx.rip),
           threadId,
           accessType: bp.access,
-          timestamp: Date.now(),
-          registers: {
-            rax: toHex(ctx.rax),
-            rbx: toHex(ctx.rbx),
-            rcx: toHex(ctx.rcx),
-            rdx: toHex(ctx.rdx),
-            rsi: toHex(ctx.rsi),
-            rdi: toHex(ctx.rdi),
-            rsp: toHex(ctx.rsp),
-            rbp: toHex(ctx.rbp),
-            r8: toHex(ctx.r8),
-            r9: toHex(ctx.r9),
-            r10: toHex(ctx.r10),
-            r11: toHex(ctx.r11),
-            r12: toHex(ctx.r12),
-            r13: toHex(ctx.r13),
-            r14: toHex(ctx.r14),
-            r15: toHex(ctx.r15),
-            rip: toHex(ctx.rip),
-            rflags: `0x${ctx.eflags.toString(16).toUpperCase()}`,
-          },
+          timestamp: hitTimestamp,
+          registers: { ...registers },
         };
+      });
+
+      for (let i = 1; i < hits.length; i++) {
+        this.pendingHits.push({ pid: processId, hit: hits[i]! });
       }
 
-      return null;
+      return hits[0] ?? null;
     } finally {
       CloseHandle(hThread);
     }
