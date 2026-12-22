@@ -592,6 +592,7 @@ export class SyscallMonitor {
     this.subprocessError = undefined;
     this.resetCapture();
 
+    const startingState = this.activeState;
     let subprocess: ChildProcess | undefined;
 
     try {
@@ -603,6 +604,7 @@ export class SyscallMonitor {
         subprocess = await this.captureWithDTrace(pid, startedAt);
       }
     } catch (error) {
+      if (this.activeState !== startingState) return;
       this.subprocessError = error instanceof Error ? error.message : String(error);
       // Fall back to simulation if subprocess fails
       this.activeState = {
@@ -619,9 +621,13 @@ export class SyscallMonitor {
     }
 
     const currentState = this.getActiveState();
-    if (currentState) {
-      currentState.subprocess = subprocess;
+    if (currentState !== startingState) {
+      // 启动过程中已经停止或更换会话，不能把旧进程交给新会话。
+      subprocess?.kill('SIGTERM');
+      if (requestedBackend === 'etw' && !currentState) await this.stopEtwKernelSession(pid);
+      return;
     }
+    startingState.subprocess = subprocess;
   }
 
   /**
@@ -635,15 +641,12 @@ export class SyscallMonitor {
     const etwSessionPid = state?.pid ?? process.pid;
 
     this.externalIngest = false;
-    if (state?.subprocess) {
-      state.subprocess.kill('SIGTERM');
-      state.subprocess = undefined;
-    }
     this.activeState = undefined;
     this.dtracePendingEntries.clear();
-
-    if (hadLiveEtwSession) {
-      await this.stopEtwKernelSession(etwSessionPid);
+    try {
+      state?.subprocess?.kill('SIGTERM');
+    } finally {
+      if (hadLiveEtwSession) await this.stopEtwKernelSession(etwSessionPid);
     }
   }
 

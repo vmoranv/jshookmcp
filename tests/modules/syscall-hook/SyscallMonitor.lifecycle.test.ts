@@ -79,4 +79,30 @@ describe('SyscallMonitor startup ordering and ETW session teardown', () => {
       expect.objectContaining({ windowsHide: true }),
     );
   });
+
+  it('releases a child returned after stop', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    const monitor = new SyscallMonitor();
+    const child = createFakeProc();
+    const waiting = Promise.withResolvers<ChildProcess>();
+    vi.spyOn(monitor, 'captureWithStrace').mockReturnValue(waiting.promise);
+    const starting = monitor.start({ backend: 'strace', simulate: false });
+    await monitor.stop();
+    waiting.resolve(child);
+    await starting;
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(monitor.isRunning()).toBe(false);
+  });
+  it('clears the running state when child cleanup throws', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    const monitor = new SyscallMonitor();
+    const child = createFakeProc();
+    vi.spyOn(child, 'kill').mockImplementation(() => {
+      throw new Error('cleanup failed');
+    });
+    vi.spyOn(monitor, 'captureWithStrace').mockResolvedValue(child);
+    await monitor.start({ backend: 'strace', simulate: false });
+    await expect(monitor.stop()).rejects.toThrow('cleanup failed');
+    expect(monitor.isRunning()).toBe(false);
+  });
 });
