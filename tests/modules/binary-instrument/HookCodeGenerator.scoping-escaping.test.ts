@@ -6,14 +6,25 @@ describe('HookCodeGenerator block scoping, escaping, and precomputed hints', () 
   it('wraps colliding sanitized function names in separate blocks and escapes quotes/newlines', () => {
     const gen = new HookCodeGenerator();
     const templates = gen.generateHooks({
-      binaryPath: '/tmp/app.so',
       functions: [
-        { name: 'aes::encrypt', address: '0x1000', size: 32, parameters: [], returnType: 'void' },
-        { name: 'aes_encrypt', address: '0x2000', size: 32, parameters: [], returnType: 'void' },
+        {
+          name: 'aes::encrypt',
+          address: '0x1000',
+          signature: 'void aes::encrypt()',
+          parameters: [],
+          returnType: 'void',
+        },
+        {
+          name: 'aes_encrypt',
+          address: '0x2000',
+          signature: 'void aes_encrypt()',
+          parameters: [],
+          returnType: 'void',
+        },
         {
           name: 'Java_com_example_"quoted"\nLine',
           address: '0x3000',
-          size: 48,
+          signature: 'void Java_com_example_quoted()',
           parameters: [],
           returnType: 'void',
         },
@@ -21,7 +32,7 @@ describe('HookCodeGenerator block scoping, escaping, and precomputed hints', () 
       imports: ['EVP_AES_encrypt'],
       strings: ['obfuscation_table'],
       callGraph: [],
-      pseudocode: {},
+      decompilations: [],
     });
 
     expect(templates).toHaveLength(3);
