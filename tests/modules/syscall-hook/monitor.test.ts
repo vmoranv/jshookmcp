@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import {
   MAX_CAPTURED_EVENTS,
@@ -72,6 +72,19 @@ vi.mock('node:child_process', () => ({
 
 const mockSpawn = vi.mocked(spawn);
 
+// ETW's short-lived creator exits before startup completes. Use a persistent
+// child for tests that exercise signal delivery and the termination deadline.
+function persistentBackend(): 'strace' | 'dtrace' {
+  if (process.platform === 'darwin') return 'dtrace';
+  if (process.platform !== 'linux') {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    onTestFinished(() => {
+      platform.mockRestore();
+    });
+  }
+  return 'strace';
+}
+
 describe('SyscallMonitor', () => {
   let monitor: SyscallMonitor;
 
@@ -143,6 +156,7 @@ describe('SyscallMonitor', () => {
   });
 
   it('kills the active subprocess when stopping a real capture session', async () => {
+    const backend = persistentBackend();
     const child = createFakeChildProcess();
     mockSpawn.mockImplementationOnce(() => {
       queueMicrotask(() => child.emit('spawn'));
@@ -150,8 +164,7 @@ describe('SyscallMonitor', () => {
     });
 
     await monitor.start({
-      backend:
-        process.platform === 'win32' ? 'etw' : process.platform === 'linux' ? 'strace' : 'dtrace',
+      backend,
       pid: 1234,
       simulate: false,
     });
@@ -217,7 +230,7 @@ describe('SyscallMonitor', () => {
   it('parses ETW stdout lines into captured events', async () => {
     const child = createFakeChildProcess();
     mockSpawn.mockImplementationOnce(() => {
-      queueMicrotask(() => child.emit('spawn'));
+      queueMicrotask(() => child.emit('exit', 0));
       return child as any;
     });
 
@@ -331,7 +344,7 @@ describe('SyscallMonitor', () => {
   it('passes requested ETW provider names through to logman as GUID flags', async () => {
     const child = createFakeChildProcess();
     mockSpawn.mockImplementationOnce(() => {
-      queueMicrotask(() => child.emit('spawn'));
+      queueMicrotask(() => child.emit('exit', 0));
       return child as any;
     });
 
@@ -357,7 +370,7 @@ describe('SyscallMonitor', () => {
   it('falls back to the NT Kernel Logger session when no ETW providers are requested', async () => {
     const child = createFakeChildProcess();
     mockSpawn.mockImplementationOnce(() => {
-      queueMicrotask(() => child.emit('spawn'));
+      queueMicrotask(() => child.emit('exit', 0));
       return child as any;
     });
 
@@ -440,14 +453,14 @@ describe('SyscallMonitor', () => {
   });
 
   it('reports simulate=false when a real subprocess is attached', async () => {
+    const backend = persistentBackend();
     const child = createFakeChildProcess();
     mockSpawn.mockImplementationOnce(() => {
       queueMicrotask(() => child.emit('spawn'));
       return child as any;
     });
     await monitor.start({
-      backend:
-        process.platform === 'win32' ? 'etw' : process.platform === 'linux' ? 'strace' : 'dtrace',
+      backend,
       pid: 7777,
       simulate: false,
     });
@@ -594,6 +607,7 @@ describe('SyscallMonitor', () => {
   // ── b3-13: restarting must terminate the previous subprocess ──────────────
 
   it('kills the previous subprocess before replacing it with a new session', async () => {
+    const backend = persistentBackend();
     const child1 = createFakeChildProcess();
     const child2 = createFakeChildProcess();
     mockSpawn.mockImplementationOnce(() => {
@@ -602,8 +616,7 @@ describe('SyscallMonitor', () => {
     });
 
     await monitor.start({
-      backend:
-        process.platform === 'win32' ? 'etw' : process.platform === 'linux' ? 'strace' : 'dtrace',
+      backend,
       pid: 1234,
       simulate: false,
     });
@@ -614,8 +627,7 @@ describe('SyscallMonitor', () => {
       return child2 as any;
     });
     const secondStart = monitor.start({
-      backend:
-        process.platform === 'win32' ? 'etw' : process.platform === 'linux' ? 'strace' : 'dtrace',
+      backend,
       pid: 1234,
       simulate: false,
     });
@@ -631,6 +643,7 @@ describe('SyscallMonitor', () => {
   });
 
   it('escalates to SIGKILL when the replaced subprocess ignores SIGTERM', async () => {
+    const backend = persistentBackend();
     vi.useFakeTimers();
     const child1 = createFakeChildProcess();
     const child2 = createFakeChildProcess();
@@ -640,8 +653,7 @@ describe('SyscallMonitor', () => {
     });
 
     await monitor.start({
-      backend:
-        process.platform === 'win32' ? 'etw' : process.platform === 'linux' ? 'strace' : 'dtrace',
+      backend,
       pid: 1234,
       simulate: false,
     });
@@ -651,8 +663,7 @@ describe('SyscallMonitor', () => {
       return child2 as any;
     });
     const secondStart = monitor.start({
-      backend:
-        process.platform === 'win32' ? 'etw' : process.platform === 'linux' ? 'strace' : 'dtrace',
+      backend,
       pid: 1234,
       simulate: false,
     });

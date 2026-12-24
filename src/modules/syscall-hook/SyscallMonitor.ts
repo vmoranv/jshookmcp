@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { SYSCALL_TRACE_SPAWN_TIMEOUT_MS } from '@src/constants';
@@ -35,6 +36,7 @@ interface MonitorState {
   startedAt: number;
   generatedEvents: number;
   subprocess?: ChildProcess;
+  etwSessionName?: string;
   etwProviders?: string[];
 }
 
@@ -60,6 +62,11 @@ export const MAX_CAPTURED_EVENTS = 100_000;
  * subprocess on restart (start() while a session is active).
  */
 export const SYSCALL_TRACE_KILL_GRACE_MS = 1_000;
+
+/**
+ * Timeout in milliseconds when stopping a Windows kernel ETW session via `logman stop -ets`.
+ */
+const ETW_SESSION_STOP_TIMEOUT_MS = 5_000;
 
 /**
  * Named ETW kernel providers (Windows) beyond the legacy "NT Kernel Logger"
@@ -294,13 +301,12 @@ function createSpawnReadyGuard<TProcess extends ChildProcess>(
   }, SYSCALL_TRACE_SPAWN_TIMEOUT_MS);
 
   return {
-    resolveReady(process: TProcess) {
-      if (settled) {
-        return;
-      }
+    resolveReady(process: TProcess): boolean {
+      if (settled) return false;
       settled = true;
       clearTimeout(timer);
       resolve(process);
+      return true;
     },
     rejectReady(error: Error) {
       if (settled) {
@@ -521,6 +527,7 @@ function parseDTraceLine(
 
 export class SyscallMonitor {
   private activeState?: MonitorState;
+  private lifecycleVersion = 0;
   private readonly capturedEvents = new RingBuffer<SyscallEvent>(MAX_CAPTURED_EVENTS);
   private droppedEvents = 0;
   private lastBackend: SyscallBackend = chooseDefaultBackend();
@@ -542,7 +549,6 @@ export class SyscallMonitor {
   async start(options?: StartOptions): Promise<void> {
     const requestedBackend = options?.backend ?? chooseDefaultBackend();
     const startedAt = Date.now();
-    this.externalIngest = false;
 
     if (!isBackendSupportedOnCurrentPlatform(requestedBackend)) {
       throw new Error(
@@ -550,10 +556,14 @@ export class SyscallMonitor {
       );
     }
 
-    // Restart semantics: a replacement session must not orphan the previous
-    // tracer subprocess — terminate it before any new capture is spawned.
-    if (this.activeState?.subprocess) {
-      await this.terminateSubprocess(this.activeState.subprocess);
+    const version = ++this.lifecycleVersion;
+    const previous = this.activeState;
+    this.externalIngest = false;
+    if (previous?.subprocess) {
+      this.activeState = undefined;
+      await this.releaseSession(previous, true);
+      // Another start, stop or external ingest took ownership during teardown.
+      if (version !== this.lifecycleVersion) return;
     }
 
     // If --simulate flag or JSHOOK_SIMULATE=1, use synthetic mode
@@ -572,8 +582,26 @@ export class SyscallMonitor {
       return;
     }
 
-    // Attempt real subprocess capture
+    // Attempt real subprocess capture. Initialize activeState and resetCapture()
+    // BEFORE spawning the collector subprocess so startup events emitted during
+    // spawn/attach are retained and captureWithETW reads the requested etwProviders.
     const pid = options?.pid ?? process.pid;
+    this.activeState = {
+      backend: requestedBackend,
+      pid: options?.pid,
+      startedAt,
+      generatedEvents: 0,
+      etwProviders: requestedBackend === 'etw' ? options?.etwProviders : undefined,
+    };
+    this.lastBackend = requestedBackend;
+    this.subprocessError = undefined;
+    this.resetCapture();
+
+    const startingState = this.activeState;
+    if (requestedBackend === 'etw') {
+      // Late completion must never close a newer session for the same PID.
+      startingState.etwSessionName = `JSHookETW_${pid}_${randomUUID()}`;
+    }
     let subprocess: ChildProcess | undefined;
 
     try {
@@ -585,6 +613,7 @@ export class SyscallMonitor {
         subprocess = await this.captureWithDTrace(pid, startedAt);
       }
     } catch (error) {
+      if (this.activeState !== startingState) return;
       this.subprocessError = error instanceof Error ? error.message : String(error);
       // Fall back to simulation if subprocess fails
       this.activeState = {
@@ -600,26 +629,35 @@ export class SyscallMonitor {
       return;
     }
 
-    this.activeState = {
-      backend: requestedBackend,
-      pid: options?.pid,
-      startedAt,
-      generatedEvents: 0,
-      subprocess,
-      etwProviders: requestedBackend === 'etw' ? options?.etwProviders : undefined,
-    };
-    this.lastBackend = requestedBackend;
-    this.resetCapture();
-    this.subprocessError = undefined;
+    startingState.subprocess = subprocess;
+    if (this.getActiveState() !== startingState) {
+      await this.releaseSession(startingState);
+    }
   }
 
+  /** Detach synchronously so even a failed cleanup cannot leave a running state. */
   async stop(): Promise<void> {
+    this.lifecycleVersion++;
+    const state = this.activeState;
     this.externalIngest = false;
-    if (this.activeState?.subprocess) {
-      this.activeState.subprocess.kill('SIGTERM');
-      this.activeState.subprocess = undefined;
-    }
     this.activeState = undefined;
+    this.dtracePendingEntries.clear();
+    if (state) await this.releaseSession(state);
+  }
+
+  /** Release only resources owned by this successful start, including late arrivals. */
+  private async releaseSession(state: MonitorState, waitForExit = false): Promise<void> {
+    const child = state.subprocess;
+    if (!child) return;
+    try {
+      if (waitForExit) {
+        await this.terminateSubprocess(child);
+      } else if (typeof child.exitCode !== 'number' && !child.signalCode) {
+        child.kill('SIGTERM');
+      }
+    } finally {
+      if (state.etwSessionName) await this.stopEtwKernelSession(state.etwSessionName);
+    }
   }
 
   /**
@@ -629,6 +667,14 @@ export class SyscallMonitor {
    * subprocess (and without the synthetic-event regeneration path).
    */
   ingestExternal(backend: SyscallBackend, events: readonly SyscallEvent[], pid?: number): void {
+    this.lifecycleVersion++;
+    const previous = this.activeState;
+    if (previous?.subprocess) {
+      // External ingestion is synchronous. Cleanup still owns its distinct session name.
+      void this.releaseSession(previous).catch(() => {
+        // Best effort, as with stopEtwKernelSession.
+      });
+    }
     this.externalIngest = true;
     this.lastBackend = backend;
     this.activeState = {
@@ -765,11 +811,11 @@ export class SyscallMonitor {
     pid: number,
     startedAt = this.activeState?.startedAt ?? Date.now(),
   ): Promise<ChildProcess> {
+    const sessionName = this.activeState?.etwSessionName ?? `JSHookETW_${pid}`;
+    const requestedProviders = this.activeState?.etwProviders ?? [];
     const { spawn } = await import('node:child_process');
 
     return new Promise<ChildProcess>((resolve, reject) => {
-      const sessionName = `JSHookETW_${pid}`;
-      const requestedProviders = this.activeState?.etwProviders ?? [];
       // Build the logman provider list. When callers request named providers
       // (kernel-process / kernel-network / kernel-file / kernel-image) we emit
       // one `-p <guid>` per provider; otherwise fall back to the legacy single
@@ -814,17 +860,17 @@ export class SyscallMonitor {
         ready.rejectReady(new Error(`ETW trace error: ${error.message}. Run as Administrator.`));
       });
 
-      logman.on('exit', (code) => {
-        if (code !== 0 && code !== undefined) {
-          // logman exits after trace is stopped; non-zero is expected
+      // The command can spawn successfully yet fail to create the session.
+      // Only a zero exit status gives this instance ownership of the trace.
+      logman.once('exit', (code) => {
+        if (code === 0) {
+          // A timed-out creator may still succeed as it exits.
+          if (!ready.resolveReady(logman)) void this.stopEtwKernelSession(sessionName);
+        } else {
           ready.rejectReady(
             new Error(`ETW trace session ended (code ${code}). Check permissions.`),
           );
         }
-      });
-
-      logman.on('spawn', () => {
-        ready.resolveReady(logman);
       });
     });
   }
@@ -942,10 +988,59 @@ export class SyscallMonitor {
     this.capturedEvents.push(event);
   }
 
-  /** Clear retained events and the drop counter for a fresh session. */
+  /** Return the current active session state without stale control-flow narrowing across awaits. */
+  private getActiveState(): MonitorState | undefined {
+    return this.activeState;
+  }
+
+  /** Clear retained events, drop counter, and buffered dtrace entries for a fresh session. */
   private resetCapture(): void {
     this.capturedEvents.clear();
     this.droppedEvents = 0;
+    this.dtracePendingEntries.clear();
+  }
+
+  /**
+   * Shut down the owned Windows kernel ETW session via `logman stop <name> -ets`.
+   * Best-effort: failures (non-elevated or already stopped) are safely ignored so `stop()`
+   * never throws when tearing down a session.
+   */
+  private async stopEtwKernelSession(sessionName: string): Promise<void> {
+    try {
+      const { spawn } = await import('node:child_process');
+      const stopper = spawn('logman', ['stop', sessionName, '-ets'], {
+        stdio: ['ignore', 'ignore', 'ignore'],
+        windowsHide: true,
+      });
+
+      const isRealChildProcess = typeof (stopper as { unref?: unknown }).unref === 'function';
+      if (!isRealChildProcess) {
+        await Promise.resolve();
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          try {
+            stopper.kill('SIGTERM');
+          } catch {
+            // Best-effort timeout termination
+          }
+          finish();
+        }, ETW_SESSION_STOP_TIMEOUT_MS);
+        stopper.once('error', finish);
+        stopper.once('exit', finish);
+      });
+    } catch {
+      // Best-effort cleanup when logman is unavailable or already stopped
+    }
   }
 
   /**
