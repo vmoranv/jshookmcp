@@ -361,7 +361,10 @@ export class MojoMonitor {
    * @param options - Optional capacity configuration.
    */
   constructor(options?: MojoMonitorOptions) {
-    this.maxInterfaces = Math.max(4, Math.trunc(options?.maxInterfaces ?? MOJO_MAX_INTERFACES));
+    const limit = options?.maxInterfaces ?? MOJO_MAX_INTERFACES;
+    this.maxInterfaces = Number.isFinite(limit)
+      ? Math.max(4, Math.trunc(limit))
+      : MOJO_MAX_INTERFACES;
     this.resetInterfaces();
   }
 
@@ -495,11 +498,19 @@ export class MojoMonitor {
   async listInterfaces(): Promise<
     Array<{ name: string; version: number; pendingMessages: number }>
   > {
+    // An interface can leave and re-enter the catalog while its messages
+    // are still buffered. Count retained messages for visible entries only.
+    const pending = new Map<string, number>();
+    for (const { interfaceName } of this.messages) {
+      if (this.interfaces.has(interfaceName)) {
+        pending.set(interfaceName, (pending.get(interfaceName) ?? 0) + 1);
+      }
+    }
     return [...this.interfaces.values()]
       .map((item) => ({
         name: item.name,
         version: item.version,
-        pendingMessages: item.pendingMessages,
+        pendingMessages: pending.get(item.name) ?? 0,
       }))
       .toSorted((left, right) => left.name.localeCompare(right.name));
   }

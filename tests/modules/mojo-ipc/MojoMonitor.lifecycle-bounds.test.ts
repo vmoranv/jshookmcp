@@ -107,4 +107,23 @@ describe('MojoMonitor chunked JSON reassembly, subprocess cleanup, and interface
     const messages = await monitor.getMessages();
     expect(messages.messages.some((m) => m.interfaceName === 'old.Test')).toBe(false);
   });
+
+  it('counts all buffered messages when an evicted interface returns', async () => {
+    const monitor = new MojoMonitor({ maxInterfaces: 4 });
+    Reflect.set(monitor, 'active', true);
+    for (const interfaceName of ['A', 'B', 'C', 'D', 'E', 'A']) {
+      monitor.recordMessage({
+        timestamp: 1,
+        sourcePid: 1,
+        targetPid: 2,
+        interfaceName,
+        messageType: 'Op',
+        payload: '00',
+        size: 1,
+      });
+    }
+    const interfaces = await monitor.listInterfaces();
+    expect(interfaces).toHaveLength(4);
+    expect(interfaces.find((item) => item.name === 'A')?.pendingMessages).toBe(2);
+  });
 });
