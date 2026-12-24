@@ -444,16 +444,18 @@ export function detectApcInjection(pid: number): ApcDetectionResult {
     if (suspiciousCount === 0) {
       verdict = 'clean';
       confidence = 95;
-    } else if (suspiciousCount <= 2 && riskReasons.every((r) => r.includes('kernel-mode'))) {
-      // 1-2 kernel-only APCs: likely legitimate (system events)
+    } else if (
+      suspiciousCount <= 2 &&
+      apcThreads.every((thread) => !thread.isAlertable && thread.kernelApcCount > 0)
+    ) {
+      // A small number of kernel-only signals may reflect ordinary system activity.
       verdict = 'clean';
       confidence = 70;
-    } else if (suspiciousCount <= 2) {
+    } else {
+      // Wait states and pending I/O are heuristics, not independent confirmation.
+      // Repeating the same signal across threads must not establish infection.
       verdict = 'suspicious';
       confidence = 60;
-    } else {
-      verdict = 'infected';
-      confidence = Math.min(85, 50 + suspiciousCount * 5);
     }
 
     return {
