@@ -213,8 +213,58 @@ export class AntiCheatDetector {
   }
 
   /**
+   * Scan a single executable section buffer for 2-byte RDTSC (0F 31) and
+   * 3-byte RDTSCP (0F 01 F9) instructions up to `remainingHits`.
+   *
+   * @param mem - Raw executable section bytes.
+   * @param sectionBase - Virtual base address of the section.
+   * @param moduleName - Owning PE module name.
+   * @param sectionName - Section header name (e.g. `.text`).
+   * @param remainingHits - Remaining per-module detection quota.
+   * @returns Matched timing-instruction detections.
+   */
+  private scanSectionBufferForTimingOpcodes(
+    mem: Buffer,
+    sectionBase: bigint,
+    moduleName: string,
+    sectionName: string,
+    remainingHits: number,
+  ): AntiCheatDetection[] {
+    const OPCODE_TWO_BYTE_ESCAPE = 0x0f;
+    const OPCODE_RDTSC_SECOND = 0x31;
+    const OPCODE_RDTSCP_SECOND = 0x01;
+    const OPCODE_RDTSCP_THIRD = 0xf9;
+
+    const hits: AntiCheatDetection[] = [];
+    for (let i = 0; i < mem.length - 1 && hits.length < remainingHits; i += 1) {
+      if (mem.at(i) !== OPCODE_TWO_BYTE_ESCAPE) continue;
+      const secondByte = mem.at(i + 1);
+      const isRdtsc = secondByte === OPCODE_RDTSC_SECOND;
+      const isRdtscp =
+        i + 2 < mem.length &&
+        secondByte === OPCODE_RDTSCP_SECOND &&
+        mem.at(i + 2) === OPCODE_RDTSCP_THIRD;
+      if (!isRdtscp && !isRdtsc) continue;
+
+      const addr = sectionBase + BigInt(i);
+      const mnemonic = isRdtscp ? 'RDTSCP' : 'RDTSC';
+      hits.push({
+        mechanism: 'timing_check',
+        confidence: 'low',
+        location: `0x${addr.toString(16)}`,
+        moduleName,
+        details: `${mnemonic} instruction in ${sectionName} of ${moduleName} — may be a timing-based anti-debug check or legitimate performance measurement.`,
+        bypassSuggestion:
+          'RDTSC/RDTSCP timing can be trapped via a VEH or hypervisor RDTSC interception. Verify the surrounding code before patching — may be benign performance instrumentation.',
+      });
+      i += isRdtscp ? 2 : 1;
+    }
+    return hits;
+  }
+
+  /**
    * Scan non-system module .text sections for embedded RDTSC (0F 31) and
-   * RDTSCP (0F F9) instructions.
+   * RDTSCP (0F 01 F9) instructions.
    *
    * Modern anti-debug/anti-cheat code frequently reads the timestamp counter
    * directly via RDTSC to measure instruction-level timing deltas — this evades
@@ -241,36 +291,27 @@ export class AntiCheatDetector {
           const sections = await this.peAnalyzer.listSections(pid, mod.base);
           let modHits = 0;
 
+          const MAX_TIMING_HITS_PER_MODULE = 8;
           for (const sec of sections) {
-            if (!sec.isExecutable) continue;
+            if (!sec.isExecutable || modHits >= MAX_TIMING_HITS_PER_MODULE) continue;
             const secRva = parseInt(sec.virtualAddress, 16);
             const secSize = Math.min(sec.virtualSize, this.options.timingMaxBytes);
             if (secSize <= 0) continue;
             if (bytesScanned + secSize > this.options.timingMaxBytes) break;
 
-            const mem = ReadProcessMemory(hProcess, BigInt(mod.base) + BigInt(secRva), secSize);
+            const sectionBase = BigInt(mod.base) + BigInt(secRva);
+            const mem = ReadProcessMemory(hProcess, sectionBase, secSize);
             bytesScanned += secSize;
 
-            for (let i = 0; i < mem.length - 1; i += 1) {
-              if (mem[i] !== 0x0f) continue;
-              const isRdtscp = mem[i + 1] === 0xf9;
-              const isRdtsc = mem[i + 1] === 0x31;
-              if (!isRdtscp && !isRdtsc) continue;
-
-              const addr = BigInt(mod.base) + BigInt(secRva) + BigInt(i);
-              detections.push({
-                mechanism: 'timing_check',
-                confidence: 'low',
-                location: `0x${addr.toString(16)}`,
-                moduleName: mod.name,
-                details: `${isRdtscp ? 'RDTSCP' : 'RDTSC'} instruction in ${sec.name} of ${mod.name} — may be a timing-based anti-debug check or legitimate performance measurement.`,
-                bypassSuggestion:
-                  'RDTSC/RDTSCP timing can be trapped via a VEH or hypervisor RDTSC interception. Verify the surrounding code before patching — may be benign performance instrumentation.',
-              });
-              modHits += 1;
-              if (modHits >= 8) break; // per-module flood cap
-            }
-            if (modHits >= 8) break;
+            const found = this.scanSectionBufferForTimingOpcodes(
+              mem,
+              sectionBase,
+              mod.name,
+              sec.name,
+              MAX_TIMING_HITS_PER_MODULE - modHits,
+            );
+            detections.push(...found);
+            modHits += found.length;
           }
         } catch (e) {
           logger.debug(`Timing instruction scan skipped for ${mod.name}: ${e}`);
