@@ -78,7 +78,34 @@ const FILE_SHARE_READ = 0x00000001;
 const FILE_SHARE_WRITE = 0x00000002;
 const OPEN_EXISTING = 3;
 const FILE_ATTRIBUTE_NORMAL = 0x80;
-const FILE_FLAG_OVERLAPPED = 0x40000000;
+const INVALID_HANDLE_UNSIGNED = 0xffffffffffffffffn;
+const INVALID_HANDLE_SIGNED = -1n;
+
+/**
+ * Safely normalize a koffi HANDLE / pointer return value (`null`, `number`, `bigint`, `string`) into a `bigint`.
+ */
+function toHandleBigInt(raw: unknown): bigint {
+  if (raw === null || raw === undefined) {
+    return 0n;
+  }
+  if (typeof raw === 'bigint') {
+    return raw;
+  }
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? BigInt(Math.trunc(raw)) : 0n;
+  }
+  if (typeof raw === 'string' && raw.length > 0) {
+    return BigInt(raw);
+  }
+  return 0n;
+}
+
+/**
+ * Return true when a normalized Win32 HANDLE is neither NULL (0) nor INVALID_HANDLE_VALUE (-1 / 0xFFFFFFFFFFFFFFFF).
+ */
+function isValidWin32Handle(handle: bigint): boolean {
+  return handle !== 0n && handle !== INVALID_HANDLE_UNSIGNED && handle !== INVALID_HANDLE_SIGNED;
+}
 
 // ── Service Control Manager FFI ──
 
@@ -88,8 +115,7 @@ function advOpenSCManager(
   desiredAccess: number,
 ): bigint {
   const fn = getAdvapi32().func('void * OpenSCManagerA(char *, char *, uint32)');
-  const result = fn(machineName, databaseName, desiredAccess);
-  return typeof result === 'bigint' ? result : BigInt(result as number | string);
+  return toHandleBigInt(fn(machineName, databaseName, desiredAccess));
 }
 
 function advCreateService(
@@ -110,22 +136,23 @@ function advCreateService(
   const fn = getAdvapi32().func(
     'void * CreateServiceA(void *, char *, char *, uint32, uint32, uint32, uint32, char *, char *, void *, char *, char *, char *)',
   );
-  const result = fn(
-    scmHandle,
-    serviceName,
-    displayName,
-    desiredAccess,
-    serviceType,
-    startType,
-    errorControl,
-    binaryPath,
-    loadOrderGroup,
-    tagId,
-    dependencies,
-    serviceStartName,
-    password,
+  return toHandleBigInt(
+    fn(
+      scmHandle,
+      serviceName,
+      displayName,
+      desiredAccess,
+      serviceType,
+      startType,
+      errorControl,
+      binaryPath,
+      loadOrderGroup,
+      tagId,
+      dependencies,
+      serviceStartName,
+      password,
+    ),
   );
-  return typeof result === 'bigint' ? result : BigInt(result as number | string);
 }
 
 function advStartService(serviceHandle: bigint, argc: number, argv: null): boolean {
@@ -166,10 +193,11 @@ function kernCreateFileW(
   flags: number,
 ): bigint {
   const fn = getKernel32().func(
-    'void * CreateFileW(str, uint32, uint32, void *, uint32, uint32, void *)',
+    'void * CreateFileW(str16, uint32, uint32, void *, uint32, uint32, void *)',
   );
-  const result = fn(devicePath, desiredAccess, shareMode, null, creationDisposition, flags, null);
-  return typeof result === 'bigint' ? result : BigInt(result as number | string);
+  return toHandleBigInt(
+    fn(devicePath, desiredAccess, shareMode, null, creationDisposition, flags, null),
+  );
 }
 
 function kernCloseHandle(handle: bigint): boolean {
@@ -222,15 +250,17 @@ function isAdmin(): boolean {
   try {
     // Check via shellapi — isUserAnAdmin equivalent
     const shell32 = requireKoffi().load(ds(DLL.shell32));
-    const fn = shell32.func('int IsUserAnAdmin()');
-    const result = fn();
-    shell32.unload();
-    return result !== 0;
+    try {
+      const fn = shell32.func('int IsUserAnAdmin()');
+      return fn() !== 0;
+    } finally {
+      shell32.unload();
+    }
   } catch {
     // Fallback: try to open SCM — if we can, we're admin
     try {
       const hScm = advOpenSCManager(null, null, SC_MANAGER_ALL_ACCESS);
-      if (hScm !== 0n) {
+      if (isValidWin32Handle(hScm)) {
         advCloseServiceHandle(hScm);
         return true;
       }
@@ -455,7 +485,7 @@ export class ByovdManager {
     try {
       // Step 1: Open SCM
       scmHandle = advOpenSCManager(null, null, SC_MANAGER_ALL_ACCESS);
-      if (scmHandle === 0n) {
+      if (!isValidWin32Handle(scmHandle)) {
         const err = getLastWin32Error();
         logger.error(`BYOVD: OpenSCManager failed: 0x${err.toString(16)}`);
         return { success: false, error: `OpenSCManager failed (0x${err.toString(16)})` };
@@ -480,17 +510,15 @@ export class ByovdManager {
 
       const lastErr = getLastWin32Error();
       // ERROR_SERVICE_EXISTS (0x431) is acceptable — the service was already installed
-      if (serviceHandle === 0n && lastErr !== 0x431) {
+      if (!isValidWin32Handle(serviceHandle) && lastErr !== 0x431) {
         logger.error(`BYOVD: CreateService failed: 0x${lastErr.toString(16)}`);
         return { success: false, error: `CreateService failed (0x${lastErr.toString(16)})` };
       }
-      if (serviceHandle === 0n) {
+      if (!isValidWin32Handle(serviceHandle)) {
         logger.warn(
           `BYOVD: ${driver.serviceName} service already exists (ERROR_SERVICE_EXISTS). ` +
             'Attempting to use existing service.',
         );
-        // The service exists — we cannot proceed without a service handle.
-        // The user must manually unload the existing service first, or use sc.exe.
         return {
           success: false,
           error:
@@ -506,27 +534,28 @@ export class ByovdManager {
         logger.error(`BYOVD: StartService failed: 0x${startErr.toString(16)}`);
         advDeleteService(serviceHandle);
         advCloseServiceHandle(serviceHandle);
+        serviceHandle = 0n;
         return { success: false, error: `StartService failed (0x${startErr.toString(16)})` };
       }
 
-      // Step 4: Open device handle
+      // Step 4: Open synchronous device handle (no FILE_FLAG_OVERLAPPED with synchronous DeviceIoControl)
       deviceHandle = kernCreateFileW(
         driver.devicePath,
         GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+        FILE_ATTRIBUTE_NORMAL,
       );
 
-      if (deviceHandle === 0n || deviceHandle === BigInt(-1)) {
+      if (!isValidWin32Handle(deviceHandle)) {
         const openErr = getLastWin32Error();
         logger.error(
           `BYOVD: CreateFile for ${driver.devicePath} failed: 0x${openErr.toString(16)}`,
         );
-        // Try to stop + delete the service
         advControlService(serviceHandle, SERVICE_CONTROL_STOP);
         advDeleteService(serviceHandle);
         advCloseServiceHandle(serviceHandle);
+        serviceHandle = 0n;
         return {
           success: false,
           error:
@@ -540,9 +569,11 @@ export class ByovdManager {
       if (!testOk) {
         logger.error('BYOVD: IOCTL self-test failed — driver may not be functional');
         kernCloseHandle(deviceHandle);
+        deviceHandle = 0n;
         advControlService(serviceHandle, SERVICE_CONTROL_STOP);
         advDeleteService(serviceHandle);
         advCloseServiceHandle(serviceHandle);
+        serviceHandle = 0n;
         return { success: false, error: 'IOCTL self-test failed' };
       }
 
@@ -569,14 +600,13 @@ export class ByovdManager {
       const msg = err instanceof Error ? err.message : String(err);
       logger.error(`BYOVD: loadDriver failed: ${msg}`);
 
-      // Cleanup on error
       try {
-        if (deviceHandle !== 0n && deviceHandle !== BigInt(-1)) kernCloseHandle(deviceHandle);
+        if (isValidWin32Handle(deviceHandle)) kernCloseHandle(deviceHandle);
       } catch {
         /* best-effort */
       }
       try {
-        if (serviceHandle !== 0n) {
+        if (isValidWin32Handle(serviceHandle)) {
           advControlService(serviceHandle, SERVICE_CONTROL_STOP);
           advDeleteService(serviceHandle);
           advCloseServiceHandle(serviceHandle);
@@ -584,13 +614,16 @@ export class ByovdManager {
       } catch {
         /* best-effort */
       }
+
+      return { success: false, error: msg };
+    } finally {
       try {
-        if (scmHandle !== 0n) advCloseServiceHandle(scmHandle);
+        if (isValidWin32Handle(scmHandle)) {
+          advCloseServiceHandle(scmHandle);
+        }
       } catch {
         /* best-effort */
       }
-
-      return { success: false, error: msg };
     }
   }
 
@@ -895,7 +928,7 @@ export class ByovdManager {
     const active = this.active;
     if (!active) return;
 
-    if (active.deviceHandle !== 0n && active.deviceHandle !== -1n) {
+    if (isValidWin32Handle(active.deviceHandle)) {
       if (!kernCloseHandle(active.deviceHandle)) throw new Error('CloseHandle(device) failed');
       active.deviceHandle = 0n;
     }
