@@ -133,12 +133,18 @@ export async function batchProcess<T, R>(
   return results;
 }
 
+/** Head-cursor threshold at which consumed TaskQueue slots are compacted. */
+const TASK_QUEUE_COMPACT_THRESHOLD = 1024;
+
 export class TaskQueue<T, R> {
-  private queue: Array<{
-    item: T;
-    resolve: (value: R) => void;
-    reject: (error: Error) => void;
-  }> = [];
+  private queue: Array<
+    | {
+        item: T;
+        resolve: (value: R) => void;
+        reject: (error: Error) => void;
+      }
+    | undefined
+  > = [];
   /**
    * Head cursor instead of Array.shift(): shift() is O(n), and add()/every
    * `finally` re-entered process(), so N adds did O(N^2) shifting. The array is
@@ -176,10 +182,15 @@ export class TaskQueue<T, R> {
    */
   private pump(): void {
     while (this.running < this.maxConcurrency && this.head < this.queue.length) {
-      const task = this.queue[this.head];
+      const idx = this.head;
+      const task = this.queue.at(idx);
+      this.queue.fill(undefined, idx, idx + 1);
       this.head++;
       if (this.head === this.queue.length) {
-        this.queue = [];
+        this.queue.length = 0;
+        this.head = 0;
+      } else if (this.head >= TASK_QUEUE_COMPACT_THRESHOLD && this.head * 2 >= this.queue.length) {
+        this.queue.splice(0, this.head);
         this.head = 0;
       }
       if (!task) continue;
