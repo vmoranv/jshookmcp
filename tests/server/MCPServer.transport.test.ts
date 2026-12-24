@@ -139,6 +139,7 @@ vi.mock('@src/constants', () => ({
   STDIO_SEND_TIMEOUT_MS: 500,
 }));
 
+import { McpLogTransport } from '@server/transport/McpLogTransport';
 import { closeServer, startHttpTransport, startStdioTransport } from '@server/MCPServer.transport';
 
 function createCtx(overrides: Record<string, unknown> = {}) {
@@ -856,6 +857,21 @@ describe('MCPServer.transport', () => {
 
     await closeServer(ctx);
     expect(disposeMock).toHaveBeenCalled();
+  });
+
+  it('waits one flush deadline when the log writer stalls on shutdown', async () => {
+    vi.useFakeTimers();
+    const mcpLog = new McpLogTransport();
+    Reflect.set(mcpLog, 'flushChain', new Promise<void>(() => {}));
+    const detach = vi.spyOn(mcpLog, 'detach');
+    const ctx = createCtx({ mcpLog });
+    const closing = closeServer(ctx);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(ctx.server.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(detach).toHaveBeenCalledTimes(1);
+    expect(ctx.server.close).toHaveBeenCalledTimes(1);
+    await closing;
   });
 
   it('returns the existing shutdownPromise when closeServer is re-entered after shutdown starts', async () => {

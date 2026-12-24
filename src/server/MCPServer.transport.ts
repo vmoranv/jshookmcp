@@ -695,6 +695,8 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
     ]);
     if (traceFlushTimer !== undefined) clearTimeout(traceFlushTimer);
 
+    await detachLogOnShutdown(ctx);
+
     try {
       await ctx.server.close();
     } catch (error) {
@@ -714,6 +716,15 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
 
 /** Default trace directory, relative to the process cwd. */
 const DEFAULT_TRACE_DIR = '.ccg/traces';
+
+/** Detach flushes the serialized log queue under one shutdown deadline. */
+async function detachLogOnShutdown(ctx: MCPServerContext): Promise<void> {
+  try {
+    await ctx.mcpLog?.detach();
+  } catch (error) {
+    logger.warn('MCP log flush on shutdown failed:', error);
+  }
+}
 
 /** Upper bound on how long shutdown waits for the trace flush to land. */
 const TRACE_FLUSH_TIMEOUT_MS = 2_000;
