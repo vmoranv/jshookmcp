@@ -119,7 +119,12 @@ interface CollectorInternals {
   getActivePageIndex?: () => Promise<number | null>;
   listPages?: () => Promise<Array<{ index: number; url: string; title: string }>>;
   selectPage?: (index: number) => Promise<void>;
-  browser: {
+  getBrowser?: () => {
+    newPage(): Promise<Page>;
+    createBrowserContext?: () => Promise<TemporaryBrowserContext>;
+  } | null;
+  acquireActivityLease?: () => () => void;
+  browser?: {
     newPage(): Promise<Page>;
     createBrowserContext?: () => Promise<TemporaryBrowserContext>;
   } | null;
@@ -235,10 +240,24 @@ interface CollectionPageSetup {
   previousActivePageIndex: number | null;
 }
 
+/**
+ * Resolve the active Puppeteer Browser instance via `getBrowser()` with fallback
+ * to `self.browser` for lightweight test doubles.
+ *
+ * @param self - Internal collector view.
+ * @returns Active Browser handle, or null when uninitialized.
+ */
+function resolveCollectorBrowser(self: CollectorInternals): CollectorInternals['browser'] {
+  if (typeof self.getBrowser === 'function') {
+    return self.getBrowser();
+  }
+  return self.browser ?? null;
+}
+
 async function resolveCollectionPage(self: CollectorInternals): Promise<CollectionPageSetup> {
   // The caller has already rejected a null browser; bind it once so the
   // narrowing survives into the closures below.
-  const browser = self.browser;
+  const browser = resolveCollectorBrowser(self);
   if (!browser) {
     throw new Error('Browser not initialized');
   }
@@ -739,11 +758,20 @@ export async function collectInnerImpl(
 
   await self.init();
 
-  if (!self.browser) {
+  if (!resolveCollectorBrowser(self)) {
     throw new Error('Browser not initialized');
   }
 
-  const setup = await resolveCollectionPage(self);
+  const releaseBrowserLease =
+    typeof self.acquireActivityLease === 'function' ? self.acquireActivityLease() : () => undefined;
+
+  let setup: CollectionPageSetup;
+  try {
+    setup = await resolveCollectionPage(self);
+  } catch (error) {
+    releaseBrowserLease();
+    throw error;
+  }
   const { page } = setup;
 
   try {
@@ -821,6 +849,10 @@ export async function collectInnerImpl(
     logger.error('Code collection failed', error);
     throw error;
   } finally {
-    await releaseCollectionPage(self, setup);
+    try {
+      await releaseCollectionPage(self, setup);
+    } finally {
+      releaseBrowserLease();
+    }
   }
 }
