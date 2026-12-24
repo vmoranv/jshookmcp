@@ -1752,7 +1752,26 @@ function mapFieldConfigValue(
 /** Page-table walking constants (x64 4-level paging). */
 const PTE_PRESENT_BIT = 1n << 0n;
 const PTE_LARGE_PAGE_BIT = 1n << 7n;
-const PTE_PFN_MASK_48 = 0x0000fffffffff000n;
+const PTE_PFN_MASK_52 = 0x000ffffffffff000n; // 4KB page frame bits 51:12
+const PTE_PFN_MASK_2MB = 0x000fffffffe00000n; // 2MB large page frame bits 51:21 (excludes PAT bit 12)
+const PTE_PFN_MASK_1GB = 0x000fffffc0000000n; // 1GB large page frame bits 51:30 (excludes PAT bit 12)
+const PAGE_OFFSET_2MB_MASK = 0x1fffffn;
+const PAGE_OFFSET_1GB_MASK = 0x3fffffffn;
+
+type ByovdPhysicalMemoryReader = Pick<
+  import('./ByovdManager').ByovdManager,
+  'isActive' | 'getActiveDriver' | 'readPhysicalMemory'
+>;
+
+async function readPresentPageTableEntry(
+  byovdManager: ByovdPhysicalMemoryReader,
+  entryAddr: bigint,
+): Promise<bigint | null> {
+  const res = await byovdManager.readPhysicalMemory(entryAddr, 8);
+  if (!res.success || !res.data || res.bytesRead < 8) return null;
+  const entry = res.data.readBigUInt64LE(0);
+  return (entry & PTE_PRESENT_BIT) !== 0n ? entry : null;
+}
 
 /**
  * Resolve a virtual address to its physical address using the BYOVD driver's
@@ -1767,13 +1786,19 @@ const PTE_PFN_MASK_48 = 0x0000fffffffff000n;
  *   - The VA must be in kernel space (0xFFFF8000_00000000+ on Windows x64)
  *     or user space where the page tables are accessible
  *
+ * @param va - Virtual address to translate.
+ * @param byovdOverride - Optional BYOVD reader override for unit testing.
  * @returns The physical address, or null if resolution failed.
+ * @internal Exported for direct page-table translation unit testing.
  */
-async function resolveVirtualToPhysical(va: bigint): Promise<bigint | null> {
-  if (process.platform !== 'win32') return null;
+export async function resolveVirtualToPhysical(
+  va: bigint,
+  byovdOverride?: ByovdPhysicalMemoryReader,
+): Promise<bigint | null> {
+  if (!byovdOverride && process.platform !== 'win32') return null;
 
   try {
-    const { byovdManager } = await import('./ByovdManager');
+    const byovdManager = byovdOverride ?? (await import('./ByovdManager')).byovdManager;
     if (!byovdManager.isActive()) return null;
 
     const driver = byovdManager.getActiveDriver();
@@ -1786,23 +1811,14 @@ async function resolveVirtualToPhysical(va: bigint): Promise<bigint | null> {
     const ptIndex = Number((va >> 12n) & 0x1ffn);
     const pageOffset = va & 0xfffn;
 
-    // Step 1: Read CR3 (PML4 physical base) — but we don't have CR3 from user mode.
-    // Instead, scan for the kernel PML4 in physical memory using the self-reference trick.
-    // For Phase 1, if CR3 is not available, we use the approach from KernelCallbackManager:
-    // scan physical memory range for the PML4 self-reference entry.
+    // Step 1: Scan physical memory for the kernel PML4 self-reference entry.
     const PML4_SELF_REF = 0x1edn;
     const PML4_SCAN_MAX = 0x1000000n; // 16MB
 
     let pml4Phys: bigint | null = null;
     for (let addr = 0x1000n; addr < PML4_SCAN_MAX; addr += 0x1000n) {
-      const entryAddr = addr + PML4_SELF_REF * 8n;
-      const result = await byovdManager.readPhysicalMemory(entryAddr, 8);
-      if (!result.success || !result.data || result.bytesRead < 8) continue;
-
-      const entry = result.data.readBigUInt64LE(0);
-      if ((entry & PTE_PRESENT_BIT) === 0n) continue;
-      const pfn = entry & PTE_PFN_MASK_48;
-      if (pfn === (addr & PTE_PFN_MASK_48)) {
+      const entry = await readPresentPageTableEntry(byovdManager, addr + PML4_SELF_REF * 8n);
+      if (entry !== null && (entry & PTE_PFN_MASK_52) === (addr & PTE_PFN_MASK_52)) {
         pml4Phys = addr;
         break;
       }
@@ -1811,48 +1827,36 @@ async function resolveVirtualToPhysical(va: bigint): Promise<bigint | null> {
     if (pml4Phys === null) return null;
 
     // Step 2: Read PML4 entry
-    const pml4eAddr = pml4Phys + BigInt(pml4Index * 8);
-    const pml4eRes = await byovdManager.readPhysicalMemory(pml4eAddr, 8);
-    if (!pml4eRes.success || !pml4eRes.data || pml4eRes.bytesRead < 8) return null;
-    const pml4e = pml4eRes.data.readBigUInt64LE(0);
-    if ((pml4e & PTE_PRESENT_BIT) === 0n) return null;
+    const pml4e = await readPresentPageTableEntry(byovdManager, pml4Phys + BigInt(pml4Index * 8));
+    if (pml4e === null) return null;
 
     // Step 3: Read PDPT entry
-    const pdptBase = pml4e & PTE_PFN_MASK_48;
-    const pdpteAddr = pdptBase + BigInt(pdptIndex * 8);
-    const pdpteRes = await byovdManager.readPhysicalMemory(pdpteAddr, 8);
-    if (!pdpteRes.success || !pdpteRes.data || pdpteRes.bytesRead < 8) return null;
-    const pdpte = pdpteRes.data.readBigUInt64LE(0);
-    if ((pdpte & PTE_PRESENT_BIT) === 0n) return null;
+    const pdptBase = pml4e & PTE_PFN_MASK_52;
+    const pdpte = await readPresentPageTableEntry(byovdManager, pdptBase + BigInt(pdptIndex * 8));
+    if (pdpte === null) return null;
 
-    // Check for 1GB large page
+    // Check for 1GB large page (bits 51:30 physical base + bits 29:0 intra-page offset)
     if ((pdpte & PTE_LARGE_PAGE_BIT) !== 0n) {
-      return (pdpte & PTE_PFN_MASK_48) + pageOffset;
+      return (pdpte & PTE_PFN_MASK_1GB) + (va & PAGE_OFFSET_1GB_MASK);
     }
 
     // Step 4: Read PD entry
-    const pdBase = pdpte & PTE_PFN_MASK_48;
-    const pdeAddr = pdBase + BigInt(pdIndex * 8);
-    const pdeRes = await byovdManager.readPhysicalMemory(pdeAddr, 8);
-    if (!pdeRes.success || !pdeRes.data || pdeRes.bytesRead < 8) return null;
-    const pde = pdeRes.data.readBigUInt64LE(0);
-    if ((pde & PTE_PRESENT_BIT) === 0n) return null;
+    const pdBase = pdpte & PTE_PFN_MASK_52;
+    const pde = await readPresentPageTableEntry(byovdManager, pdBase + BigInt(pdIndex * 8));
+    if (pde === null) return null;
 
-    // Check for 2MB large page
+    // Check for 2MB large page (bits 51:21 physical base + bits 20:0 intra-page offset)
     if ((pde & PTE_LARGE_PAGE_BIT) !== 0n) {
-      return (pde & PTE_PFN_MASK_48) + (va & 0x1fffffn);
+      return (pde & PTE_PFN_MASK_2MB) + (va & PAGE_OFFSET_2MB_MASK);
     }
 
     // Step 5: Read PT entry
-    const ptBase = pde & PTE_PFN_MASK_48;
-    const pteAddr = ptBase + BigInt(ptIndex * 8);
-    const pteRes = await byovdManager.readPhysicalMemory(pteAddr, 8);
-    if (!pteRes.success || !pteRes.data || pteRes.bytesRead < 8) return null;
-    const pte = pteRes.data.readBigUInt64LE(0);
-    if ((pte & PTE_PRESENT_BIT) === 0n) return null;
+    const ptBase = pde & PTE_PFN_MASK_52;
+    const pte = await readPresentPageTableEntry(byovdManager, ptBase + BigInt(ptIndex * 8));
+    if (pte === null) return null;
 
     // 4KB page
-    return (pte & PTE_PFN_MASK_48) + pageOffset;
+    return (pte & PTE_PFN_MASK_52) + pageOffset;
   } catch {
     return null;
   }
