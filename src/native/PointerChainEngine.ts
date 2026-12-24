@@ -301,46 +301,62 @@ export class PointerChainEngine {
   }
 
   /**
+   * Validate a pointer chain using an already-opened ProcessHandle.
+   */
+  private async validateChainWithHandle(
+    handle: ProcessHandle,
+    chain: PointerChain,
+  ): Promise<ChainValidationResult> {
+    const resolved = await this.resolveChainInternal(handle, chain);
+    if (resolved.brokenAt !== undefined) {
+      return {
+        chainId: chain.id,
+        isValid: false,
+        resolvedAddress: null,
+        expectedAddress: chain.targetAddress,
+        brokenAt: resolved.brokenAt,
+      };
+    }
+
+    const expectedAddr = parseAddress(chain.targetAddress);
+    const isValid = resolved.currentAddr === expectedAddr;
+
+    return {
+      chainId: chain.id,
+      isValid,
+      resolvedAddress: formatAddress(resolved.currentAddr),
+      expectedAddress: chain.targetAddress,
+      brokenAt: isValid ? undefined : chain.links.length - 1,
+    };
+  }
+
+  /**
    * Validate a pointer chain by re-dereferencing each link.
    */
   async validateChain(pid: number, chain: PointerChain): Promise<ChainValidationResult> {
     const handle = this.provider.openProcess(pid, false);
     try {
-      const resolved = await this.resolveChainInternal(handle, chain);
-      if (resolved.brokenAt !== undefined) {
-        return {
-          chainId: chain.id,
-          isValid: false,
-          resolvedAddress: null,
-          expectedAddress: chain.targetAddress,
-          brokenAt: resolved.brokenAt,
-        };
-      }
-
-      const expectedAddr = parseAddress(chain.targetAddress);
-      const isValid = resolved.currentAddr === expectedAddr;
-
-      return {
-        chainId: chain.id,
-        isValid,
-        resolvedAddress: formatAddress(resolved.currentAddr),
-        expectedAddress: chain.targetAddress,
-        brokenAt: isValid ? undefined : chain.links.length - 1,
-      };
+      return await this.validateChainWithHandle(handle, chain);
     } finally {
       this.provider.closeProcess(handle);
     }
   }
 
   /**
-   * Validate multiple chains in batch.
+   * Validate multiple chains in batch while reusing a single ProcessHandle.
    */
   async validateChains(pid: number, chains: PointerChain[]): Promise<ChainValidationResult[]> {
-    const results: ChainValidationResult[] = [];
-    for (const chain of chains) {
-      results.push(await this.validateChain(pid, chain));
+    if (chains.length === 0) return [];
+    const handle = this.provider.openProcess(pid, false);
+    try {
+      const results: ChainValidationResult[] = [];
+      for (const chain of chains) {
+        results.push(await this.validateChainWithHandle(handle, chain));
+      }
+      return results;
+    } finally {
+      this.provider.closeProcess(handle);
     }
-    return results;
   }
 
   /**
@@ -549,6 +565,7 @@ export class PointerChainEngine {
       staticOnly,
       levelResults,
       levelIndex: indexLevelsByPointerAddress(levelResults),
+      sortedLevels: sortLevelsByPointerAddress(levelResults),
     };
 
     // For each depth, create chains: depth 0 is the direct-pointer case,
@@ -645,9 +662,10 @@ interface ChainBuildContext {
   staticOnly: boolean;
   levelResults: LevelMatch[][];
   levelIndex: Map<bigint, LevelMatch>[];
+  sortedLevels: LevelMatch[][];
 }
 
-/** Pre-index every level by pointerAddress for O(1) backward lookups. */
+/** Pre-index every level by pointerAddress for O(1) exact backward lookups. */
 function indexLevelsByPointerAddress(levelResults: LevelMatch[][]): Map<bigint, LevelMatch>[] {
   return levelResults.map((level) => {
     const index = new Map<bigint, LevelMatch>();
@@ -656,20 +674,55 @@ function indexLevelsByPointerAddress(levelResults: LevelMatch[][]): Map<bigint, 
   });
 }
 
-/** Find the previous level's match whose pointerAddress is within maxOff. */
+/** Pre-sort every level by pointerAddress ascending for O(log N) range backtracking. */
+function sortLevelsByPointerAddress(levelResults: LevelMatch[][]): LevelMatch[][] {
+  return levelResults.map((level) =>
+    level.toSorted((a, b) =>
+      a.pointerAddress < b.pointerAddress ? -1 : a.pointerAddress > b.pointerAddress ? 1 : 0,
+    ),
+  );
+}
+
+/**
+ * Binary-search a sorted level array for a match within `[pointsTo - maxOff, pointsTo + maxOff]`.
+ * Exported for deterministic O(log N) range-lookup unit verification.
+ */
+export function binarySearchLevelMatch(
+  sorted: readonly LevelMatch[],
+  pointsTo: bigint,
+  maxOff: bigint,
+): LevelMatch | undefined {
+  if (sorted.length === 0) return undefined;
+  // Only the two neighbors of the insertion point can be closest.
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    const entry = sorted.at(mid);
+    if (entry && entry.pointerAddress < pointsTo) lo = mid + 1;
+    else hi = mid;
+  }
+
+  const left = lo > 0 ? sorted.at(lo - 1) : undefined;
+  const right = sorted.at(lo);
+  const leftDistance = left ? pointsTo - left.pointerAddress : maxOff + 1n;
+  const rightDistance = right ? right.pointerAddress - pointsTo : maxOff + 1n;
+  if (leftDistance <= rightDistance && leftDistance <= maxOff) return left;
+  return rightDistance <= maxOff ? right : undefined;
+}
+
+/** Find the previous level's match whose pointerAddress is within maxOff in O(log N). */
 function findPrevMatch(
   ctx: ChainBuildContext,
   levelIdx: number,
   pointsTo: bigint,
 ): LevelMatch | undefined {
-  const exact = ctx.levelIndex[levelIdx]!.get(pointsTo);
+  const exactMap = ctx.levelIndex.at(levelIdx);
+  const exact = exactMap?.get(pointsTo);
   if (exact) return exact;
-  for (const pm of ctx.levelResults[levelIdx]!) {
-    const diff =
-      pointsTo > pm.pointerAddress ? pointsTo - pm.pointerAddress : pm.pointerAddress - pointsTo;
-    if (diff <= ctx.maxOff) return pm;
-  }
-  return undefined;
+  const sortedLevel = ctx.sortedLevels.at(levelIdx);
+  if (!sortedLevel) return undefined;
+  return binarySearchLevelMatch(sortedLevel, pointsTo, ctx.maxOff);
 }
 
 /** Build the link list for a depth-N chain, or null when any hop is missing. */
