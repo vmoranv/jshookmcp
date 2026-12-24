@@ -303,37 +303,73 @@ export class StealthScripts {
     });
   }
 
+  /**
+   * Inject single-pass 1-LSB canvas pixel noise while avoiding double-XOR
+   * cancellation in `toDataURL` and guarding 0x0 or cross-origin tainted canvases.
+   *
+   * @param page - Puppeteer page to instrument on new documents.
+   */
   static async mockCanvas(page: Page): Promise<void> {
     await page.evaluateOnNewDocument(() => {
       const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
       const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+      const RGBA_STRIDE = 4;
+
+      const applySinglePassLsbNoise = (data: Uint8ClampedArray): void => {
+        for (let i = 0; i + 2 < data.length; i += RGBA_STRIDE) {
+          data[i] = (data[i] ?? 0) ^ 1;
+          data[i + 1] = (data[i + 1] ?? 0) ^ 1;
+          data[i + 2] = (data[i + 2] ?? 0) ^ 1;
+        }
+      };
 
       HTMLCanvasElement.prototype.toDataURL = function (...args) {
-        const context = this.getContext('2d');
-        if (context) {
-          const imageData = context.getImageData(0, 0, this.width, this.height);
-          const data = imageData.data;
-          if (data) {
-            for (let i = 0; i < data.length; i += 4) {
-              data[i] = data[i]! ^ 1;
-              data[i + 1] = data[i + 1]! ^ 1;
-              data[i + 2] = data[i + 2]! ^ 1;
+        if (this.width > 0 && this.height > 0) {
+          try {
+            const context = this.getContext('2d');
+            if (context) {
+              const imageData = originalGetImageData.call(context, 0, 0, this.width, this.height);
+              if (imageData.data) {
+                applySinglePassLsbNoise(imageData.data);
+              }
+
+              // Serialize from a detached clone canvas so source pixels are never mutated
+              // and repeated exports stay consistent instead of alternating fingerprints.
+              const doc = typeof document !== 'undefined' ? document : undefined;
+              if (doc && typeof doc.createElement === 'function') {
+                const clone = doc.createElement('canvas');
+                clone.width = this.width;
+                clone.height = this.height;
+                const cloneContext = clone.getContext('2d');
+                if (cloneContext) {
+                  cloneContext.putImageData(imageData, 0, 0);
+                  return originalToDataURL.apply(clone, args);
+                }
+              }
+
+              // Fallback for minimal non-DOM environments without document.createElement:
+              // serialize and restore the exact pre-export pixels (XOR-1 is self-inverse).
+              context.putImageData(imageData, 0, 0);
+              try {
+                return originalToDataURL.apply(this, args);
+              } finally {
+                if (imageData.data) {
+                  applySinglePassLsbNoise(imageData.data);
+                }
+                context.putImageData(imageData, 0, 0);
+              }
             }
+          } catch {
+            // Cross-origin tainted or non-2d canvas: fall back to native toDataURL.
           }
-          context.putImageData(imageData, 0, 0);
         }
         return originalToDataURL.apply(this, args);
       };
 
       CanvasRenderingContext2D.prototype.getImageData = function (...args) {
         const imageData = originalGetImageData.apply(this, args);
-        const data = imageData.data;
-        if (data) {
-          for (let i = 0; i < data.length; i += 4) {
-            data[i] = data[i]! ^ 1;
-            data[i + 1] = data[i + 1]! ^ 1;
-            data[i + 2] = data[i + 2]! ^ 1;
-          }
+        if (imageData.data) {
+          applySinglePassLsbNoise(imageData.data);
         }
         return imageData;
       };
