@@ -713,18 +713,8 @@ export class GdbRspServer extends EventEmitter {
     // vCont;s[:tid] — single step
     // vCont;t[:tid] — stop
 
-    const session = this.config.getSession(this.config.sessionId);
-    const eng = session.emulator.engine;
-
     if (data.includes(';s')) {
-      // Single step: advance PC by 4 (ARM64 fixed-width instruction).
-      try {
-        const pc = eng.readRegister('pc');
-        eng.writeRegister('pc', pc + 4);
-        return encodeRspPacket('S05;thread:1;');
-      } catch {
-        return encodeRspPacket('E01');
-      }
+      return this.handleStep();
     }
 
     if (data.includes(';c')) {

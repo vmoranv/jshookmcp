@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { applyGdbMemoryWrite } from '@native/GdbRspServer';
+import { encodeRspPacket } from '@native/GdbRspProtocol';
+import { GdbRspServer, applyGdbMemoryWrite } from '@native/GdbRspServer';
 import type { GdbEmulatorEngine } from '@native/GdbRspServer.types';
 
 describe('GdbRspServer 64-bit BigInt memory writes and AArch64 TBI0 tag stripping', () => {
@@ -27,5 +28,30 @@ describe('GdbRspServer 64-bit BigInt memory writes and AArch64 TBI0 tag strippin
     const engine = { writeMemory64 } as unknown as GdbEmulatorEngine;
     expect(applyGdbMemoryWrite(engine, value, 1, '00')).toBe(false);
     expect(writeMemory64).not.toHaveBeenCalled();
+  });
+
+  it('preserves wide program counters for both forms of simulated single-step', () => {
+    const pc = (1n << 56n) + 4n;
+    const writeRegister = vi.fn();
+    const engine = {
+      readRegister: () => Number(pc),
+      readRegisterValue: () => pc,
+      writeRegister,
+      readMemory: () => new Uint8Array(),
+    };
+    const server = new GdbRspServer({
+      host: '127.0.0.1',
+      port: 0,
+      sessionId: 'test',
+      getSession: (id) => ({ id, emulator: { engine }, createdAt: 0, lastUsedAt: 0 }),
+    });
+    const transport = server as unknown as { processPacket(packet: string, id: number): string };
+    for (const command of ['s', 'vCont;s']) {
+      transport.processPacket(encodeRspPacket(command), 1);
+    }
+    expect(writeRegister.mock.calls).toEqual([
+      ['pc', pc + 4n],
+      ['pc', pc + 4n],
+    ]);
   });
 });
