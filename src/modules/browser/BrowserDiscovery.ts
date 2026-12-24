@@ -190,14 +190,16 @@ export class BrowserDiscovery {
    * @returns Discovered browser instances with detected debug ports.
    */
   async discoverBrowsers(): Promise<BrowserInfo[]> {
-    const results: BrowserInfo[] = [];
+    const results = new Map<number, BrowserInfo>();
     this.batchDiscoveryDepth += 1;
     try {
       for (const [type, signature] of this.browserSignatures) {
         const browsers = await this.findBySignature(type, signature);
-        results.push(...browsers);
+        for (const browser of browsers) {
+          if (!results.has(browser.pid)) results.set(browser.pid, browser);
+        }
       }
-      return results;
+      return Array.from(results.values());
     } finally {
       this.batchDiscoveryDepth -= 1;
       if (this.batchDiscoveryDepth <= 0) {
@@ -246,7 +248,7 @@ export class BrowserDiscovery {
     const classList = classes.map((name) => "'" + name + "'").join(', ');
     const psPatternsLiteral = normalizedPatterns.map((pat) => `'${pat}'`).join(', ');
     const psCommand =
-      `$windows = @(& '${windowScript}' -ClassPattern @(${classList}) | ConvertFrom-Json); ` +
+      `$windows = (& '${windowScript}' -ClassPattern @(${classList}) | ConvertFrom-Json); ` +
       `$patterns = @(${psPatternsLiteral}); ` +
       `$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { ` +
       `$pn = [string]$_.ProcessName; ` +
@@ -255,6 +257,7 @@ export class BrowserDiscovery {
       `} | Select-Object Id, ProcessName, MainWindowTitle, MainWindowHandle); ` +
       `$pidMap = @{}; ` +
       `foreach ($p in $procs) { if ($null -ne $p.Id) { $pidMap[[int]$p.Id] = $true } }; ` +
+      `foreach ($w in $windows) { if ($null -ne $w.ProcessId) { $pidMap[[int]$w.ProcessId] = $true } }; ` +
       `$cmdlines = if ($pidMap.Count -gt 0) { ` +
       `@(Get-CimInstance Win32_Process -OperationTimeoutSec ${BATCH_CIM_OPERATION_TIMEOUT_SEC} ` +
       `-ErrorAction SilentlyContinue | Where-Object { $pidMap.ContainsKey([int]$_.ProcessId) } | ` +
@@ -342,6 +345,16 @@ export class BrowserDiscovery {
         snapshot.processes.push({ pid, processName, hwnd, title });
       }
 
+      // Shared window classes can label Edge as Chrome. Use a window only
+      // when the batch has no matching process name for that PID.
+      const patterns = this.collectTargetProcessPatterns();
+      const matchedPids = new Set<number>();
+      for (const proc of snapshot.processes) {
+        const name = proc.processName.toLowerCase();
+        if (patterns.some((stem) => name.includes(stem))) matchedPids.add(proc.pid);
+      }
+      snapshot.windows = snapshot.windows.filter((win) => !matchedPids.has(win.pid));
+
       for (const rawCmd of normalizeJsonCollection(payload.commandLines)) {
         const pid = readPositivePid(rawCmd.ProcessId);
         if (
@@ -408,33 +421,26 @@ export class BrowserDiscovery {
       }
 
       seenPids.add(proc.pid);
-      const entry: BrowserInfo = {
+      results.push({
         type: type as BrowserInfo['type'],
         pid: proc.pid,
         hwnd: proc.hwnd,
         title: proc.title,
-      };
-
-      const cmdPort = extractDebugPortFromCommandLine(snapshot.commandLines.get(proc.pid));
-      if (cmdPort !== null) {
-        entry.debugPort = cmdPort;
-      } else {
-        const listening = snapshot.listeningPorts.get(proc.pid);
-        if (listening) {
-          const matchedPort = signature.debugPorts.find((candidate) => listening.has(candidate));
-          if (matchedPort !== undefined) {
-            entry.debugPort = matchedPort;
-          }
-        }
-      }
-
-      results.push(entry);
+      });
     }
 
     for (const win of snapshot.windows) {
       if (win.type !== type || seenPids.has(win.pid)) continue;
       seenPids.add(win.pid);
-      results.push(win);
+      results.push({ ...win });
+    }
+
+    for (const entry of results) {
+      const listening = snapshot.listeningPorts.get(entry.pid);
+      const port =
+        extractDebugPortFromCommandLine(snapshot.commandLines.get(entry.pid)) ??
+        signature.debugPorts.find((candidate) => listening?.has(candidate));
+      if (port !== undefined) entry.debugPort = port;
     }
     return results;
   }

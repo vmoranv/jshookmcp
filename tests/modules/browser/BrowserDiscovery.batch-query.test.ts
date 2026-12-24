@@ -66,4 +66,48 @@ describe('BrowserDiscovery batched PowerShell discovery', () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]?.[0]).toContain('enum-windows-by-class.ps1');
   });
+
+  it('prefers the matched process over a shared Chromium window class for the same PID', async () => {
+    const discovery = new BrowserDiscovery();
+    const run = vi.fn(async () =>
+      JSON.stringify({
+        processes: [{ Id: 42, ProcessName: 'msedge', MainWindowTitle: 'Demo' }],
+        windows: [
+          { ProcessId: 42, ClassName: 'Chrome_WidgetWin_1', Title: 'Demo', Handle: '1' },
+          { ProcessId: 42, ClassName: 'Chrome_WidgetWin_1', Title: 'Other', Handle: '2' },
+        ],
+      }),
+    );
+    Reflect.set(discovery, 'execPowerShell', run);
+    const result = await discovery.discoverBrowsers();
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ pid: 42, type: 'edge' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins window-only PIDs to the same metadata as process rows in one batch', async () => {
+    const discovery = new BrowserDiscovery();
+    const run = vi.fn(async (_command: string) =>
+      JSON.stringify({
+        processes: [],
+        windows: [
+          { ProcessId: 9001, ClassName: 'Chrome_WidgetWin_1', Title: 'Demo', Handle: '42' },
+          { ProcessId: 9002, ClassName: 'MozillaWindowClass', Title: 'Other', Handle: '43' },
+        ],
+        commandLines: [{ ProcessId: 9002, CommandLine: 'firefox --remote-debugging-port=9333' }],
+        listeners: [
+          { OwningProcess: 9001, LocalPort: 9222 },
+          { OwningProcess: 9002, LocalPort: 9222 },
+        ],
+      }),
+    );
+    Reflect.set(discovery, 'execPowerShell', run);
+    const result = await discovery.discoverBrowsers();
+    expect(result).toMatchObject([
+      { pid: 9001, type: 'chrome', debugPort: 9222 },
+      { pid: 9002, type: 'firefox', debugPort: 9333 },
+    ]);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]?.[0]).toContain('foreach ($w in $windows)');
+  });
 });
