@@ -353,8 +353,8 @@ export function createJscramblerPasses(babel: JscramblerCoreBabel): JscramblerPa
               break;
           }
 
-          if (result !== undefined) {
-            path.replaceWith(types.numericLiteral(result));
+          if (result !== undefined && Number.isFinite(result)) {
+            path.replaceWith(types.valueToNode(result));
             count++;
           }
         }
