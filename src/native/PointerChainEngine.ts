@@ -693,38 +693,22 @@ export function binarySearchLevelMatch(
   maxOff: bigint,
 ): LevelMatch | undefined {
   if (sorted.length === 0) return undefined;
-  const minAddr = pointsTo > maxOff ? pointsTo - maxOff : 0n;
-  const maxAddr = pointsTo + maxOff;
-
+  // Only the two neighbors of the insertion point can be closest.
   let lo = 0;
   let hi = sorted.length;
   while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    const midEntry = sorted.at(mid);
-    if (midEntry && midEntry.pointerAddress < minAddr) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
+    const mid = lo + Math.floor((hi - lo) / 2);
+    const entry = sorted.at(mid);
+    if (entry && entry.pointerAddress < pointsTo) lo = mid + 1;
+    else hi = mid;
   }
 
-  let best: LevelMatch | undefined;
-  let bestDiff = maxOff + 1n;
-  for (let idx = lo; idx < sorted.length; idx++) {
-    const candidate = sorted.at(idx);
-    if (!candidate) break;
-    if (candidate.pointerAddress > maxAddr) break;
-    const diff =
-      pointsTo >= candidate.pointerAddress
-        ? pointsTo - candidate.pointerAddress
-        : candidate.pointerAddress - pointsTo;
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = candidate;
-      if (diff === 0n) break;
-    }
-  }
-  return best;
+  const left = lo > 0 ? sorted.at(lo - 1) : undefined;
+  const right = sorted.at(lo);
+  const leftDistance = left ? pointsTo - left.pointerAddress : maxOff + 1n;
+  const rightDistance = right ? right.pointerAddress - pointsTo : maxOff + 1n;
+  if (leftDistance <= rightDistance && leftDistance <= maxOff) return left;
+  return rightDistance <= maxOff ? right : undefined;
 }
 
 /** Find the previous level's match whose pointerAddress is within maxOff in O(log N). */

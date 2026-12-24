@@ -55,4 +55,21 @@ describe('PointerChainEngine binary-search range lookup and batch handle reuse',
     expect(openProcess).toHaveBeenCalledTimes(1);
     expect(closeProcess).toHaveBeenCalledTimes(1);
   });
+
+  it('bounds comparisons in dense ranges and prefers the lower neighbor on a tie', () => {
+    let reads = 0;
+    const level = Array.from({ length: 4096 }, (_, i) => ({
+      get pointerAddress() {
+        reads++;
+        return BigInt(2 * i);
+      },
+      pointsTo: 0n,
+      offset: 0,
+    }));
+    expect(binarySearchLevelMatch(level, 4095n, 8192n)).toBe(level.at(2047));
+    expect(reads).toBeLessThan(32);
+    expect(binarySearchLevelMatch(level, 0n, 0n)).toBe(level.at(0));
+    expect(binarySearchLevelMatch(level, 8191n, 1n)).toBe(level.at(-1));
+    expect(binarySearchLevelMatch(level, 8191n, 0n)).toBeUndefined();
+  });
 });
