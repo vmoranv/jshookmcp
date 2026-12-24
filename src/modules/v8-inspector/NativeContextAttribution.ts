@@ -168,7 +168,7 @@ function propagateAttribution(
     const ordinal = queue[queueIndex];
     if (ordinal === undefined) continue;
     const current = attribution[ordinal] ?? NO_NATIVE_CONTEXT;
-    if (current < 0) continue;
+    if (current === NO_NATIVE_CONTEXT) continue;
 
     for (
       let edgeIndex = adjacency.head[ordinal] ?? -1;
