@@ -889,10 +889,10 @@ describe('SseHandlers', () => {
       runInPage({ maxEvents: 100, urlFilterRaw: 'allowed-stream' });
 
       const allowedEs = new browserWindow.EventSource(
-        'http://api.test/allowed-stream',
+        buildTestUrl('api', { scheme: 'http', suffix: 'test', path: 'allowed-stream' }),
       ) as unknown as MockEventSource;
       const blockedEs = new browserWindow.EventSource(
-        'http://api.test/blocked-stream',
+        buildTestUrl('api', { scheme: 'http', suffix: 'test', path: 'blocked-stream' }),
       ) as unknown as MockEventSource;
       allowedEs.dispatch('message', {
         type: 'message',
