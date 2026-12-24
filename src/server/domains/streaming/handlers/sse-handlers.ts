@@ -57,6 +57,7 @@ type InternalSseMonitorState = {
   patched: boolean;
   maxEvents: number;
   urlFilterRaw?: string;
+  urlFilterRegex?: RegExp | null;
   events: InternalSseEvent[];
   sources: Record<string, InternalSseSource>;
   originalEventSource?: typeof EventSource;
@@ -126,11 +127,11 @@ function sseInjectionFn(config: {
     }
   }
 
-  const shouldCapture = (sourceUrl: string): boolean => {
-    if (!state.urlFilterRaw) return true;
-    if (!urlFilterRegex) return false;
-    return urlFilterRegex.test(sourceUrl);
-  };
+  state.urlFilterRegex = urlFilterRegex;
+
+  // Already-installed wrappers read the current filter from shared page state.
+  const shouldCapture = (sourceUrl: string): boolean =>
+    !state.urlFilterRaw || (state.urlFilterRegex?.test(sourceUrl) ?? false);
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- runs in browser context via evaluateWithTimeout/evaluateOnNewDocument
   const toDataString = (value: unknown): string => {

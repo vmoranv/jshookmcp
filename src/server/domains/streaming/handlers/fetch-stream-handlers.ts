@@ -76,6 +76,7 @@ function fetchStreamInjectionFn(config: {
     patched: boolean;
     maxEvents: number;
     urlFilterRaw?: string;
+    urlFilterRegex?: RegExp | null;
     events: FsEvent[];
     sources: Record<string, FsSource>;
     originalFetch?: typeof fetch;
@@ -142,11 +143,11 @@ function fetchStreamInjectionFn(config: {
     }
   }
 
-  const shouldCapture = (sourceUrl: string): boolean => {
-    if (!state.urlFilterRaw) return true;
-    if (!urlFilterRegex) return false;
-    return urlFilterRegex.test(sourceUrl);
-  };
+  state.urlFilterRegex = urlFilterRegex;
+
+  // Already-installed wrappers read the current filter from shared page state.
+  const shouldCapture = (sourceUrl: string): boolean =>
+    !state.urlFilterRaw || (state.urlFilterRegex?.test(sourceUrl) ?? false);
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- runs serialized in the browser; must stay nested so it is captured by String(fn).
   const safeString = (value: unknown): string => {

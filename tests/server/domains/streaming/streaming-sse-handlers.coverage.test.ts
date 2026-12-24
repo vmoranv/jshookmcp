@@ -858,6 +858,59 @@ describe('SseHandlers', () => {
       expect(monitorState.events).toHaveLength(1);
       expect(monitorState.events[0]!.dataPreview).toBe('captured');
     });
+
+    it('dynamically updates urlFilterRegex on shared state when re-enabled on an already-patched window', async () => {
+      let capturedFn: (input: Record<string, unknown>) => unknown = () => ({ success: false });
+      mockPage.evaluate.mockImplementation(async (fn: unknown) => {
+        capturedFn = fn as (input: Record<string, unknown>) => unknown;
+        return {
+          success: true,
+          message: 'SSE monitor enabled',
+          patched: true,
+          maxEvents: 2000,
+          existingEvents: 0,
+        };
+      });
+      await handlers.handleSseMonitorEnable({});
+
+      const browserWindow = { EventSource: MockEventSource } as {
+        EventSource: typeof MockEventSource;
+        __jshookSSEMonitor?: Record<string, unknown>;
+      };
+      const serialized = `(${String(capturedFn)})`;
+      const runInPage = runInNewContext(serialized, { window: browserWindow }) as (
+        input: Record<string, unknown>,
+      ) => unknown;
+
+      // 1st injection: no filter (patches EventSource)
+      const first = runInPage({ maxEvents: 100 }) as { patched?: boolean } | undefined;
+      expect(first?.patched).toBe(true);
+      // 2nd injection on same window: dynamic urlFilter added
+      runInPage({ maxEvents: 100, urlFilterRaw: 'allowed-stream' });
+
+      const allowedEs = new browserWindow.EventSource(
+        'http://api.test/allowed-stream',
+      ) as unknown as MockEventSource;
+      const blockedEs = new browserWindow.EventSource(
+        'http://api.test/blocked-stream',
+      ) as unknown as MockEventSource;
+      allowedEs.dispatch('message', {
+        type: 'message',
+        data: 'allowed-payload',
+        lastEventId: '1',
+      } as unknown as Event);
+      blockedEs.dispatch('message', {
+        type: 'message',
+        data: 'blocked-payload',
+        lastEventId: '2',
+      } as unknown as Event);
+
+      const monitorState = browserWindow.__jshookSSEMonitor as {
+        events: Array<{ dataPreview: string }>;
+      };
+      expect(monitorState.events).toHaveLength(1);
+      expect(monitorState.events[0]!.dataPreview).toBe('allowed-payload');
+    });
   });
 
   // ── compileRegex MAX_PATTERN_LENGTH cap ──
