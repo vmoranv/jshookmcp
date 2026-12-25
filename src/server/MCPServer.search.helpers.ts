@@ -17,6 +17,7 @@ import { loadSearchCatalog } from '@server/registry/SearchCatalog';
 import { registerSearchSnapshotSourcesFromCtx } from '@server/search/snapshotRegistration';
 import { buildCatalogDescriptors, describeCatalogChange } from '@server/search/CatalogSnapshot';
 import { compareCodeUnit, stableStringify } from '@server/search/CanonicalJson';
+import { estimateToolTokens, type ToolTokenEstimateInput } from '@server/search/tokenEstimator';
 import {
   MCP_TOOL_ACTIVATION_BUDGET_TOKENS,
   MCP_TOOL_MAX_ACTIVE_TOOLS,
@@ -273,21 +274,7 @@ async function buildAndRegisterSearchEngine(
 
 // ── tool activation budget ──
 
-/** Minimal definition shape needed for token estimation (structural subset of Tool). */
-export type ToolTokenEstimateInput = {
-  name: string;
-  description?: string;
-  inputSchema?: unknown;
-};
-
-/**
- * Rough token estimate of a tool definition as it would appear in a
- * tools/list payload: ceil((name + description + JSON input schema) / 4).
- */
-export function estimateToolTokens(def: ToolTokenEstimateInput): number {
-  const schemaJson = def.inputSchema === undefined ? '' : JSON.stringify(def.inputSchema);
-  return Math.ceil(`${def.name}${def.description ?? ''}${schemaJson}`.length / 4);
-}
+export { estimateToolTokens, type ToolTokenEstimateInput };
 
 export interface ActivationBudgetLimits {
   maxTokens: number;
