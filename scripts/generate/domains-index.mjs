@@ -1,13 +1,163 @@
+import { createHash } from 'node:crypto';
 import { promises as fs, existsSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DOMAINS_DIR = path.resolve('src/server/domains');
+const REGISTRY_DIR = path.resolve('src/server/registry');
 const OUT_FILE = path.resolve('src/server/registry/generated-domains.ts');
 const CATALOG_OUT_FILE = path.resolve('src/server/registry/generated-tool-catalog.ts');
 const TOOL_DOMAIN_OUT_FILE = path.resolve('src/server/registry/generated-tool-domains.ts');
+const CACHE_FILE = path.resolve('.cache', 'domains-index.cache.json');
+const CACHE_SCHEMA_VERSION = 1;
+const HASHED_EXTENSIONS = new Set(['.ts', '.mts', '.js', '.mjs', '.json']);
+const GENERATED_BASENAMES = new Set([
+  'generated-domains.ts',
+  'generated-tool-catalog.ts',
+  'generated-tool-domains.ts',
+]);
 const require = createRequire(import.meta.url);
+
+/**
+ * Recursively collect all source files under `dir` matching `HASHED_EXTENSIONS`,
+ * returning paths sorted canonically by POSIX relative path.
+ */
+async function collectHashableFiles(rootDir, excludeBasenames = null) {
+  const collected = [];
+  const walk = async (dir) => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const subdirs = [];
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        subdirs.push(fullPath);
+      } else if (entry.isFile()) {
+        if (excludeBasenames && excludeBasenames.has(entry.name)) continue;
+        if (!HASHED_EXTENSIONS.has(path.extname(entry.name))) continue;
+        collected.push(fullPath);
+      }
+    }
+    if (subdirs.length > 0) {
+      await Promise.all(subdirs.map(walk));
+    }
+  };
+  await walk(rootDir);
+  return collected;
+}
+
+/**
+ * Compute a SHA-256 hex digest of a single file, or null when missing/unreadable.
+ */
+async function hashFileOrNull(filePath) {
+  try {
+    const buf = await fs.readFile(filePath);
+    return createHash('sha256').update(buf).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compute a deterministic SHA-256 fingerprint across the generator script,
+ * non-generated registry sources, and all domain manifest/tool source files.
+ */
+export async function computeDomainsIndexInputHash(options = {}) {
+  const scriptPath = options.scriptPath ?? SCRIPT_PATH;
+  const domainsDir = options.domainsDir ?? DOMAINS_DIR;
+  const registryDir = options.registryDir ?? REGISTRY_DIR;
+  const rootDir = options.rootDir ?? path.resolve('.');
+
+  const [domainFiles, registryFiles] = await Promise.all([
+    collectHashableFiles(domainsDir),
+    collectHashableFiles(registryDir, GENERATED_BASENAMES),
+  ]);
+
+  const allFiles = [scriptPath, ...registryFiles, ...domainFiles]
+    .map((filePath) => ({
+      filePath,
+      relKey: path.relative(rootDir, filePath).replace(/\\/g, '/'),
+    }))
+    .toSorted((a, b) => (a.relKey < b.relKey ? -1 : a.relKey > b.relKey ? 1 : 0));
+
+  const buffers = await Promise.all(allFiles.map((item) => fs.readFile(item.filePath)));
+  const hash = createHash('sha256');
+  hash.update(`v${CACHE_SCHEMA_VERSION}\0`);
+  for (let i = 0; i < allFiles.length; i++) {
+    hash.update(allFiles[i].relKey);
+    hash.update('\0');
+    hash.update(buffers[i]);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Verify whether cached metadata matches `inputHash` and every generated output
+ * file still exists with its recorded digest.
+ */
+export async function isDomainsIndexCacheHit(inputHash, options = {}) {
+  const cacheFile = options.cacheFile ?? CACHE_FILE;
+  const outputFiles = options.outputFiles ?? [OUT_FILE, CATALOG_OUT_FILE, TOOL_DOMAIN_OUT_FILE];
+
+  let cached;
+  try {
+    cached = JSON.parse(await fs.readFile(cacheFile, 'utf-8'));
+  } catch {
+    return false;
+  }
+
+  if (
+    !cached ||
+    cached.version !== CACHE_SCHEMA_VERSION ||
+    cached.inputHash !== inputHash ||
+    !Array.isArray(cached.outputHashes) ||
+    cached.outputHashes.length !== outputFiles.length
+  ) {
+    return false;
+  }
+
+  const actualHashes = await Promise.all(outputFiles.map((filePath) => hashFileOrNull(filePath)));
+  for (let i = 0; i < outputFiles.length; i++) {
+    if (!actualHashes[i] || actualHashes[i] !== cached.outputHashes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Persist input + generated output digests to the local build cache.
+ */
+export async function writeDomainsIndexCache(inputHash, options = {}) {
+  const cacheFile = options.cacheFile ?? CACHE_FILE;
+  const outputFiles = options.outputFiles ?? [OUT_FILE, CATALOG_OUT_FILE, TOOL_DOMAIN_OUT_FILE];
+
+  const outputHashes = await Promise.all(outputFiles.map((filePath) => hashFileOrNull(filePath)));
+  if (outputHashes.some((h) => !h)) return;
+
+  await fs.mkdir(path.dirname(cacheFile), { recursive: true });
+  await fs.writeFile(
+    cacheFile,
+    JSON.stringify(
+      {
+        version: CACHE_SCHEMA_VERSION,
+        inputHash,
+        outputHashes,
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf-8',
+  );
+}
 
 // The catalog embeds a JSON.stringify blob, which is not oxfmt-style (double
 // quotes, quoted keys). Lefthook pre-commit formats staged .ts files, so the
@@ -141,6 +291,19 @@ function formatLoaderEntry(e) {
 }
 
 async function main() {
+  const force =
+    process.argv.includes('--force') ||
+    process.env.FORCE_DOMAINS_INDEX === '1' ||
+    process.env.FORCE_DOMAINS_INDEX === 'true';
+
+  const inputHash = await computeDomainsIndexInputHash();
+  if (!force && (await isDomainsIndexCacheHit(inputHash))) {
+    console.log(
+      `[generate-domains-index] Manifests unchanged (hash=${inputHash.slice(0, 12)}); skipping regeneration.`,
+    );
+    return;
+  }
+
   const entries = await fs.readdir(DOMAINS_DIR, { withFileTypes: true });
   const domains = [];
 
@@ -271,12 +434,18 @@ export const GENERATED_DOMAIN_NAMES: readonly string[] = ${JSON.stringify(domain
 `;
   await fs.writeFile(TOOL_DOMAIN_OUT_FILE, toolDomainSource, 'utf-8');
   formatGeneratedFiles();
+  await writeDomainsIndexCache(inputHash);
   console.log(
     `[generate-domains-index] Generated registry with ${domains.length} domains and ${catalog.entries.length} search entries.`,
   );
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+const isMain =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(SCRIPT_PATH);
+
+if (isMain) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
