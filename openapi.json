@@ -5310,6 +5310,10 @@
       },
       "core_llm_suggest_names": {
         "properties": {
+          "code": {
+            "description": "JavaScript source code containing the obfuscated identifiers",
+            "type": "string"
+          },
           "identifiers": {
             "description": "Array of obfuscated identifier names to rename",
             "items": {
