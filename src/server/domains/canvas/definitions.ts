@@ -3,7 +3,10 @@ import { tool } from '@server/registry/tool-builder';
 
 export const canvasTools: Tool[] = [
   tool('canvas_engine_fingerprint', (t) =>
-    t.desc('Detect Canvas/WebGL game engines in the page.').query(),
+    t
+      .desc('Detect Canvas/WebGL game engines in the page.')
+      .string('canvasId', 'Canvas element ID or index to target')
+      .query(),
   ),
   tool('canvas_scene_dump', (t) =>
     t
