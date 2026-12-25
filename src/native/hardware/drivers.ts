@@ -1,4 +1,4 @@
-import type { LoadedDriver } from '@modules/hardware/types';
+import type { LoadedDriver } from './types';
 import { getLastError, getPsapi } from './win32';
 
 const MAX_DRIVERS = 4096;

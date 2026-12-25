@@ -1,8 +1,8 @@
 import { PrerequisiteError } from '@errors/PrerequisiteError';
-import type { PageTableWalk, PciConfig } from '@modules/hardware/types';
-import { ecamAddress, findMcfgSegment, parseMcfgSegments } from '@modules/hardware/parsers/acpi';
-import { parsePciBars, parsePciConfig } from '@modules/hardware/parsers/pci';
-import { resolveKernelPml4, walkPageTable } from '@modules/hardware/parsers/page-table';
+import type { PageTableWalk, PciConfig } from './types';
+import { ecamAddress, findMcfgSegment, parseMcfgSegments } from './parsers/acpi';
+import { parsePciBars, parsePciConfig } from './parsers/pci';
+import { resolveKernelPml4, walkPageTable } from './parsers/page-table';
 import { getSystemFirmwareTable } from './win32';
 
 const FW_PROVIDER_ACPI = 0x41435049;

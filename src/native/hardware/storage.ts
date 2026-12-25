@@ -1,9 +1,9 @@
-import type { DiskSmart } from '@modules/hardware/types';
+import type { DiskSmart } from './types';
 import {
   parsePredictFailure,
   parseStorageDescriptor,
   type StorageDescriptor,
-} from '@modules/hardware/parsers/storage';
+} from './parsers/storage';
 import {
   closeHandle,
   createFileW,

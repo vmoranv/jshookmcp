@@ -1,6 +1,6 @@
-import type { AcpiTable, SmbiosTable } from '@modules/hardware/types';
-import { parseAcpiTable } from '@modules/hardware/parsers/acpi';
-import { parseSmbios } from '@modules/hardware/parsers/smbios';
+import type { AcpiTable, SmbiosTable } from './types';
+import { parseAcpiTable } from './parsers/acpi';
+import { parseSmbios } from './parsers/smbios';
 import { enumSystemFirmwareTables, getSystemFirmwareTable } from './win32';
 
 // fallow-ignore-next-line unused-export -- provider ids are part of the public FFI surface
