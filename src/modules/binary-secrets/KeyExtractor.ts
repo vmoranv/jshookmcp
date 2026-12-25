@@ -26,7 +26,7 @@
  */
 
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 
 import { ToolError } from '@errors/ToolError';
@@ -45,7 +45,7 @@ import {
   BINARY_SECRETS_MIN_HEX_LENGTH,
   BINARY_SECRETS_VALUE_PREVIEW_BYTES,
 } from './constants';
-import { shannonEntropy, slidingEntropy } from './entropy';
+import { scanSlidingEntropy, shannonEntropy } from './entropy';
 import {
   compileCustomPattern,
   scanCustomPatterns,
@@ -65,11 +65,30 @@ interface RawHit {
   /** Decoded byte length. */
   readonly length: number;
   readonly format: KeyFormat;
+  /** Cached Shannon entropy of `bytes`, computed once at hit creation. */
+  readonly entropy: number;
   /** Category label when `format === 'custom'`. */
   readonly customCategory?: string;
   /** Decoded bytes (referenced view; do not retain across chunk reads). */
   readonly bytes: Uint8Array;
 }
+
+/** Module-level 256-byte lookup tables for branchless base64/hex classification. */
+const BASE64_CHAR_LUT = new Uint8Array(256);
+for (let c = 0x41; c <= 0x5a; c++) BASE64_CHAR_LUT[c] = 1; // A-Z
+for (let c = 0x61; c <= 0x7a; c++) BASE64_CHAR_LUT[c] = 1; // a-z
+for (let c = 0x30; c <= 0x39; c++) BASE64_CHAR_LUT[c] = 1; // 0-9
+BASE64_CHAR_LUT[0x2b] = 1; // '+'
+BASE64_CHAR_LUT[0x2f] = 1; // '/'
+
+const HEX_CHAR_LUT = new Uint8Array(256);
+for (let c = 0x30; c <= 0x39; c++) HEX_CHAR_LUT[c] = 1; // 0-9
+for (let c = 0x41; c <= 0x46; c++) HEX_CHAR_LUT[c] = 1; // A-F
+for (let c = 0x61; c <= 0x66; c++) HEX_CHAR_LUT[c] = 1; // a-f
+
+/** Reusable epoch-stamped table for O(runLen) distinct-byte counting with zero allocation. */
+const DISTINCT_SEEN = new Uint32Array(256);
+let distinctEpoch = 0;
 
 /** Default chunk size (used when caller omits `maxChunkBytes`). */
 const DEFAULT_CHUNK = BINARY_SECRETS_MAX_CHUNK_BYTES;
@@ -121,11 +140,7 @@ export class KeyExtractor {
     const hitKey = (hit: RawHit): string =>
       `${hit.format}@${hit.absOffset}:${hit.length}:${hit.customCategory ?? ''}`;
     const pruneHits = (): void => {
-      hits.sort((a, b) => {
-        const ea = shannonEntropy(a.bytes, 0, a.length);
-        const eb = shannonEntropy(b.bytes, 0, b.length);
-        return eb - ea || a.absOffset - b.absOffset;
-      });
+      hits.sort((a, b) => b.entropy - a.entropy || a.absOffset - b.absOffset);
       hits.length = Math.min(
         Math.max(cfg.maxResults, Math.ceil(HIT_BUFFER_LIMIT / 2)),
         HIT_BUFFER_LIMIT,
@@ -181,30 +196,23 @@ export class KeyExtractor {
       pendingStart = nextAbs - keep;
     }
 
-    // Sort by entropy desc, then offset asc. Dedupe first: pruning clears the
-    // incremental `seen` set when it grows too large.
+    // Sort by cached entropy desc, then offset asc. Dedupe first: pruning clears
+    // the incremental `seen` set when it grows too large.
     const uniqueHits = new Map<string, RawHit>();
     for (const hit of hits) {
       const key = hitKey(hit);
       if (!uniqueHits.has(key)) uniqueHits.set(key, hit);
     }
-    const scored = Array.from(uniqueHits.values()).map((h) => ({
-      hit: h,
-      entropy: shannonEntropy(h.bytes, 0, h.length),
-    }));
+    const scored = Array.from(uniqueHits.values());
     scored.sort((a, b) => {
       if (a.entropy !== b.entropy) return b.entropy - a.entropy;
-      return a.hit.absOffset - b.hit.absOffset;
+      return a.absOffset - b.absOffset;
     });
 
     const truncated = pruned || scored.length > cfg.maxResults;
     const top = truncated ? scored.slice(0, cfg.maxResults) : scored;
 
-    // Materialize ASCII/hex previews & context. The current implementation
-    // re-reads the file lazily for context windows that fall outside the
-    // hit's bytes — for the common case (context inside the current chunk
-    // is unavailable post-streaming), we synthesise context from each
-    // hit's already-captured bytes plus a re-stat fallback.
+    // Materialize ASCII/hex previews & context via a single reused FileHandle.
     const candidates = await materializeCandidates(filePath, top, cfg, totalSize);
 
     const result: ExtractKeysResult = {
@@ -361,16 +369,16 @@ function scanChunk(
   if (cfg.formats.has('raw')) {
     for (const w of cfg.keyLengths) {
       if (w > combined.length) continue;
-      for (const [offset, entropy] of slidingEntropy(combined, w)) {
-        if (entropy < cfg.minEntropy) continue;
+      scanSlidingEntropy(combined, w, cfg.minEntropy, (offset, entropy) => {
         const slice = combined.subarray(offset, offset + w);
         emit({
           absOffset: baseOffset + offset,
           length: w,
           format: 'raw',
+          entropy,
           bytes: Uint8Array.from(slice),
         });
-      }
+      });
     }
   }
 
@@ -381,27 +389,21 @@ function scanChunk(
     for (const hit of scanHexRuns(combined, baseOffset, cfg)) emit(hit);
   }
   if (cfg.formats.has('custom') && cfg.customPatterns.length > 0) {
-    for (const hit of scanCustomPatterns(combined, baseOffset, cfg.customPatterns)) emit(hit);
+    for (const hit of scanCustomPatterns(combined, baseOffset, cfg.customPatterns)) {
+      emit({
+        ...hit,
+        entropy: shannonEntropy(hit.bytes, 0, hit.length),
+      });
+    }
   }
 }
 
 function isBase64Char(b: number): boolean {
-  // A-Z 0x41-0x5a, a-z 0x61-0x7a, 0-9 0x30-0x39, '+' 0x2b, '/' 0x2f
-  return (
-    (b >= 0x41 && b <= 0x5a) ||
-    (b >= 0x61 && b <= 0x7a) ||
-    (b >= 0x30 && b <= 0x39) ||
-    b === 0x2b ||
-    b === 0x2f
-  );
+  return BASE64_CHAR_LUT[b] === 1;
 }
 
 function isHexChar(b: number): boolean {
-  return (
-    (b >= 0x30 && b <= 0x39) || // 0-9
-    (b >= 0x41 && b <= 0x46) || // A-F
-    (b >= 0x61 && b <= 0x66) // a-f
-  );
+  return HEX_CHAR_LUT[b] === 1;
 }
 
 function* scanBase64Runs(
@@ -445,11 +447,13 @@ function* scanBase64Runs(
     }
     if (decoded.length === 0) continue;
     if (!allowedLengths.has(decoded.length)) continue;
+    const bytes = Uint8Array.from(decoded);
     yield {
       absOffset: baseOffset + runStart,
       length: decoded.length,
       format: 'base64',
-      bytes: Uint8Array.from(decoded),
+      entropy: shannonEntropy(bytes, 0, bytes.length),
+      bytes,
     };
   }
 }
@@ -478,22 +482,29 @@ function* scanHexRuns(buf: Buffer, baseOffset: number, cfg: NormalizedConfig): G
     const slice = buf.subarray(runStart, runStart + runLen);
     const decoded = Buffer.from(slice.toString('ascii'), 'hex');
     if (decoded.length !== decodedLen) continue;
+    const bytes = Uint8Array.from(decoded);
     yield {
       absOffset: baseOffset + runStart,
       length: decodedLen,
       format: 'hex',
-      bytes: Uint8Array.from(decoded),
+      entropy: shannonEntropy(bytes, 0, bytes.length),
+      bytes,
     };
   }
 }
 
 function countDistinct(buf: Buffer, start: number, length: number): number {
-  const seen = new Uint8Array(256);
+  distinctEpoch = (distinctEpoch + 1) >>> 0;
+  if (distinctEpoch === 0) {
+    DISTINCT_SEEN.fill(0);
+    distinctEpoch = 1;
+  }
+  const epoch = distinctEpoch;
   let count = 0;
   for (let i = start; i < start + length; i++) {
     const b = buf[i] as number;
-    if (seen[b] === 0) {
-      seen[b] = 1;
+    if (DISTINCT_SEEN[b] !== epoch) {
+      DISTINCT_SEEN[b] = epoch;
       count++;
     }
   }
@@ -504,38 +515,51 @@ function countDistinct(buf: Buffer, start: number, length: number): number {
 
 async function materializeCandidates(
   filePath: string,
-  scored: ReadonlyArray<{ hit: RawHit; entropy: number }>,
+  scored: readonly RawHit[],
   cfg: NormalizedConfig,
   totalSize: number,
 ): Promise<readonly KeyCandidate[]> {
   const out: KeyCandidate[] = [];
-  for (const { hit, entropy } of scored) {
-    const previewLen = Math.min(hit.length, BINARY_SECRETS_VALUE_PREVIEW_BYTES);
-    const preview = Buffer.from(hit.bytes.subarray(0, previewLen)).toString('hex');
-    const candidate: KeyCandidate = {
-      offset: hit.absOffset,
-      length: hit.length,
-      format: hit.format,
-      entropy,
-      value: preview,
-      ...(hit.length > previewLen ? { valueTruncated: true } : {}),
-      ...(hit.customCategory !== undefined ? { customCategory: hit.customCategory } : {}),
-      ...(cfg.includeContext
-        ? { context: await readContextWindow(filePath, hit, cfg.contextBytes, totalSize) }
-        : {}),
-    };
-    out.push(candidate);
+  const needFileReads = cfg.includeContext && cfg.contextBytes > 0 && scored.length > 0;
+  const fh = needFileReads ? await open(filePath, 'r') : null;
+  const scratch = needFileReads ? Buffer.allocUnsafe(cfg.contextBytes) : null;
+
+  try {
+    for (const hit of scored) {
+      const previewLen = Math.min(hit.length, BINARY_SECRETS_VALUE_PREVIEW_BYTES);
+      const preview = Buffer.from(hit.bytes.subarray(0, previewLen)).toString('hex');
+      const candidate: KeyCandidate = {
+        offset: hit.absOffset,
+        length: hit.length,
+        format: hit.format,
+        entropy: hit.entropy,
+        value: preview,
+        ...(hit.length > previewLen ? { valueTruncated: true } : {}),
+        ...(hit.customCategory !== undefined ? { customCategory: hit.customCategory } : {}),
+        ...(cfg.includeContext
+          ? {
+              context: await readContextWindow(fh, scratch, hit, cfg.contextBytes, totalSize),
+            }
+          : {}),
+      };
+      out.push(candidate);
+    }
+  } finally {
+    if (fh) {
+      await fh.close();
+    }
   }
   return out;
 }
 
 async function readContextWindow(
-  filePath: string,
+  fh: FileHandle | null,
+  scratch: Buffer | null,
   hit: RawHit,
   contextBytes: number,
   totalSize: number,
 ): Promise<KeyCandidateContext> {
-  if (contextBytes === 0) {
+  if (contextBytes === 0 || !fh || !scratch) {
     return { before: '', after: '', beforeAscii: '', afterAscii: '' };
   }
   // `hit.length` is the **decoded** byte count. For base64/hex the
@@ -554,22 +578,48 @@ async function readContextWindow(
   const afterStart = Math.min(totalSize, hit.absOffset + encodedLength);
   const afterEnd = Math.min(totalSize, afterStart + contextBytes);
 
-  const before = await readRange(filePath, beforeStart, beforeEnd);
-  const after = await readRange(filePath, afterStart, afterEnd);
+  const before = await readRangeWithHandle(fh, scratch, beforeStart, beforeEnd);
+  const beforeHex = before.toString('hex');
+  const beforeAscii = toAsciiPrintable(before);
+
+  const after = await readRangeWithHandle(fh, scratch, afterStart, afterEnd);
   return {
-    before: before.toString('hex'),
+    before: beforeHex,
     after: after.toString('hex'),
-    beforeAscii: toAsciiPrintable(before),
+    beforeAscii,
     afterAscii: toAsciiPrintable(after),
   };
 }
 
-async function readRange(filePath: string, start: number, end: number): Promise<Buffer> {
-  if (end <= start) return Buffer.alloc(0);
-  const chunks: Buffer[] = [];
-  const stream = createReadStream(filePath, { start, end: end - 1 });
-  for await (const c of stream) chunks.push(c as Buffer);
-  return Buffer.concat(chunks);
+/**
+ * Read `[start, end)` from an already-open `FileHandle` into a reusable scratch buffer.
+ *
+ * @param fh - Open read-only file handle shared across candidate context reads.
+ * @param scratch - Reusable buffer of at least `end - start` bytes.
+ * @param start - Inclusive byte offset to begin reading.
+ * @param end - Exclusive byte offset to stop reading.
+ * @returns Subarray view of `scratch` containing the bytes actually read.
+ */
+async function readRangeWithHandle(
+  fh: FileHandle,
+  scratch: Buffer,
+  start: number,
+  end: number,
+): Promise<Buffer> {
+  const targetLen = end - start;
+  if (targetLen <= 0) return Buffer.alloc(0);
+  let totalRead = 0;
+  while (totalRead < targetLen) {
+    const { bytesRead } = await fh.read(
+      scratch,
+      totalRead,
+      targetLen - totalRead,
+      start + totalRead,
+    );
+    if (bytesRead <= 0) break;
+    totalRead += bytesRead;
+  }
+  return scratch.subarray(0, totalRead);
 }
 
 function toAsciiPrintable(buf: Buffer): string {
