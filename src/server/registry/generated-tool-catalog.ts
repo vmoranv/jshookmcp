@@ -28003,46 +28003,47 @@ export const GENERATED_TOOL_CATALOG = [
                   },
                 },
               },
-            },
-            description:
-              'Forward-only rewrite options. Only honored when action=forward; ignored otherwise. Omit for plain passthrough.',
-          },
-          chainUpstream: {
-            type: 'object',
-            properties: {
-              proxyUrl: {
-                type: 'string',
+              chainUpstream: {
+                type: 'object',
                 description:
-                  'Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).',
-              },
-              noProxy: {
-                type: 'array',
-                description:
-                  'Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).',
-                items: {
-                  type: 'string',
-                },
-              },
-              trustedCAs: {
-                type: 'array',
-                description: 'CA certificates trusted for TLS connections to the upstream proxy.',
-                items: {
-                  type: 'object',
-                  properties: {
-                    cert: {
+                  'Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.',
+                properties: {
+                  proxyUrl: {
+                    type: 'string',
+                    description:
+                      'Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).',
+                  },
+                  noProxy: {
+                    type: 'array',
+                    description:
+                      'Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).',
+                    items: {
                       type: 'string',
-                      description: 'PEM certificate string.',
                     },
-                    certPath: {
-                      type: 'string',
-                      description: 'Path to a PEM certificate file.',
+                  },
+                  trustedCAs: {
+                    type: 'array',
+                    description:
+                      'CA certificates trusted for TLS connections to the upstream proxy.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        cert: {
+                          type: 'string',
+                          description: 'PEM certificate string.',
+                        },
+                        certPath: {
+                          type: 'string',
+                          description: 'Path to a PEM certificate file.',
+                        },
+                      },
                     },
                   },
                 },
               },
             },
             description:
-              'Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.',
+              'Forward-only rewrite options. Only honored when action=forward; ignored otherwise. Omit for plain passthrough.',
           },
           callbackScript: {
             type: 'object',
@@ -28298,7 +28299,13 @@ export const GENERATED_TOOL_CATALOG = [
       description: 'Report proxy status, listen port, and CA certificate path.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          leaseId: {
+            type: 'string',
+            description:
+              'Lease id returned by proxy_start (needed when calling from a new MCP connection).',
+          },
+        },
       },
       annotations: {
         readOnlyHint: true,

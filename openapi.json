@@ -18103,40 +18103,6 @@
             },
             "type": "object"
           },
-          "chainUpstream": {
-            "description": "Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.",
-            "properties": {
-              "noProxy": {
-                "description": "Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "proxyUrl": {
-                "description": "Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).",
-                "type": "string"
-              },
-              "trustedCAs": {
-                "description": "CA certificates trusted for TLS connections to the upstream proxy.",
-                "items": {
-                  "properties": {
-                    "cert": {
-                      "description": "PEM certificate string.",
-                      "type": "string"
-                    },
-                    "certPath": {
-                      "description": "Path to a PEM certificate file.",
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                },
-                "type": "array"
-              }
-            },
-            "type": "object"
-          },
           "delayMs": {
             "default": 0,
             "description": "Inject a delay (milliseconds) before the rule action fires. 0 = no delay.",
@@ -18145,6 +18111,40 @@
           "forwardOptions": {
             "description": "Forward-only rewrite options. Only honored when action=forward; ignored otherwise. Omit for plain passthrough.",
             "properties": {
+              "chainUpstream": {
+                "description": "Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.",
+                "properties": {
+                  "noProxy": {
+                    "description": "Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "proxyUrl": {
+                    "description": "Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).",
+                    "type": "string"
+                  },
+                  "trustedCAs": {
+                    "description": "CA certificates trusted for TLS connections to the upstream proxy.",
+                    "items": {
+                      "properties": {
+                        "cert": {
+                          "description": "PEM certificate string.",
+                          "type": "string"
+                        },
+                        "certPath": {
+                          "description": "Path to a PEM certificate file.",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
               "transformRequest": {
                 "description": "Optional request rewrite applied on passthrough. Mutually exclusive with callback mode (not exposed).",
                 "properties": {
@@ -18372,7 +18372,12 @@
         "type": "object"
       },
       "proxy_proxy_status": {
-        "properties": {},
+        "properties": {
+          "leaseId": {
+            "description": "Lease id returned by proxy_start (needed when calling from a new MCP connection).",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "proxy_proxy_stop": {
