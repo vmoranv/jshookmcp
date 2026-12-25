@@ -88,6 +88,11 @@ export const behaviorTools: Tool[] = [
   tool('widget_challenge_solve', (t) =>
     t
       .desc('Solve a widget challenge with hook, manual, or configured external service.')
+      .enum(
+        'taskKind',
+        ['recaptcha_v2', 'recaptcha_v3', 'hcaptcha', 'funcaptcha', 'turnstile'],
+        'Explicit widget solver task kind (default: recaptcha_v2)',
+      )
       .string('siteKey', 'Widget site key')
       .string('pageUrl', 'Page URL')
       .enum('mode', ['external_service', 'hook', 'manual'], 'Solving mode')

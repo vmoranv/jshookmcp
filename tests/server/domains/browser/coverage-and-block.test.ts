@@ -145,6 +145,16 @@ describe('P2: page_block_script', () => {
     expect(res.rules).toHaveLength(2);
   });
 
+  it('defaults omitted action to list matching schema contract', async () => {
+    const { handlePageBlockScript } = await autoImportCoverage();
+    await handlePageBlockScript({ action: 'add', urlPattern: '/tracker/' });
+
+    const res = parseJson<BlockScriptResponse>(await handlePageBlockScript({}));
+    expect(res.success).toBe(true);
+    expect(res.count).toBe(1);
+    expect(res.rules).toHaveLength(1);
+  });
+
   it('removes a specific rule by urlPattern', async () => {
     const { handlePageBlockScript } = await autoImportCoverage();
     await handlePageBlockScript({ action: 'add', urlPattern: '/ads/' });

@@ -14,12 +14,15 @@ import {
   argStringArray,
 } from '@server/domains/shared/parse-args';
 
-export function extractCamoufoxConfig(args: Record<string, unknown>): CamoufoxBrowserConfig {
+export function extractCamoufoxConfig(
+  args: Record<string, unknown>,
+  defaultHeadless = false,
+): CamoufoxBrowserConfig {
   const addons = argStringArray(args, 'addons');
   const excludeAddons = argStringArray(args, 'excludeAddons');
   const fonts = argStringArray(args, 'fonts');
   return {
-    headless: argBool(args, 'headless', true),
+    headless: argBool(args, 'headless', defaultHeadless),
     os: argEnum(args, 'os', new Set(['windows', 'macos', 'linux'] as const), 'windows'),
     geoip: argBool(args, 'geoip', false),
     humanize: argBool(args, 'humanize', false),

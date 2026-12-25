@@ -2249,6 +2249,11 @@
             "enum": ["chrome", "camoufox"],
             "type": "string"
           },
+          "enableCache": {
+            "default": false,
+            "description": "Enable cache (camoufox)",
+            "type": "boolean"
+          },
           "enableV8NativesSyntax": {
             "default": true,
             "description": "Enable V8 native syntax for launched Chrome",
@@ -2369,21 +2374,6 @@
             "description": "Only attached targets",
             "type": "boolean"
           },
-          "autoConnect": {
-            "default": false,
-            "description": "Auto-detect local Chrome debug WebSocket",
-            "type": "boolean"
-          },
-          "browserURL": {
-            "description": "Browser URL",
-            "type": "string"
-          },
-          "channel": {
-            "default": "stable",
-            "description": "Chrome channel",
-            "enum": ["stable", "beta", "dev", "canary"],
-            "type": "string"
-          },
           "discoverOOPIF": {
             "default": true,
             "description": "Auto-discover cross-origin iframes",
@@ -2410,14 +2400,6 @@
           },
           "urlPattern": {
             "description": "URL substring filter",
-            "type": "string"
-          },
-          "userDataDir": {
-            "description": "Chrome profile directory",
-            "type": "string"
-          },
-          "wsEndpoint": {
-            "description": "WebSocket endpoint",
             "type": "string"
           }
         },
@@ -3133,7 +3115,7 @@
             "type": "number"
           },
           "preview": {
-            "default": false,
+            "default": true,
             "description": "Preview only (first N lines + metadata)",
             "type": "boolean"
           },
@@ -4160,6 +4142,11 @@
           },
           "siteKey": {
             "description": "Widget site key",
+            "type": "string"
+          },
+          "taskKind": {
+            "description": "Explicit widget solver task kind (default: recaptcha_v2)",
+            "enum": ["recaptcha_v2", "recaptcha_v3", "hcaptcha", "funcaptcha", "turnstile"],
             "type": "string"
           },
           "timeoutMs": {

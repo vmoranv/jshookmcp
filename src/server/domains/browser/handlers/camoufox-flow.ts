@@ -29,7 +29,7 @@ export async function handleCamoufoxLaunchFlow(
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    const config = extractCamoufoxConfig(args);
+    const config = extractCamoufoxConfig(args, false);
     const mode = argString(args, 'mode', 'launch');
 
     if (mode === 'connect') {

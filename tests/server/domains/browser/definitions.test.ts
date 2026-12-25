@@ -208,6 +208,24 @@ describe('browser tool definitions', () => {
       expect(schema.properties).toHaveProperty('excludeAddons');
       expect(schema.properties).toHaveProperty('customFontsOnly');
       expect(schema.properties).toHaveProperty('mainWorldEval');
+      const enableCache = getSchemaProperty<Record<string, unknown>>(tool, 'enableCache');
+      expect(enableCache.type).toBe('boolean');
+      expect(enableCache.default).toBe(false);
+    });
+
+    it('browser_list_cdp_targets omits unused connection parameters', async () => {
+      const tool = getToolByName(browserRuntimeTools, 'browser_list_cdp_targets');
+      const schema = getInputSchema(tool);
+      for (const removed of ['browserURL', 'wsEndpoint', 'autoConnect', 'channel', 'userDataDir']) {
+        expect(schema.properties).not.toHaveProperty(removed);
+      }
+      expect(schema.properties).toHaveProperty('type');
+      expect(schema.properties).toHaveProperty('types');
+      expect(schema.properties).toHaveProperty('targetId');
+      expect(schema.properties).toHaveProperty('urlPattern');
+      expect(schema.properties).toHaveProperty('titlePattern');
+      expect(schema.properties).toHaveProperty('attachedOnly');
+      expect(schema.properties).toHaveProperty('discoverOOPIF');
     });
 
     it('browser_attach has browserURL and wsEndpoint properties', async () => {
@@ -360,6 +378,13 @@ describe('browser tool definitions', () => {
     it('page_wait_for_selector requires selector', async () => {
       const tool = getToolByName(browserPageCoreTools, 'page_wait_for_selector');
       expect(getInputSchema(tool).required).toContain('selector');
+    });
+
+    it('get_script_source defaults preview to true matching handler contract', async () => {
+      const tool = getToolByName(browserPageCoreTools, 'get_script_source');
+      const preview = getSchemaProperty<Record<string, unknown>>(tool, 'preview');
+      expect(preview.type).toBe('boolean');
+      expect(preview.default).toBe(true);
     });
   });
 
@@ -584,10 +609,18 @@ describe('browser tool definitions', () => {
       expect(imageBase64.type).toBe('string');
     });
 
-    it('widget_challenge_solve exposes explicit responseSelector and callbackName fields', async () => {
+    it('widget_challenge_solve exposes explicit taskKind, responseSelector and callbackName fields', async () => {
       const tool = getToolByName(behaviorTools, 'widget_challenge_solve');
+      const taskKind = getSchemaProperty<Record<string, unknown>>(tool, 'taskKind');
       const responseSelector = getSchemaProperty<Record<string, unknown>>(tool, 'responseSelector');
       const callbackName = getSchemaProperty<Record<string, unknown>>(tool, 'callbackName');
+      expect(taskKind.enum).toEqual([
+        'recaptcha_v2',
+        'recaptcha_v3',
+        'hcaptcha',
+        'funcaptcha',
+        'turnstile',
+      ]);
       expect(responseSelector.type).toBe('string');
       expect(callbackName.type).toBe('string');
     });

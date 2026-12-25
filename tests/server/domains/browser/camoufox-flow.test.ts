@@ -44,13 +44,14 @@ describe('camoufox-flow', () => {
       };
     }
 
-    it('launches in default mode', async () => {
+    it('launches in default mode with headless=false matching browser_launch schema', async () => {
       const ctx = makeContext();
       const result = await handleCamoufoxLaunchFlow(ctx, {});
       const body = parseJson<BrowserLaunchResponse>(result);
       expect(body.success).toBe(true);
       expect(body.mode).toBe('launch');
       expect(body.driver).toBe('camoufox');
+      expect(mockManager.constructorArgs.at(-1)?.headless).toBe(false);
       expect(ctx.setCamoufoxManager).toHaveBeenCalled();
       expect(ctx.setActiveDriver).toHaveBeenCalledWith('camoufox');
       expect(ctx.clearCamoufoxPage).toHaveBeenCalled();
