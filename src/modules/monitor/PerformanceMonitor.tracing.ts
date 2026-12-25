@@ -79,7 +79,11 @@ export async function stopTracing(
     let rawBuffer: Buffer;
     try {
       const stopped = await page.tracing.stop();
-      rawBuffer = stopped ? Buffer.from(stopped) : Buffer.alloc(0);
+      rawBuffer = stopped
+        ? Buffer.isBuffer(stopped)
+          ? stopped
+          : Buffer.from(stopped.buffer, stopped.byteOffset, stopped.byteLength)
+        : Buffer.alloc(0);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`Failed to stop performance tracing: ${msg}`, { cause: err });
@@ -101,12 +105,12 @@ export async function stopTracing(
     // Counting markers is much cheaper than materializing a large trace JSON object.
     const eventCount = countTraceEvents(outBuffer);
     const uncompressedSizeBytes = outBuffer.length;
-    const traceData = oversized ? undefined : outBuffer.toString('utf-8');
 
     // A `.gz` artifact path means gzip-compress the trace; every other path
-    // keeps the existing plain JSON/buffer behavior.
+    // writes the UTF-8 Buffer directly to avoid redundant 500 MB string allocation
+    // and V8 ERR_STRING_TOO_LONG crashes.
     const compressed = Boolean(options?.artifactPath?.toLowerCase().endsWith('.gz'));
-    let writtenContent: string | Buffer = traceData ?? outBuffer;
+    let writtenContent: Buffer = outBuffer;
     let sizeBytes = uncompressedSizeBytes;
     if (compressed) {
       writtenContent = await gzipAsync(outBuffer);
@@ -126,7 +130,7 @@ export async function stopTracing(
         toolName: 'performance-trace',
         ext: 'json',
       });
-      await writeFile(absolutePath, traceData ?? outBuffer, 'utf-8');
+      await writeFile(absolutePath, outBuffer);
       savedPath = displayPath;
     }
 
