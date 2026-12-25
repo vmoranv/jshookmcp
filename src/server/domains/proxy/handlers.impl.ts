@@ -2,6 +2,7 @@ import { createPrivateKey } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { logger } from '@utils/logger';
+import { RingBuffer } from '@utils/RingBuffer';
 import { MAX_PATTERN_LENGTH } from '@utils/safeRegExp';
 import { ToolError } from '@errors/ToolError';
 import { R, handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
@@ -708,6 +709,47 @@ function buildTiming(events: CapturePayload['timingEvents']): CaptureTiming | un
   };
 }
 
+/**
+ * Slice a UTF-8 Buffer to at most `maxBytes` bytes without copying the payload,
+ * backing off at most 3 trailing continuation bytes so a multi-byte character
+ * is not split mid-sequence.
+ *
+ * @param raw - Source UTF-8 buffer.
+ * @param maxBytes - Maximum byte length of the returned view.
+ * @returns Subarray view of `raw` at most `maxBytes` bytes long.
+ */
+function sliceUtf8Buffer(raw: Buffer, maxBytes: number): Buffer {
+  if (raw.length <= maxBytes) {
+    return raw;
+  }
+  let end = maxBytes;
+  const minEnd = Math.max(0, maxBytes - 3);
+  while (end > minEnd && (raw[end]! & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  if ((raw[end]! & 0xc0) === 0x80) {
+    end = maxBytes;
+  }
+  return raw.subarray(0, end);
+}
+
+function truncateUtf8Buffer(raw: Buffer): {
+  bodyTextPreview: string;
+  bodyBytes: number;
+  bodyPreviewBytes: number;
+  bodyTruncated: boolean;
+  bodyEncoding: 'utf8';
+} {
+  const preview = sliceUtf8Buffer(raw, PROXY_CAPTURE_BODY_PREVIEW_BYTES);
+  return {
+    bodyTextPreview: preview.toString('utf8'),
+    bodyBytes: raw.length,
+    bodyPreviewBytes: preview.length,
+    bodyTruncated: raw.length > preview.length,
+    bodyEncoding: 'utf8',
+  };
+}
+
 function truncateUtf8(text: string): {
   bodyTextPreview: string;
   bodyBytes: number;
@@ -715,13 +757,28 @@ function truncateUtf8(text: string): {
   bodyTruncated: boolean;
   bodyEncoding: 'utf8';
 } {
-  const raw = Buffer.from(text, 'utf8');
-  const preview = raw.subarray(0, PROXY_CAPTURE_BODY_PREVIEW_BYTES);
+  const bodyBytes = Buffer.byteLength(text, 'utf8');
+  if (bodyBytes <= PROXY_CAPTURE_BODY_PREVIEW_BYTES) {
+    return {
+      bodyTextPreview: text,
+      bodyBytes,
+      bodyPreviewBytes: bodyBytes,
+      bodyTruncated: false,
+      bodyEncoding: 'utf8',
+    };
+  }
+  // Every UTF-16 code unit encodes to >= 1 UTF-8 byte, so slicing at the
+  // preview byte cap avoids allocating a full-body Buffer on multi-hundred-KB strings.
+  const candidate =
+    text.length > PROXY_CAPTURE_BODY_PREVIEW_BYTES
+      ? text.slice(0, PROXY_CAPTURE_BODY_PREVIEW_BYTES)
+      : text;
+  const preview = sliceUtf8Buffer(Buffer.from(candidate, 'utf8'), PROXY_CAPTURE_BODY_PREVIEW_BYTES);
   return {
     bodyTextPreview: preview.toString('utf8'),
-    bodyBytes: raw.length,
+    bodyBytes,
     bodyPreviewBytes: preview.length,
-    bodyTruncated: raw.length > preview.length,
+    bodyTruncated: true,
     bodyEncoding: 'utf8',
   };
 }
@@ -767,7 +824,7 @@ export async function readBodyPreview(
     } else if (typeof body.asText === 'function') {
       text = await body.asText();
     } else if (Buffer.isBuffer(body.buffer)) {
-      text = body.buffer.toString('utf8');
+      return truncateUtf8Buffer(body.buffer);
     }
 
     if (text === undefined) {
@@ -784,7 +841,8 @@ export class ProxyHandlers {
   private server: unknown = null;
   private readonly caPathDir: string;
   private currentPort: number | null = null;
-  private captureBuffer: CaptureEntry[] = [];
+  private captureBuffer = new RingBuffer<CaptureEntry>(PROXY_CAPTURE_BUFFER_MAX);
+  private readonly captureIndex = new Map<string, CaptureEntry>();
   private ruleRecords: ProxyRuleRecord[] = [];
   private ruleEndpoints = new Map<
     string,
@@ -872,12 +930,28 @@ export class ProxyHandlers {
     return handleSafe(async () => await this.handleProxySetupAdbDevice(args));
   }
 
-  /** Push capture entry with bounded buffer (FIFO). */
+  private captureIndexKey(type: CaptureEntry['type'], id: string): string {
+    return `${type}:${id}`;
+  }
+
+  private clearCaptures(): void {
+    this.captureBuffer.clear();
+    this.captureIndex.clear();
+  }
+
+  /** Push capture entry with bounded O(1) ring buffer and O(1) lookup index. */
   private appendCapture(entry: CaptureEntry): void {
-    this.captureBuffer.push(entry);
-    if (this.captureBuffer.length > PROXY_CAPTURE_BUFFER_MAX) {
-      this.captureBuffer.shift();
+    if (this.captureBuffer.length >= PROXY_CAPTURE_BUFFER_MAX) {
+      const evicted = this.captureBuffer.shift();
+      if (evicted) {
+        const evictedKey = this.captureIndexKey(evicted.type, evicted.id);
+        if (this.captureIndex.get(evictedKey) === evicted) {
+          this.captureIndex.delete(evictedKey);
+        }
+      }
     }
+    this.captureBuffer.push(entry);
+    this.captureIndex.set(this.captureIndexKey(entry.type, entry.id), entry);
   }
 
   private updateCapture(
@@ -885,7 +959,7 @@ export class ProxyHandlers {
     id: string,
     patch: Partial<CaptureEntry>,
   ): void {
-    const entry = this.captureBuffer.find((item) => item.type === type && item.id === id);
+    const entry = this.captureIndex.get(this.captureIndexKey(type, id));
     if (entry) {
       Object.assign(entry, patch);
     }
@@ -1003,9 +1077,7 @@ export class ProxyHandlers {
         });
         eventEmitter.on('response', (raw) => {
           const res = raw as CapturePayload;
-          const matchingRequest = this.captureBuffer.find(
-            (entry) => entry.type === 'request' && entry.id === res.id,
-          );
+          const matchingRequest = this.captureIndex.get(this.captureIndexKey('request', res.id));
           this.appendCapture({
             type: 'response',
             id: res.id,
@@ -1025,7 +1097,7 @@ export class ProxyHandlers {
       } else {
         // A prior capture=true session may have left stale traffic in the buffer.
         // Clear it so a capture:false start never leaks another session's capture.
-        this.captureBuffer = [];
+        this.clearCaptures();
       }
 
       await server.start(port);
@@ -1272,10 +1344,12 @@ export class ProxyHandlers {
     }
     const urlFilter = argString(args, 'urlFilter');
     const clearedAt = this.captureClearWatermarks.get(this.ownerFrom(args)) ?? 0;
-    let results: CaptureEntry[] = this.captureBuffer.filter((entry) => entry.timestamp > clearedAt);
-    if (urlFilter) {
-      results = results.filter((r) => r.url !== undefined && r.url.includes(urlFilter));
-    }
+    const results: CaptureEntry[] = [];
+    this.captureBuffer.forEach((entry) => {
+      if (entry.timestamp <= clearedAt) return;
+      if (urlFilter && (entry.url === undefined || !entry.url.includes(urlFilter))) return;
+      results.push(entry);
+    });
     return ResponseBuilder.success({
       count: results.length,
       logs: results.slice(-PROXY_CAPTURE_RETURN_LIMIT),
@@ -1315,7 +1389,7 @@ export class ProxyHandlers {
     this.owners.clear();
     this.ruleRecords = [];
     this.ruleEndpoints.clear();
-    this.captureBuffer = [];
+    this.clearCaptures();
     this.captureClearWatermarks.clear();
   }
 

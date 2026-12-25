@@ -57,10 +57,24 @@ type ExportFormat = 'json' | 'ndjson';
 const parseExportFormat = (value: unknown): ExportFormat =>
   value === 'ndjson' ? 'ndjson' : 'json';
 
-/** Truncate a UTF-8 string to at most `maxBytes` bytes (may split a multi-byte char at the boundary). */
+/** Maximum tracked WebSocket connections retained in `wsConnections`. */
+export const MAX_WS_CONNECTIONS = 1000;
+
+/**
+ * Truncate a UTF-8 string to at most `maxBytes` bytes without allocating a
+ * full-payload Buffer for oversized frames.
+ *
+ * @param text - Input string to truncate.
+ * @param maxBytes - Maximum retained UTF-8 byte length.
+ * @returns Truncated string of at most `maxBytes` UTF-8 bytes.
+ */
 function truncateUtf8ToBytes(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  return Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8');
+  // Every UTF-16 code unit encodes to >= 1 UTF-8 byte, so slicing at maxBytes
+  // chars bounds the temporary Buffer independently of multi-MB input size.
+  const prefix = text.length > maxBytes ? text.slice(0, maxBytes) : text;
+  const raw = Buffer.from(prefix, 'utf8');
+  if (raw.length <= maxBytes) return prefix;
+  return raw.subarray(0, maxBytes).toString('utf8');
 }
 
 /**
@@ -177,6 +191,42 @@ export class WsHandlers {
     this.s.wsListeners = null;
   }
 
+  private pruneWsConnectionsIfFull(): void {
+    if (this.s.wsConnections.size < MAX_WS_CONNECTIONS) {
+      return;
+    }
+    // Prefer evicting the oldest closed connection first (Map preserves insertion order).
+    for (const [id, conn] of this.s.wsConnections) {
+      if (conn.status === 'closed') {
+        this.s.wsConnections.delete(id);
+        return;
+      }
+    }
+    // Fallback when all tracked connections remain open: evict oldest entry.
+    const oldestKey = this.s.wsConnections.keys().next().value;
+    if (oldestKey !== undefined) {
+      this.s.wsConnections.delete(oldestKey);
+    }
+  }
+
+  private setWsConnection(
+    requestId: string,
+    record: {
+      requestId: string;
+      url: string;
+      status: 'connecting' | 'open' | 'closed' | 'error';
+      framesCount: number;
+      createdTimestamp: number;
+      closedTimestamp?: number;
+      handshakeStatus?: number;
+    },
+  ): void {
+    if (!this.s.wsConnections.has(requestId)) {
+      this.pruneWsConnectionsIfFull();
+    }
+    this.s.wsConnections.set(requestId, record);
+  }
+
   private handleWsFrame(direction: WsDirection, params: unknown): void {
     const requestId = getStringField(params, 'requestId');
     if (!requestId) return;
@@ -184,7 +234,7 @@ export class WsHandlers {
     const tracked = this.s.wsConnections.get(requestId);
     if (!tracked) {
       if (this.s.wsConfig.urlFilter) return;
-      this.s.wsConnections.set(requestId, {
+      this.setWsConnection(requestId, {
         requestId,
         url: 'unknown',
         status: 'open',
@@ -246,9 +296,9 @@ export class WsHandlers {
   }
 
   /**
-   * Evict one frame from the shadow accounting (per-request bucket +
-   * connection frame count). Kept in lockstep with the ring-buffer eviction
-   * so the two views never diverge.
+   * Evict one frame from the shadow accounting (per-request ring bucket +
+   * connection frame count) in O(1). Kept in lockstep with `wsFrameOrder`
+   * eviction so the two views never diverge.
    */
   private evictWsFrame(entry: WsFrameOrderEntry): void {
     const bucket = this.s.wsFramesByRequest.get(entry.requestId);
@@ -256,8 +306,6 @@ export class WsHandlers {
       bucket.shift();
       if (bucket.length === 0) {
         this.s.wsFramesByRequest.delete(entry.requestId);
-      } else {
-        this.s.wsFramesByRequest.set(entry.requestId, bucket);
       }
     }
     const connection = this.s.wsConnections.get(entry.requestId);
@@ -275,9 +323,12 @@ export class WsHandlers {
       if (oldest) this.evictWsFrame(oldest);
     }
 
-    const list = this.s.wsFramesByRequest.get(requestId) ?? [];
-    list.push(frame);
-    this.s.wsFramesByRequest.set(requestId, list);
+    let bucket = this.s.wsFramesByRequest.get(requestId);
+    if (!bucket) {
+      bucket = new RingBuffer<WsFrameRecord>(this.s.wsConfig.maxFrames);
+      this.s.wsFramesByRequest.set(requestId, bucket);
+    }
+    bucket.push(frame);
 
     const connection = this.s.wsConnections.get(requestId);
     if (connection) {
@@ -321,13 +372,12 @@ export class WsHandlers {
       payloadFilter = compiled.regex;
     }
 
-    const filtered = this.s.wsFrameOrder
-      .toArray()
-      .map((entry) => entry.frame)
-      .filter((frame) => (direction === 'all' ? true : frame.direction === direction))
-      .filter((frame) =>
-        payloadFilter ? payloadFilter.test(frame.payload ?? frame.payloadSample) : true,
-      );
+    const filtered: WsFrameRecord[] = [];
+    this.s.wsFrameOrder.forEach(({ frame }) => {
+      if (direction !== 'all' && frame.direction !== direction) return;
+      if (payloadFilter && !payloadFilter.test(frame.payload ?? frame.payloadSample)) return;
+      filtered.push(frame);
+    });
 
     return { direction, payloadFilterRaw, filtered };
   }
@@ -378,7 +428,7 @@ export class WsHandlers {
         if (!reqId || !url) return;
         if (urlFilter && !urlFilter.test(url)) return;
         const existing = this.s.wsConnections.get(reqId);
-        this.s.wsConnections.set(reqId, {
+        this.setWsConnection(reqId, {
           requestId: reqId,
           url,
           status: existing?.status ?? 'connecting',
