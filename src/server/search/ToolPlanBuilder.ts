@@ -17,7 +17,7 @@
  */
 import type { Tool } from '@modelcontextprotocol/server';
 import { WorkflowTransitionGraph } from '@server/search/WorkflowTransitionGraph';
-import { estimateToolTokens } from '@server/MCPServer.search.helpers';
+import { estimateToolTokens } from '@server/search/tokenEstimator';
 
 export const PLAN_MAX_TOOLS = 50;
 export const PLAN_MAX_TOKENS = 30_000;
