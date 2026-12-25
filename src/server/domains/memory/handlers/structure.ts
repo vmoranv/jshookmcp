@@ -547,19 +547,6 @@ export class StructureHandlers {
 
   async handleTypeDefine(args: Record<string, unknown>) {
     return handleSafe(async () => {
-      const offset = argNumber(args, 'offset');
-      if (offset === undefined || !Number.isFinite(offset) || offset < 0) {
-        throw new Error(`${TOOL_TYPE_DEFINE}: missing or invalid required argument "offset"`);
-      }
-      const size = argNumber(args, 'size');
-      if (size === undefined || !Number.isFinite(size) || size <= 0) {
-        throw new Error(`${TOOL_TYPE_DEFINE}: missing or invalid required argument "size"`);
-      }
-      const type = argString(args, 'type');
-      if (!type) {
-        throw new Error(`${TOOL_TYPE_DEFINE}: missing or invalid required argument "type"`);
-      }
-
       const action = typeof args.action === 'string' ? args.action : 'set';
       if (action === 'clear') {
         clearTypeOverrides();
@@ -576,6 +563,25 @@ export class StructureHandlers {
           action: 'list',
           overrides: listTypeOverrides(),
         };
+      }
+
+      if (action !== 'set') {
+        throw new Error(
+          `${TOOL_TYPE_DEFINE}: invalid argument "action" ("${action}"); expected "set", "list", or "clear"`,
+        );
+      }
+
+      const offset = argNumber(args, 'offset');
+      if (offset === undefined || !Number.isFinite(offset) || offset < 0) {
+        throw new Error(`${TOOL_TYPE_DEFINE}: missing or invalid required argument "offset"`);
+      }
+      const size = argNumber(args, 'size');
+      if (size === undefined || !Number.isFinite(size) || size <= 0) {
+        throw new Error(`${TOOL_TYPE_DEFINE}: missing or invalid required argument "size"`);
+      }
+      const type = argString(args, 'type');
+      if (!type) {
+        throw new Error(`${TOOL_TYPE_DEFINE}: missing or invalid required argument "type"`);
       }
 
       // action === 'set'
