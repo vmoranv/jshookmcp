@@ -373,6 +373,7 @@ export const protocolAnalysisTools: Tool[] = [
     t
       .desc('Auto-detect a protocol pattern from one or more hex payload samples.')
       .array('hexPayloads', { type: 'string' }, 'Hex payload samples')
+      .string('name', 'Optional custom name for the auto-detected protocol pattern')
       .required('hexPayloads')
       .query(),
   ),
@@ -420,6 +421,9 @@ export const protocolAnalysisTools: Tool[] = [
         },
         'Captured protocol messages',
       )
+      .boolean('simplify', 'Simplify the inferred state machine by merging equivalent states', {
+        default: false,
+      })
       .required('messages')
       .query(),
   ),

@@ -4196,7 +4196,12 @@
         "type": "object"
       },
       "canvas_canvas_engine_fingerprint": {
-        "properties": {},
+        "properties": {
+          "canvasId": {
+            "description": "Canvas element ID or index to target",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "canvas_canvas_inject_draw_hook": {
@@ -4416,7 +4421,12 @@
         "type": "object"
       },
       "canvas_skia_detect_renderer": {
-        "properties": {},
+        "properties": {
+          "canvasId": {
+            "description": "Optional canvas element ID to target for renderer detection.",
+            "type": "string"
+          }
+        },
         "required": [],
         "type": "object"
       },
@@ -4425,6 +4435,11 @@
           "canvasId": {
             "description": "Optional canvas element ID to target for extraction.",
             "type": "string"
+          },
+          "includeDrawCommands": {
+            "default": true,
+            "description": "Include captured draw commands in the extracted scene tree.",
+            "type": "boolean"
           }
         },
         "required": [],
@@ -17874,6 +17889,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "name": {
+            "description": "Optional custom name for the auto-detected protocol pattern",
+            "type": "string"
           }
         },
         "required": ["hexPayloads"],
@@ -17999,6 +18018,11 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "simplify": {
+            "default": false,
+            "description": "Simplify the inferred state machine by merging equivalent states",
+            "type": "boolean"
           }
         },
         "required": ["messages"],
