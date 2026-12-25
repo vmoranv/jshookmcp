@@ -438,16 +438,26 @@ async function autoActivateCallTool(
 ): Promise<AutoActivateOutcome> {
   try {
     const catalogEntry = searchCatalog.entryByName.get(name);
-    if (!catalogEntry) {
+    const extensionRecord = ctx.extensionToolsByName?.get(name);
+    if (!catalogEntry && !extensionRecord) {
+      const candidateNames = new Set<string>(searchCatalog.entryByName.keys());
+      for (const extName of ctx.extensionToolsByName?.keys() ?? []) {
+        candidateNames.add(extName);
+      }
       return {
         status: 'unknown-tool',
-        suggestions: suggestSimilarToolNames(name, searchCatalog.entryByName.keys()),
+        suggestions: suggestSimilarToolNames(name, candidateNames),
       };
     }
     const { activateToolNames } = await import('@server/MCPServer.search.handlers.activate');
     const mutation = decideToolListMutation(ctx);
-    const domain = catalogEntry.domain;
-    if (domain && !ctx.enabledDomains.has(domain) && mutation.allowRegistration) {
+    const domain = catalogEntry?.domain ?? extensionRecord?.domain;
+    if (
+      domain &&
+      ctx.enabledDomains &&
+      !ctx.enabledDomains.has(domain) &&
+      mutation.allowRegistration
+    ) {
       const { handleActivateDomain } = await import('@server/MCPServer.search.handlers.domain');
       try {
         await handleActivateDomain(ctx, {
