@@ -88,4 +88,10 @@ describe('ast-safe-replace protected-range resolver', () => {
     const pass2 = replaceOutsideProtectedRanges(pass1, /unterminated/g, 'LEAK', resolver);
     expect(pass2).toBe('x = X; var a = "unterminated');
   });
+
+  it('hoists regex compilation across many protected gaps and resets lastIndex cleanly', () => {
+    const segments = Array.from({ length: 200 }, (_, i) => `foo = "foo_${i}";`).join(' ');
+    const out = replaceOutsideProtectedRanges(segments, /\bfoo\b/g, 'bar');
+    expect(out).toBe(Array.from({ length: 200 }, (_, i) => `bar = "foo_${i}";`).join(' '));
+  });
 });

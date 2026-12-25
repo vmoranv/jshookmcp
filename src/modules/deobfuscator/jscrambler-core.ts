@@ -77,6 +77,9 @@ const DEFAULT_PARSE_INT_RADIX = 10;
 /** Statically evaluable value during decrypt-function evaluation. */
 type EvalValue = string | number | boolean | null | EvalValue[];
 
+/** Shared empty environment used when memoizing module-level array literals. */
+const EMPTY_EVAL_ENV: ReadonlyMap<string, EvalValue> = new Map();
+
 export function calculateConfidence(transformationCount: number): number {
   return Math.min(transformationCount / CONFIDENCE_DIVISOR, 1.0);
 }
@@ -318,32 +321,29 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
     }
   }
 
-  function collectFunctionDefs(ast: t.File): Map<string, t.Function> {
+  function collectArraysAndDefs(ast: t.File): {
+    arrays: Map<string, t.ArrayExpression>;
+    defs: Map<string, t.Function>;
+  } {
+    const arrays = new Map<string, t.ArrayExpression>();
     const defs = new Map<string, t.Function>();
     traverse(ast, {
+      noScope: true,
       FunctionDeclaration(path) {
         if (path.node.id) {
           defs.set(path.node.id.name, path.node);
         }
       },
       VariableDeclarator(path) {
-        forEachFunctionAssignment(path.node, (name, fn) => defs.set(name, fn));
-      },
-    });
-    return defs;
-  }
-
-  function collectGlobalArrays(ast: t.File): Map<string, t.ArrayExpression> {
-    const arrays = new Map<string, t.ArrayExpression>();
-    traverse(ast, {
-      VariableDeclarator(path) {
         const { id, init } = path.node;
         if (types.isIdentifier(id) && types.isArrayExpression(init)) {
           arrays.set(id.name, init);
+          return;
         }
+        forEachFunctionAssignment(path.node, (name, fn) => defs.set(name, fn));
       },
     });
-    return arrays;
+    return { arrays, defs };
   }
 
   /** Heuristic: char-code based decoders, or functions indexing a string array. */
@@ -393,38 +393,31 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
     });
   }
 
-  function findDecryptFunctions(ast: t.File, arrays: Map<string, t.ArrayExpression>): Set<string> {
+  function findDecryptFunctions(
+    defs: Map<string, t.Function>,
+    arrays: Map<string, t.ArrayExpression>,
+  ): Set<string> {
     const decryptFunctions = new Set<string>();
-
-    const register = (fn: t.Function, name: string | null): void => {
-      if (name && looksLikeDecryptFunction(fn, arrays)) {
+    for (const [name, fn] of defs) {
+      if (looksLikeDecryptFunction(fn, arrays)) {
         decryptFunctions.add(name);
       }
-    };
-
-    traverse(ast, {
-      FunctionDeclaration(path) {
-        register(path.node, path.node.id?.name ?? null);
-      },
-      VariableDeclarator(path) {
-        forEachFunctionAssignment(path.node, (name, fn) => register(fn, name));
-      },
-    });
-
+    }
     return decryptFunctions;
   }
 
   function evalArray(
     node: t.ArrayExpression,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue[] | undefined {
     const values: EvalValue[] = [];
     for (const el of node.elements) {
       if (!el || types.isSpreadElement(el)) {
         return undefined;
       }
-      const value = evalExpr(el, env, arrays);
+      const value = evalExpr(el, env, arrays, evaluatedArrays);
       if (value === undefined) {
         return undefined;
       }
@@ -433,10 +426,47 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
     return values;
   }
 
+  /**
+   * Resolve and memoize a global array expression at most once per `decryptStrings`
+   * pass (`O(M * C) -> O(M + C)`). Falls back to evaluating against `env` without
+   * polluting the global cache if a local array references function parameters.
+   */
+  function resolveGlobalArray(
+    name: string,
+    env: ReadonlyMap<string, EvalValue>,
+    arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
+  ): EvalValue[] | undefined {
+    const cached = evaluatedArrays.get(name);
+    if (cached !== undefined) {
+      return cached ?? undefined;
+    }
+    const arr = arrays.get(name);
+    if (!arr) {
+      return undefined;
+    }
+    // Guard against cyclic self-references before recursing.
+    evaluatedArrays.set(name, null);
+    const evaluated = evalArray(arr, EMPTY_EVAL_ENV, arrays, evaluatedArrays);
+    if (evaluated !== undefined) {
+      evaluatedArrays.set(name, evaluated);
+      return evaluated;
+    }
+    if (env.size > 0) {
+      const localEvaluated = evalArray(arr, env, arrays, evaluatedArrays);
+      if (localEvaluated !== undefined) {
+        evaluatedArrays.delete(name);
+        return localEvaluated;
+      }
+    }
+    return undefined;
+  }
+
   function evalCall(
     node: t.CallExpression,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue | undefined {
     const argCount = node.arguments.length;
     const evalArgs = (): EvalArgs => {
@@ -445,7 +475,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
         if (!types.isExpression(arg)) {
           return [];
         }
-        const value = evalExpr(arg, env, arrays);
+        const value = evalExpr(arg, env, arrays, evaluatedArrays);
         if (value === undefined || value === null || Array.isArray(value)) {
           return [];
         }
@@ -478,7 +508,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
       ) {
         return evalFromCharCode(evalArgs(), argCount) as EvalValue | undefined;
       }
-      const obj = evalExpr(callee.object, env, arrays);
+      const obj = evalExpr(callee.object, env, arrays, evaluatedArrays);
       if (obj === undefined || obj === null || typeof obj !== 'string') {
         return undefined;
       }
@@ -490,17 +520,18 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
   /** `x.y` / `x[i]` over a resolved receiver. */
   function evalMember(
     node: t.MemberExpression,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue | undefined {
-    const obj = evalExpr(node.object, env, arrays);
+    const obj = evalExpr(node.object, env, arrays, evaluatedArrays);
     if (obj === undefined || obj === null) {
       return undefined;
     }
     if (!node.computed) {
       return undefined;
     }
-    const prop = evalExpr(node.property, env, arrays);
+    const prop = evalExpr(node.property, env, arrays, evaluatedArrays);
     if (typeof obj === 'string' && typeof prop === 'number') {
       return obj.charAt(prop);
     }
@@ -513,11 +544,12 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
   /** `a <op> b`, refusing array operands and unknown operators. */
   function evalBinaryOp(
     node: t.BinaryExpression,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue | undefined {
-    const left = evalExpr(node.left, env, arrays);
-    const right = evalExpr(node.right, env, arrays);
+    const left = evalExpr(node.left, env, arrays, evaluatedArrays);
+    const right = evalExpr(node.right, env, arrays, evaluatedArrays);
     if (left === undefined || right === undefined || Array.isArray(left) || Array.isArray(right)) {
       return undefined;
     }
@@ -527,10 +559,11 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
   /** `!x`, `-x`, `+x`, `~x`, `typeof x`. */
   function evalUnaryOp(
     node: t.UnaryExpression,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue | undefined {
-    const value = evalExpr(node.argument, env, arrays);
+    const value = evalExpr(node.argument, env, arrays, evaluatedArrays);
     if (value === undefined) {
       return undefined;
     }
@@ -553,28 +586,30 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
   /** `a && b` / `a || b` / `a ?? b`, short-circuiting on the resolved left. */
   function evalLogicalOp(
     node: t.LogicalExpression,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue | undefined {
-    const left = evalExpr(node.left, env, arrays);
+    const left = evalExpr(node.left, env, arrays, evaluatedArrays);
     if (left === undefined) {
       return undefined;
     }
     if (node.operator === '&&') {
-      return left ? evalExpr(node.right, env, arrays) : left;
+      return left ? evalExpr(node.right, env, arrays, evaluatedArrays) : left;
     }
     if (node.operator === '||') {
-      return left ? left : evalExpr(node.right, env, arrays);
+      return left ? left : evalExpr(node.right, env, arrays, evaluatedArrays);
     }
     // '??'
-    return left !== null ? left : evalExpr(node.right, env, arrays);
+    return left !== null ? left : evalExpr(node.right, env, arrays, evaluatedArrays);
   }
 
   /** A template literal with statically evaluable interpolations. */
   function evalTemplate(
     node: t.TemplateLiteral,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue | undefined {
     let result = '';
     for (let i = 0; i < node.quasis.length; i += 1) {
@@ -582,7 +617,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
       result += q.value.cooked ?? q.value.raw;
       const expr = node.expressions[i];
       if (expr) {
-        const value = evalExpr(expr, env, arrays);
+        const value = evalExpr(expr, env, arrays, evaluatedArrays);
         if (value === undefined || value === null) {
           return undefined;
         }
@@ -594,8 +629,9 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
 
   function evalExpr(
     node: t.Node,
-    env: Map<string, EvalValue>,
+    env: ReadonlyMap<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): EvalValue | undefined {
     if (types.isStringLiteral(node)) {
       return node.value;
@@ -613,36 +649,35 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
       if (env.has(node.name)) {
         return env.get(node.name);
       }
-      const arr = arrays.get(node.name);
-      return arr ? evalArray(arr, env, arrays) : undefined;
+      return resolveGlobalArray(node.name, env, arrays, evaluatedArrays);
     }
     if (types.isMemberExpression(node)) {
-      return evalMember(node, env, arrays);
+      return evalMember(node, env, arrays, evaluatedArrays);
     }
     if (types.isArrayExpression(node)) {
-      return evalArray(node, env, arrays);
+      return evalArray(node, env, arrays, evaluatedArrays);
     }
     if (types.isBinaryExpression(node)) {
-      return evalBinaryOp(node, env, arrays);
+      return evalBinaryOp(node, env, arrays, evaluatedArrays);
     }
     if (types.isUnaryExpression(node)) {
-      return evalUnaryOp(node, env, arrays);
+      return evalUnaryOp(node, env, arrays, evaluatedArrays);
     }
     if (types.isLogicalExpression(node)) {
-      return evalLogicalOp(node, env, arrays);
+      return evalLogicalOp(node, env, arrays, evaluatedArrays);
     }
     if (types.isConditionalExpression(node)) {
-      const test = evalExpr(node.test, env, arrays);
+      const test = evalExpr(node.test, env, arrays, evaluatedArrays);
       if (test === undefined) {
         return undefined;
       }
-      return evalExpr(test ? node.consequent : node.alternate, env, arrays);
+      return evalExpr(test ? node.consequent : node.alternate, env, arrays, evaluatedArrays);
     }
     if (types.isTemplateLiteral(node)) {
-      return evalTemplate(node, env, arrays);
+      return evalTemplate(node, env, arrays, evaluatedArrays);
     }
     if (types.isCallExpression(node)) {
-      return evalCall(node, env, arrays);
+      return evalCall(node, env, arrays, evaluatedArrays);
     }
     return undefined;
   }
@@ -651,6 +686,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
     body: t.BlockStatement,
     env: Map<string, EvalValue>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): string | number | boolean | null | undefined {
     for (const stmt of body.body) {
       if (types.isVariableDeclaration(stmt)) {
@@ -658,7 +694,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
           if (!types.isIdentifier(decl.id) || !decl.init) {
             return undefined;
           }
-          const value = evalExpr(decl.init, env, arrays);
+          const value = evalExpr(decl.init, env, arrays, evaluatedArrays);
           if (value === undefined) {
             return undefined;
           }
@@ -671,7 +707,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
         types.isAssignmentExpression(stmt.expression) &&
         types.isIdentifier(stmt.expression.left)
       ) {
-        const value = evalExpr(stmt.expression.right, env, arrays);
+        const value = evalExpr(stmt.expression.right, env, arrays, evaluatedArrays);
         if (value === undefined) {
           return undefined;
         }
@@ -682,7 +718,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
         if (!stmt.argument) {
           return undefined;
         }
-        const value = evalExpr(stmt.argument, env, arrays);
+        const value = evalExpr(stmt.argument, env, arrays, evaluatedArrays);
         return Array.isArray(value) ? undefined : value;
       }
       return undefined;
@@ -695,6 +731,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
     fn: t.Function,
     args: Array<t.Expression | t.SpreadElement | t.ArgumentPlaceholder>,
     arrays: Map<string, t.ArrayExpression>,
+    evaluatedArrays: Map<string, EvalValue[] | null>,
   ): string | number | boolean | null | undefined {
     const env = new Map<string, EvalValue>();
 
@@ -705,7 +742,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
       if (!param || !types.isIdentifier(param) || !arg || !types.isExpression(arg)) {
         return undefined;
       }
-      const value = evalExpr(arg, env, arrays);
+      const value = evalExpr(arg, env, arrays, evaluatedArrays);
       if (value === undefined) {
         return undefined;
       }
@@ -713,9 +750,9 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
     }
 
     if (types.isBlockStatement(fn.body)) {
-      return evalBlock(fn.body, env, arrays);
+      return evalBlock(fn.body, env, arrays, evaluatedArrays);
     }
-    const bodyValue = evalExpr(fn.body, env, arrays);
+    const bodyValue = evalExpr(fn.body, env, arrays, evaluatedArrays);
     // A decrypt function whose final value is an array is not a string
     // decryptor — treat it as not statically decodable.
     return Array.isArray(bodyValue) ? undefined : bodyValue;
@@ -734,14 +771,15 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
   function decryptStrings(ast: t.File, warnings: string[]): number {
     let count = 0;
 
-    const arrays = collectGlobalArrays(ast);
-    const decryptFunctions = findDecryptFunctions(ast, arrays);
+    const { arrays, defs } = collectArraysAndDefs(ast);
+    const decryptFunctions = findDecryptFunctions(defs, arrays);
     if (decryptFunctions.size === 0) {
       return 0;
     }
-    const defs = collectFunctionDefs(ast);
+    const evaluatedArrays = new Map<string, EvalValue[] | null>();
 
     traverse(ast, {
+      noScope: true,
       CallExpression: (path) => {
         if (!types.isIdentifier(path.node.callee) || !decryptFunctions.has(path.node.callee.name)) {
           return;
@@ -750,7 +788,7 @@ export function createJscramblerCore(babel: JscramblerCoreBabel): JscramblerCore
         if (!def) {
           return;
         }
-        const result = evaluateDecryptCall(def, path.node.arguments, arrays);
+        const result = evaluateDecryptCall(def, path.node.arguments, arrays, evaluatedArrays);
         if (result === undefined || result === null) {
           warnings.push(
             `Unable to statically decrypt ${path.node.callee.name}(...) call; left in place`,

@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyConstantFold,
   applyDeadCodeRemove,
+  applyTextReplacements,
 } from '@server/domains/analysis/handlers/inline-deobfuscation';
 
 describe('applyConstantFold', () => {
@@ -123,5 +124,27 @@ describe('applyDeadCodeRemove', () => {
     expect(applyDeadCodeRemove('function { if(false){ if(x){a} }')).toBe(
       'function { if(false){ if(x){a} }',
     );
+  });
+});
+
+describe('applyTextReplacements', () => {
+  it('applies unsorted and large batches in O(N + K log K) via single chunk-join', () => {
+    const items = Array.from({ length: 500 }, (_, i) => `a${i} = 1 + 2;`);
+    const code = items.join('\n');
+    const replacements = [];
+    let offset = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const exprStart = code.indexOf('1 + 2', offset);
+      replacements.push({ start: exprStart, end: exprStart + 5, text: '3' });
+      offset = exprStart + 5;
+    }
+
+    // Reverse input order to verify ascending sort stability
+    const rewritten = applyTextReplacements(code, replacements.toReversed());
+    expect(rewritten).toBe(items.map((_, i) => `a${i} = 3;`).join('\n'));
+  });
+
+  it('folds deeply nested constant expressions without corrupting spans', () => {
+    expect(applyConstantFold('const x = (1 + 2) + (3 + 4) + (5 + 6);')).toBe('const x = 21;');
   });
 });
