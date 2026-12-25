@@ -162,4 +162,26 @@ describe('MCPServer.schema – buildZodShape', () => {
       }),
     ).toThrow(/oneOf.*at least one/i);
   });
+
+  it('memoizes compiled Zod shapes by inputSchema object reference', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Target URL' },
+        retries: { type: 'integer', minimum: 0, maximum: 5 },
+      },
+      required: ['url'],
+    };
+
+    const first = buildZodShape(schema);
+    const second = buildZodShape(schema);
+
+    expect(second).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+
+    // Distinct schema object builds its own shape independently.
+    const distinct = buildZodShape({ ...schema });
+    expect(distinct).not.toBe(first);
+    expect(distinct.url!.safeParse('https://example.com').success).toBe(true);
+  });
 });
