@@ -297,7 +297,8 @@ export class ToolSearchEngine {
   // ── Lookup tables & Cryptographic State (Mina / PLONK inspired) ──
   private readonly idfLookupTable: Float64Array;
   private readonly docNormTable: Float64Array;
-  private readonly merkleTree: ToolMerkleTree;
+  /** Lazily built on first getStateRoot() or getToolWitness() call. */
+  private merkleTree: ToolMerkleTree | null = null;
   /** Canonical descriptors the state root commits to (schema included). */
   private readonly catalogDescriptors: readonly CatalogToolDescriptor[];
 
@@ -490,10 +491,7 @@ export class ToolSearchEngine {
       this.docNormTable[i] = 1 - b + b * (this.docs[i]!.length / this.avgDocLength);
     }
 
-    // ── Cryptographic State Commitment (Mina-inspired Merkle Tree) ──
-    this.merkleTree = new ToolMerkleTree(this.catalogDescriptors);
-
-    // ── Re-ranker: build domain keywords from tool metadata ──
+    // ── Re-ranker: build domain keywords from tool metadata (candidate tokens cached lazily) ──
     this.reRanker = new ReRanker();
     this.reRanker.buildFromTools(
       this.docs.map((d): ToolMetadata => ({
@@ -695,7 +693,8 @@ export class ToolSearchEngine {
   private applySchemaAndDriftAdjustments(
     doc: ToolDocument,
     queryTokens: string[],
-    queryTokenSet: Set<string>,
+    queryTokenSetSize: number,
+    foldedQueryTokensForDrift: readonly string[] | null,
     queryNormalised: string,
     intentBonus: number,
     hasWorkflowImmunity = false,
@@ -721,18 +720,14 @@ export class ToolSearchEngine {
 
     // Suppress term-drift penalty if candidate has contextual workflow transition immunity
     if (
-      this.strategyFlags.enableOutOfDomainGating &&
-      queryTokenSet.size >= 4 &&
+      foldedQueryTokensForDrift !== null &&
       intentBonus <= 0 &&
       !hasWorkflowImmunity &&
       doc.name !== queryNormalised
     ) {
       let matchedContent = 0;
-      // The tokenSet is stem-normalised at index time when the tokenSet
-      // wiring is enabled; folding the query tokens with the same function
-      // keeps both sides of the comparison symmetric.
-      for (const qt of queryTokenSet) {
-        if (doc.tokenSet.has(foldTokenSetWithMode(qt, this.stemMode))) matchedContent++;
+      for (const foldedToken of foldedQueryTokensForDrift) {
+        if (doc.tokenSet.has(foldedToken)) matchedContent++;
       }
       // Threshold <=2 (not <=1): a candidate covering 2 of N>=4 query tokens
       // is usually on-topic too — the common failure is a name-token match on
@@ -745,11 +740,16 @@ export class ToolSearchEngine {
       // stem scan; the default keeps the measured <=2 behaviour.
       const driftThreshold = this.stemDriftThreshold;
       if (matchedContent <= driftThreshold) {
-        multiplier *= Math.max(0.1, matchedContent / queryTokenSet.size);
+        multiplier *= Math.max(0.1, matchedContent / queryTokenSetSize);
       }
     }
 
     return multiplier;
+  }
+
+  private buildFoldedDriftTokens(queryTokenSet: ReadonlySet<string>): readonly string[] | null {
+    if (!this.strategyFlags.enableOutOfDomainGating || queryTokenSet.size < 4) return null;
+    return [...queryTokenSet].map((qt) => foldTokenSetWithMode(qt, this.stemMode));
   }
 
   /** Exact-name, coverage/precision, domain, category, and per-tool multipliers. */
@@ -765,6 +765,9 @@ export class ToolSearchEngine {
     const queryTokenSet = new Set(queryTokens);
     // Folded to the boundary plural so "processes" names the `process` domain.
     const foldedQueryTokens = foldPluralTokens(queryTokens);
+    // Pre-fold queryTokenSet once before the docCount loop instead of repeating
+    // foldTokenSetWithMode(qt, this.stemMode) inside the per-document loop.
+    const foldedQueryTokensForDrift = this.buildFoldedDriftTokens(queryTokenSet);
 
     for (let i = 0; i < this.docCount; i++) {
       const doc = this.docs[i]!;
@@ -796,7 +799,8 @@ export class ToolSearchEngine {
       scores[i]! *= this.applySchemaAndDriftAdjustments(
         doc,
         queryTokens,
-        queryTokenSet,
+        queryTokenSet.size,
+        foldedQueryTokensForDrift,
         queryNormalised,
         intentBonus,
         hasWorkflowImmunity,
@@ -1085,6 +1089,52 @@ export class ToolSearchEngine {
     const stages = createStageTimings();
 
     try {
+      // Cache lookup BEFORE tokenization, filtering, and typo correction:
+      // entries are only written after passing every deterministic query gate,
+      // so a hit on the same engine skips tokenization, Float64Array replay,
+      // and ReRanker when the projection signature matches.
+      const activeToolFingerprint =
+        this.strategyFlags.enableWorkflowTransitions && activeToolNames && activeToolNames.size > 0
+          ? [...activeToolNames].toSorted().join(',')
+          : '';
+      const cacheKey = buildSearchCacheKey({
+        query,
+        extensionEtag: this.extensionEtag,
+        stemMode: this.stemMode,
+        activeToolFingerprint,
+      });
+      const cached = this.queryCache.get(cacheKey);
+      stages.mark('cache_lookup');
+      if (cached) {
+        const results = this.replayCached(
+          cached,
+          query,
+          topK,
+          activeToolNames,
+          visibleDomains,
+          profile,
+        );
+        telemetrySpan.end({
+          'search.cache_hit': true,
+          'search.result_count': results.length,
+          'search.latency_ms': Math.round(performance.now() - searchStartTime),
+          ...(results.length > 0
+            ? {
+                'search.topk': results
+                  .slice(0, SEARCH_TOPK_ATTR_LIMIT)
+                  .map((result) => result.name)
+                  .join(','),
+              }
+            : {}),
+          ...stages.attrs(),
+        });
+        instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
+          outcome: 'cache_hit',
+          ...queryAttrs,
+        });
+        return results;
+      }
+
       // Tokenise without synonyms first, filter stop words, then keep only the most informative.
       const rawTokens = this.bm25Scorer.tokenise(query);
       const contentTokens = QueryNormalizer.filterQueryStopwords(rawTokens);
@@ -1150,52 +1200,6 @@ export class ToolSearchEngine {
       }
       stages.mark('filters');
 
-      // Cache key is the baked statement only. topK, profile, and visible
-      // domains are replayed from the stored pre-adjust scores. Active tool names
-      // ARE part of the key when workflow transitions are enabled, because those
-      // session-dependent boosts are baked into the captured scores.
-      const activeToolFingerprint =
-        this.strategyFlags.enableWorkflowTransitions && activeToolNames && activeToolNames.size > 0
-          ? [...activeToolNames].toSorted().join(',')
-          : '';
-      const cacheKey = buildSearchCacheKey({
-        query,
-        extensionEtag: this.extensionEtag,
-        stemMode: this.stemMode,
-        activeToolFingerprint,
-      });
-      const cached = this.queryCache.get(cacheKey);
-      stages.mark('cache_lookup');
-      if (cached) {
-        const results = this.replayCached(
-          cached,
-          query,
-          topK,
-          activeToolNames,
-          visibleDomains,
-          profile,
-        );
-        telemetrySpan.end({
-          'search.cache_hit': true,
-          'search.result_count': results.length,
-          'search.latency_ms': Math.round(performance.now() - searchStartTime),
-          ...(results.length > 0
-            ? {
-                'search.topk': results
-                  .slice(0, SEARCH_TOPK_ATTR_LIMIT)
-                  .map((result) => result.name)
-                  .join(','),
-              }
-            : {}),
-          ...stages.attrs(),
-        });
-        instrumentation.emitMetric(MetricNames.searchQueriesTotal, 1, 'counter', {
-          outcome: 'cache_hit',
-          ...queryAttrs,
-        });
-        return results;
-      }
-
       // Exact tool names skip RRF and the full scoring pipeline. A single
       // token does not: intent and affinity still have to run.
       if (SEARCH_SELF_RAG_ENABLED && this.isExactNameQuery(query)) {
@@ -1234,7 +1238,13 @@ export class ToolSearchEngine {
           // becomes two rows.
           ...queryAttrs,
         });
-        this.writeCache(cacheKey, 'quick', preAdjust);
+        this.writeCache(cacheKey, 'quick', preAdjust, undefined, contentTokens, {
+          topK,
+          profile,
+          visibleDomains,
+          activeToolNames,
+          results: quickResults,
+        });
         return quickResults;
       }
 
@@ -1492,7 +1502,20 @@ export class ToolSearchEngine {
   }
 
   private stageCacheWrite(state: FullSearchPipelineState): FullSearchStageResult {
-    this.writeCache(state.cacheKey, 'full', state.preAdjust, state.intentToolBonuses);
+    this.writeCache(
+      state.cacheKey,
+      'full',
+      state.preAdjust,
+      state.intentToolBonuses,
+      state.contentTokens,
+      {
+        topK: state.topK,
+        profile: state.profile,
+        visibleDomains: state.visibleDomains,
+        activeToolNames: state.activeToolNames,
+        results: state.results,
+      },
+    );
     return null;
   }
 
@@ -1545,6 +1568,22 @@ export class ToolSearchEngine {
     visibleDomains: ReadonlySet<string> | undefined,
     profile: ToolProfile | undefined,
   ): ToolSearchResult[] {
+    const sessionFocused = Boolean(activeToolNames && activeToolNames.size > 0);
+    const recencyInactive = this.recencyTracker.size === 0 || SEARCH_RECENCY_MAX_BOOST <= 0;
+    if (
+      recencyInactive &&
+      entry.projected &&
+      entry.projected.topK === topK &&
+      entry.projected.profile === profile &&
+      entry.projected.sessionFocused === sessionFocused &&
+      setsEqual(entry.projected.visibleDomains, visibleDomains)
+    ) {
+      return entry.projected.results.map((item) => ({
+        ...item,
+        isActive: activeToolNames ? activeToolNames.has(item.name) : false,
+      }));
+    }
+
     const scores = materializeScores(entry.preAdjust, this.docCount);
     const explicit = entry.kind === 'full' ? this.findExplicitToolMention(query) : null;
     const intentToolBonuses = entry.intentBonuses ? new Map(entry.intentBonuses) : undefined;
@@ -1559,16 +1598,27 @@ export class ToolSearchEngine {
       explicit,
       intentToolBonuses,
     );
+    const contentTokens =
+      entry.contentTokens ?? QueryNormalizer.filterQueryStopwords(this.bm25Scorer.tokenise(query));
     if (
       this.shouldRejectWeakOutOfDomainMatch(
         query,
-        QueryNormalizer.filterQueryStopwords(this.bm25Scorer.tokenise(query)),
+        contentTokens,
         results,
         intentToolBonuses,
         explicit,
       )
     ) {
       return [];
+    }
+    if (recencyInactive) {
+      entry.projected = {
+        topK,
+        profile,
+        visibleDomains: visibleDomains ? new Set(visibleDomains) : undefined,
+        sessionFocused,
+        results: results.map((item) => ({ ...item })),
+      };
     }
     return results;
   }
@@ -1655,11 +1705,36 @@ export class ToolSearchEngine {
     kind: 'quick' | 'full',
     preAdjust: Array<[number, number]>,
     intentBonuses?: ReadonlyMap<string, number>,
+    contentTokens?: readonly string[],
+    projection?: {
+      topK: number;
+      profile: ToolProfile | undefined;
+      visibleDomains: ReadonlySet<string> | undefined;
+      activeToolNames: ReadonlySet<string> | undefined;
+      results: readonly ToolSearchResult[];
+    },
   ): void {
+    const recencyInactive = this.recencyTracker.size === 0 || SEARCH_RECENCY_MAX_BOOST <= 0;
     this.queryCache.set(cacheKey, {
       kind,
       preAdjust,
       ...(intentBonuses && intentBonuses.size > 0 ? { intentBonuses: [...intentBonuses] } : {}),
+      ...(contentTokens ? { contentTokens } : {}),
+      ...(recencyInactive && projection
+        ? {
+            projected: {
+              topK: projection.topK,
+              profile: projection.profile,
+              visibleDomains: projection.visibleDomains
+                ? new Set(projection.visibleDomains)
+                : undefined,
+              sessionFocused: Boolean(
+                projection.activeToolNames && projection.activeToolNames.size > 0,
+              ),
+              results: projection.results.map((item) => ({ ...item })),
+            },
+          }
+        : {}),
     });
   }
   /** Exact tool-name queries are the only rank-preserving skip of RRF. */
@@ -1896,11 +1971,22 @@ export class ToolSearchEngine {
   }
 
   /**
+   * Lazily build and cache the cryptographic Merkle tree on first commitment or
+   * witness request so first-search cold latency pays zero SHA-256 overhead.
+   */
+  private getMerkleTree(): ToolMerkleTree {
+    if (!this.merkleTree) {
+      this.merkleTree = new ToolMerkleTree(this.catalogDescriptors);
+    }
+    return this.merkleTree;
+  }
+
+  /**
    * Succinct cryptographic state commitment (Merkle Root) over the indexed tools catalog.
    * Inspired by Mina's state commitment model. Enables O(1) state verification.
    */
   getStateRoot(): string {
-    return this.merkleTree.root;
+    return this.getMerkleTree().root;
   }
 
   /**
@@ -1915,6 +2001,20 @@ export class ToolSearchEngine {
    * Generate an O(log N) membership witness for a tool against the current index state root.
    */
   getToolWitness(toolName: string): ToolStateWitness | null {
-    return this.merkleTree.getWitness(toolName);
+    return this.getMerkleTree().getWitness(toolName);
   }
+}
+
+function setsEqual(
+  a: ReadonlySet<string> | undefined,
+  b: ReadonlySet<string> | undefined,
+): boolean {
+  const sizeA = a?.size ?? 0;
+  const sizeB = b?.size ?? 0;
+  if (sizeA !== sizeB) return false;
+  if (sizeA === 0) return true;
+  for (const item of a!) {
+    if (!b!.has(item)) return false;
+  }
+  return true;
 }

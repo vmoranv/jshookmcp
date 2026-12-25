@@ -1,5 +1,22 @@
 /** LRU cache and entry shape for tool-search query results. */
 
+export interface CachedProjectedResultItem {
+  readonly name: string;
+  readonly domain: string | null;
+  readonly shortDescription: string;
+  readonly score: number;
+  readonly retrievalScore?: number;
+  readonly isActive: boolean;
+}
+
+export interface CachedProjectedSearchResults {
+  readonly topK: number;
+  readonly profile: string | undefined;
+  readonly visibleDomains: ReadonlySet<string> | undefined;
+  readonly sessionFocused: boolean;
+  readonly results: readonly CachedProjectedResultItem[];
+}
+
 export interface CachedSearchEntry {
   kind: 'quick' | 'full';
   preAdjust: Array<[number, number]>;
@@ -9,6 +26,13 @@ export interface CachedSearchEntry {
    * differently ordered list for the very same query and topK.
    */
   intentBonuses?: ReadonlyArray<readonly [string, number]>;
+  /** Filtered content tokens from initial query tokenization (avoids re-tokenizing on replay). */
+  contentTokens?: readonly string[];
+  /**
+   * Memoized post-projection/post-rerank results for the last (topK, profile,
+   * visibleDomains, sessionFocused) tuple when recency boost is inactive.
+   */
+  projected?: CachedProjectedSearchResults;
 }
 
 class LRUCache<K, V> {
