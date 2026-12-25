@@ -824,4 +824,72 @@ describe('MCPServer.search.handlers.call', () => {
     expect(result.error).toContain('directly as a top-level tool');
     expect(state.handleDeactivateTools).not.toHaveBeenCalled();
   });
+
+  it('auto-activates inactive extension tools absent from the static search catalog', async () => {
+    const activeInRouter = new Set<string>();
+    state.activateToolNames.mockImplementation(async (_ctx: unknown, names: string[]) => {
+      for (const n of names) activeInRouter.add(n);
+      return {
+        activated: names,
+        alreadyActive: [],
+        notFound: [],
+        budgetExceeded: [],
+        totalActive: activeInRouter.size,
+        budget: { usedTokens: 0, maxTokens: 30_000, activeTools: 1, maxTools: 50 },
+      };
+    });
+    const ctx = createCtx({
+      router: { has: vi.fn((n: string) => activeInRouter.has(n)) },
+      enabledDomains: new Set<string>(['custom-ext']),
+      extensionToolsByName: new Map([
+        [
+          'ext_custom_probe',
+          {
+            pluginId: 'ext-plugin',
+            domain: 'custom-ext',
+            tool: tool('ext_custom_probe'),
+            handler: vi.fn(),
+          },
+        ],
+      ]),
+    });
+
+    const response = await handleCallTool(
+      ctx,
+      { name: 'ext_custom_probe', args: { target: 'app' } },
+      { getMetaToolHandler },
+    );
+    const result = parseResponse(response);
+
+    expect(state.activateToolNames).toHaveBeenCalledWith(ctx, ['ext_custom_probe']);
+    expect(ctx.executeToolWithTracking).toHaveBeenCalledWith('ext_custom_probe', { target: 'app' });
+    expect(result.result).toBe('ok');
+    expect(result.wasAutoActivated).toBe(true);
+    expect(result.activatedTools).toEqual(['ext_custom_probe']);
+  });
+
+  it('includes extension tool names in similar-name suggestions for unknown tools', async () => {
+    const ctx = createCtx({
+      router: { has: vi.fn(() => false) },
+      extensionToolsByName: new Map([
+        [
+          'ext_custom_probe',
+          {
+            pluginId: 'ext-plugin',
+            domain: 'custom-ext',
+            tool: tool('ext_custom_probe'),
+            handler: vi.fn(),
+          },
+        ],
+      ]),
+    });
+
+    const response = await handleCallTool(ctx, { name: 'ext_custom_prbe' }, { getMetaToolHandler });
+    const result = parseResponse(response);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('does not exist');
+    expect(result.suggestions).toContain('ext_custom_probe');
+    expect(state.activateToolNames).not.toHaveBeenCalled();
+  });
 });
