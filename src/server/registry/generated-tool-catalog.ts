@@ -12787,7 +12787,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'frida_attach',
       description:
-        'Attach Frida to a target and open a session. Defaults to the local device; pass device+host for USB/remote devices. On Android the frida process name is the App Label (not the package name) — use frida_list_processes and attach by pid to avoid name mismatches.',
+        'Attach Frida to a target process and open a session. Defaults to local; pass device+host/id for USB/remote/id devices. On Android use frida_list_processes and attach by pid (App Label differs from package name).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -12803,6 +12803,10 @@ export const GENERATED_TOOL_CATALOG = [
           host: {
             type: 'string',
             description: 'Device host:port when device=remote, e.g. 192.168.1.11:27042',
+          },
+          id: {
+            type: 'string',
+            description: 'Device id when device=id (-D id)',
           },
           pid: {
             type: 'number',
@@ -13055,6 +13059,10 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Device host:port when device=remote, e.g. 192.168.1.11:27042',
           },
+          id: {
+            type: 'string',
+            description: 'Device id when device=id (see frida_list_devices)',
+          },
           usb: {
             type: 'boolean',
             description: 'Use USB device mode (-U). Ignored when device is provided.',
@@ -13255,6 +13263,10 @@ export const GENERATED_TOOL_CATALOG = [
           host: {
             type: 'string',
             description: 'Device host:port when device=remote, e.g. 192.168.1.11:27042',
+          },
+          id: {
+            type: 'string',
+            description: 'Device id when device=id (see frida_list_devices)',
           },
         },
       },
@@ -13470,6 +13482,10 @@ export const GENERATED_TOOL_CATALOG = [
           host: {
             type: 'string',
             description: 'Device host:port when device=remote, e.g. 192.168.1.11:27042',
+          },
+          id: {
+            type: 'string',
+            description: 'Device id when device=id (see frida_list_devices)',
           },
         },
         required: ['target'],
@@ -31953,6 +31969,11 @@ export const GENERATED_TOOL_CATALOG = [
           functionName: {
             type: 'string',
             description: 'JNI function name to call',
+          },
+          args: {
+            type: 'object',
+            additionalProperties: true,
+            description: 'Optional named arguments object forwarded to the JNI function',
           },
         },
         required: ['sessionId', 'functionName'],
