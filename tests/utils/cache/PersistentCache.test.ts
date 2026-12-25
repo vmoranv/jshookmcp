@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { PersistentCache } from '@utils/cache/PersistentCache';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -368,6 +368,85 @@ describe('PersistentCache', () => {
       const cache = new PersistentCache({ enabled: false });
       const result = await cache.cleanup();
       expect(result).toBe(0);
+    });
+  });
+
+  describe('prepared statement caching and batched access stats', () => {
+    it('sets busy_timeout, reuses cached prepared statements, and batches read-hit access stats', async () => {
+      const cache = new PersistentCache({ dbPath: testDbPath, name: 'perf-test' });
+      await cache.init();
+
+      const rawDb = (
+        cache as unknown as {
+          db: {
+            prepare: (sql: string) => { get: (...args: unknown[]) => unknown };
+            pragma: (sql: string, opts?: { simple?: boolean }) => unknown;
+          };
+        }
+      ).db;
+
+      expect(rawDb.pragma('busy_timeout', { simple: true })).toBe(5000);
+
+      const prepareSpy = vi.spyOn(rawDb, 'prepare');
+      await cache.set('hot-key', { payload: 'abc' });
+      expect(await cache.has('hot-key')).toBe(true);
+      expect(await cache.get('hot-key')).toEqual({ payload: 'abc' });
+      expect(await cache.get('hot-key')).toEqual({ payload: 'abc' });
+      expect(await cache.get('hot-key')).toEqual({ payload: 'abc' });
+      const stats = await cache.getStats();
+      expect(stats.entries).toBe(1);
+      expect(stats.size).toBeGreaterThan(0);
+
+      // No fresh db.prepare() calls should occur on hot-path operations.
+      expect(prepareSpy).not.toHaveBeenCalled();
+
+      // Before flush, accessCount in SQLite is still 0 (no write-on-read amplification).
+      prepareSpy.mockRestore();
+      const beforeFlush = rawDb
+        .prepare('SELECT accessCount FROM cache_entries WHERE key = ?')
+        .get('hot-key') as { accessCount: number };
+      expect(beforeFlush.accessCount).toBe(0);
+
+      // Explicit flush persists all 3 batched read hits in one transaction.
+      cache.flushAccessStats();
+      const afterFlush = rawDb
+        .prepare('SELECT accessCount FROM cache_entries WHERE key = ?')
+        .get('hot-key') as { accessCount: number };
+      expect(afterFlush.accessCount).toBe(3);
+
+      // Another read hit flushed automatically on close().
+      expect(await cache.get('hot-key')).toEqual({ payload: 'abc' });
+      await cache.close();
+
+      // Re-open to verify close() persisted the buffered accessCount delta.
+      const reopened = new PersistentCache({ dbPath: testDbPath, name: 'perf-reopen' });
+      await reopened.init();
+      const reopenedDb = (
+        reopened as unknown as {
+          db: { prepare: (sql: string) => { get: (...args: unknown[]) => unknown } };
+        }
+      ).db;
+      const afterClose = reopenedDb
+        .prepare('SELECT accessCount FROM cache_entries WHERE key = ?')
+        .get('hot-key') as { accessCount: number };
+      expect(afterClose.accessCount).toBe(4);
+      await reopened.close();
+    });
+
+    it('uses passive WAL checkpoint during cleanup', async () => {
+      const cache = new PersistentCache({ dbPath: testDbPath, name: 'wal-passive-test' });
+      await cache.init();
+
+      const rawDb = (cache as unknown as { db: { pragma: (sql: string) => unknown } }).db;
+      const pragmaSpy = vi.spyOn(rawDb, 'pragma');
+
+      await cache.set('short', 'v', 20);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const removed = await cache.cleanup();
+      expect(removed).toBe(1);
+      expect(pragmaSpy).toHaveBeenCalledWith('wal_checkpoint(PASSIVE)');
+
+      await cache.close();
     });
   });
 });

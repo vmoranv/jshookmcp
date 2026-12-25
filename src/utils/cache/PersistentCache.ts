@@ -3,13 +3,16 @@ import { mkdirSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { logger } from '@utils/logger';
 
-// better-sqlite3 is an optional dependency — lazy-load to fail gracefully
-let Database: typeof import('better-sqlite3');
-try {
-  Database = require('better-sqlite3');
-} catch {
-  // Will be handled in loadDatabase() method
-}
+type SqliteDatabaseCtor = typeof import('better-sqlite3');
+type SqliteDatabase = import('better-sqlite3').Database;
+type SqliteStatement<
+  BindParameters extends unknown[] | Record<string, unknown> = unknown[],
+  Result = unknown,
+> = import('better-sqlite3').Statement<BindParameters, Result>;
+
+// better-sqlite3 is an optional dependency — load lazily on first init() instead
+// of blocking module evaluation with synchronous require().
+let cachedDatabaseCtor: SqliteDatabaseCtor | null = null;
 
 export interface PersistentCacheOptions {
   /** Cache name for logging */
@@ -21,22 +24,42 @@ export interface PersistentCacheOptions {
   enabled?: boolean;
 }
 
-interface CacheEntry {
-  key: string;
+interface CacheRow {
   value: string; // JSON stringified wrapped value: { __cached: true, data: actualValue }
   expiresAt: number;
-  createdAt: number;
-  accessCount: number;
+}
+
+interface PendingAccessStat {
+  delta: number;
   lastAccessedAt: number;
 }
 
+interface PreparedStatements {
+  has: SqliteStatement<[string, number], { found: number }>;
+  getEntry: SqliteStatement<[string, number], CacheRow>;
+  set: SqliteStatement<[string, string, number, number, number, number]>;
+  deleteByKey: SqliteStatement<[string]>;
+  cleanupExpired: SqliteStatement<[number]>;
+  updateAccess: SqliteStatement<[number, number, string]>;
+  stats: SqliteStatement<[], { entries: number; size: number }>;
+  flushAccessTx: (entries: Iterable<[string, PendingAccessStat]>) => void;
+}
+
+const ACCESS_FLUSH_INTERVAL_MS = 10_000;
+const ACCESS_FLUSH_MAX_BATCH = 500;
+const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
 export class PersistentCache {
-  private db: import('better-sqlite3').Database | null = null;
+  private db: SqliteDatabase | null = null;
+  private statements: PreparedStatements | null = null;
   private options: Required<PersistentCacheOptions>;
   private initialized = false;
   /** Shared in-flight initialization so concurrent init() callers await one connection. */
   private initPromise: Promise<void> | null = null;
   private stats = { hits: 0, misses: 0, sets: 0, deletes: 0 };
+  /** Pending read-hit access stats flushed periodically and on close(). */
+  private pendingAccess = new Map<string, PendingAccessStat>();
+  private accessFlushTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: PersistentCacheOptions = {}) {
     this.options = {
@@ -99,27 +122,30 @@ export class PersistentCache {
       this.db = new DatabaseConstructor(dbPath);
       this.db.pragma('journal_mode = WAL');
       this.db.pragma('synchronous = NORMAL');
+      this.db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+      this.db.pragma('temp_store = MEMORY');
 
       this.createTables();
+      this.statements = this.prepareStatements(this.db);
       this.initialized = true;
       logger.info(`PersistentCache[${this.options.name}] initialized at ${dbPath}`);
     } catch (error) {
       logger.error(`Failed to initialize PersistentCache[${this.options.name}]:`, error);
+      this.statements = null;
       this.db = null;
       this.initialized = false;
     }
   }
 
-  private async loadDatabase(): Promise<typeof Database | null> {
-    // If already loaded via require, use it
-    if (Database) {
-      return Database;
+  private async loadDatabase(): Promise<SqliteDatabaseCtor | null> {
+    if (cachedDatabaseCtor) {
+      return cachedDatabaseCtor;
     }
 
-    // Try dynamic import as fallback (for ESM environments)
     try {
       const mod = await import('better-sqlite3');
-      return (mod.default ?? mod) as typeof Database;
+      cachedDatabaseCtor = (mod.default ?? mod) as SqliteDatabaseCtor;
+      return cachedDatabaseCtor;
     } catch {
       return null;
     }
@@ -142,6 +168,7 @@ export class PersistentCache {
       CREATE TABLE IF NOT EXISTS cache_entries (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
+        valueBytes INTEGER NOT NULL DEFAULT 0,
         expiresAt INTEGER NOT NULL,
         createdAt INTEGER NOT NULL,
         accessCount INTEGER DEFAULT 0,
@@ -149,9 +176,93 @@ export class PersistentCache {
       )
     `);
 
+    const columns = this.db.pragma('table_info(cache_entries)') as Array<{ name: string }>;
+    if (!columns.some((col) => col.name === 'valueBytes')) {
+      this.db.exec('ALTER TABLE cache_entries ADD COLUMN valueBytes INTEGER NOT NULL DEFAULT 0');
+      this.db.exec(
+        'UPDATE cache_entries SET valueBytes = length(value) WHERE valueBytes = 0 AND length(value) > 0',
+      );
+    }
+
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_expiresAt ON cache_entries(expiresAt)
     `);
+  }
+
+  private prepareStatements(db: SqliteDatabase): PreparedStatements {
+    const updateAccess = db.prepare<[number, number, string]>(
+      'UPDATE cache_entries SET accessCount = accessCount + ?, lastAccessedAt = MAX(lastAccessedAt, ?) WHERE key = ?',
+    );
+    const flushAccessTx = db.transaction((entries: Iterable<[string, PendingAccessStat]>) => {
+      for (const [key, stat] of entries) {
+        updateAccess.run(stat.delta, stat.lastAccessedAt, key);
+      }
+    });
+
+    return {
+      has: db.prepare<[string, number], { found: number }>(
+        'SELECT 1 as found FROM cache_entries WHERE key = ? AND expiresAt > ? LIMIT 1',
+      ),
+      getEntry: db.prepare<[string, number], CacheRow>(
+        'SELECT value, expiresAt FROM cache_entries WHERE key = ? AND expiresAt > ?',
+      ),
+      set: db.prepare<[string, string, number, number, number, number]>(`
+        INSERT OR REPLACE INTO cache_entries (key, value, valueBytes, expiresAt, createdAt, accessCount, lastAccessedAt)
+        VALUES (?, ?, ?, ?, ?, 0, ?)
+      `),
+      deleteByKey: db.prepare<[string]>('DELETE FROM cache_entries WHERE key = ?'),
+      cleanupExpired: db.prepare<[number]>('DELETE FROM cache_entries WHERE expiresAt <= ?'),
+      updateAccess,
+      stats: db.prepare<[], { entries: number; size: number }>(
+        'SELECT COUNT(*) as entries, COALESCE(SUM(valueBytes), 0) as size FROM cache_entries',
+      ),
+      flushAccessTx,
+    };
+  }
+
+  private recordPendingAccess(key: string, now: number): void {
+    const existing = this.pendingAccess.get(key);
+    if (existing) {
+      existing.delta += 1;
+      existing.lastAccessedAt = now;
+    } else {
+      this.pendingAccess.set(key, { delta: 1, lastAccessedAt: now });
+    }
+
+    if (this.pendingAccess.size >= ACCESS_FLUSH_MAX_BATCH) {
+      this.flushAccessStats();
+    } else if (this.accessFlushTimer === null) {
+      this.accessFlushTimer = setInterval(() => {
+        this.flushAccessStats();
+      }, ACCESS_FLUSH_INTERVAL_MS);
+      this.accessFlushTimer.unref();
+    }
+  }
+
+  /**
+   * Flush batched read-hit access statistics (`accessCount` and `lastAccessedAt`)
+   * into SQLite inside a single transaction. Called automatically on a periodic
+   * background timer and during `close()`.
+   */
+  flushAccessStats(): void {
+    if (this.pendingAccess.size === 0 || !this.db || !this.statements || !this.initialized) {
+      return;
+    }
+
+    const batch = this.pendingAccess;
+    this.pendingAccess = new Map<string, PendingAccessStat>();
+    try {
+      this.statements.flushAccessTx(batch);
+    } catch (error) {
+      logger.debug(`PersistentCache[${this.options.name}] access-stats flush error:`, error);
+    }
+  }
+
+  private stopAccessFlushTimer(): void {
+    if (this.accessFlushTimer !== null) {
+      clearInterval(this.accessFlushTimer);
+      this.accessFlushTimer = null;
+    }
   }
 
   /**
@@ -160,17 +271,14 @@ export class PersistentCache {
    * @returns true if key exists and is not expired
    */
   async has(key: string): Promise<boolean> {
-    if (!this.options.enabled || !this.db || !this.initialized) {
+    if (!this.options.enabled || !this.db || !this.statements || !this.initialized) {
       return false;
     }
 
     try {
       const now = Date.now();
-      const stmt = this.db.prepare(
-        'SELECT COUNT(*) as count FROM cache_entries WHERE key = ? AND expiresAt > ?',
-      );
-      const result = stmt.get(key, now) as { count: number } | undefined;
-      return (result?.count ?? 0) > 0;
+      const result = this.statements.has.get(key, now);
+      return result !== undefined;
     } catch {
       return false;
     }
@@ -203,14 +311,13 @@ export class PersistentCache {
       return { hit: false, value: null };
     };
 
-    if (!this.options.enabled || !this.db || !this.initialized) {
+    if (!this.options.enabled || !this.db || !this.statements || !this.initialized) {
       return miss();
     }
 
     try {
       const now = Date.now();
-      const stmt = this.db.prepare('SELECT * FROM cache_entries WHERE key = ? AND expiresAt > ?');
-      const entry = stmt.get(key, now) as CacheEntry | undefined;
+      const entry = this.statements.getEntry.get(key, now);
 
       if (!entry) {
         return miss();
@@ -236,7 +343,8 @@ export class PersistentCache {
             `${error instanceof Error ? error.message : String(error)}`,
         );
         try {
-          this.db.prepare('DELETE FROM cache_entries WHERE key = ?').run(key);
+          this.pendingAccess.delete(key);
+          this.statements.deleteByKey.run(key);
         } catch {
           // Deletion failing is not worth surfacing — the next read will retry.
         }
@@ -250,16 +358,14 @@ export class PersistentCache {
         logger.warn(
           `PersistentCache[${this.options.name}] discarding entry with unexpected format for key "${key}"`,
         );
-        this.db.prepare('DELETE FROM cache_entries WHERE key = ?').run(key);
+        this.pendingAccess.delete(key);
+        this.statements.deleteByKey.run(key);
         return miss();
       }
 
-      // Update access stats
-      this.db
-        .prepare(
-          'UPDATE cache_entries SET accessCount = accessCount + 1, lastAccessedAt = ? WHERE key = ?',
-        )
-        .run(now, key);
+      // Keep read hits strictly read-only on the hot path; batch SQLite access
+      // stat writes periodically and on close().
+      this.recordPendingAccess(key, now);
 
       this.stats.hits++;
       return { hit: true, value: wrapped.data as T };
@@ -281,7 +387,7 @@ export class PersistentCache {
    * @param ttlMs - TTL in milliseconds (uses default if not provided)
    */
   async set<T>(key: string, value: T, ttlMs?: number): Promise<boolean> {
-    if (!this.options.enabled || !this.db || !this.initialized) {
+    if (!this.options.enabled || !this.db || !this.statements || !this.initialized) {
       return false;
     }
 
@@ -293,13 +399,10 @@ export class PersistentCache {
       // Wrap value to distinguish stored null from cache miss
       const wrappedValue = { __cached: true, data: value };
       const serialized = JSON.stringify(wrappedValue);
+      const valueBytes = Buffer.byteLength(serialized, 'utf8');
 
-      const stmt = this.db.prepare(`
-        INSERT OR REPLACE INTO cache_entries (key, value, expiresAt, createdAt, accessCount, lastAccessedAt)
-        VALUES (?, ?, ?, ?, 0, ?)
-      `);
-
-      stmt.run(key, serialized, expiresAt, now, now);
+      this.pendingAccess.delete(key);
+      this.statements.set.run(key, serialized, valueBytes, expiresAt, now, now);
       this.stats.sets++;
 
       return true;
@@ -314,13 +417,13 @@ export class PersistentCache {
    * @param key - Cache key
    */
   async delete(key: string): Promise<boolean> {
-    if (!this.options.enabled || !this.db || !this.initialized) {
+    if (!this.options.enabled || !this.db || !this.statements || !this.initialized) {
       return false;
     }
 
     try {
-      const stmt = this.db.prepare('DELETE FROM cache_entries WHERE key = ?');
-      const result = stmt.run(key);
+      this.pendingAccess.delete(key);
+      const result = this.statements.deleteByKey.run(key);
 
       if (result.changes > 0) {
         this.stats.deletes++;
@@ -343,6 +446,7 @@ export class PersistentCache {
     }
 
     try {
+      this.pendingAccess.clear();
       this.db.exec('DELETE FROM cache_entries');
     } catch (error) {
       logger.error(`PersistentCache[${this.options.name}] clear error:`, error);
@@ -354,19 +458,17 @@ export class PersistentCache {
    * @returns Number of deleted entries
    */
   async cleanup(): Promise<number> {
-    if (!this.options.enabled || !this.db || !this.initialized) {
+    if (!this.options.enabled || !this.db || !this.statements || !this.initialized) {
       return 0;
     }
 
     try {
       const now = Date.now();
-      const stmt = this.db.prepare('DELETE FROM cache_entries WHERE expiresAt <= ?');
-      const result = stmt.run(now);
+      const result = this.statements.cleanupExpired.run(now);
       if (result.changes > 0) {
-        // Deleted rows leave the db file and WAL at their old size. Checkpoint
-        // with TRUNCATE so a long-lived cache does not keep growing on disk
-        // with dead pages and orphaned -wal/-shm sidecar files.
-        this.db.pragma('wal_checkpoint(TRUNCATE)');
+        // PASSIVE checkpoint reclaims WAL pages without blocking on active
+        // concurrent readers or stalling the event loop.
+        this.db.pragma('wal_checkpoint(PASSIVE)');
       }
       return result.changes;
     } catch (error) {
@@ -386,25 +488,18 @@ export class PersistentCache {
     hitRate: number;
     ttl: number;
   }> {
-    if (!this.options.enabled || !this.db || !this.initialized) {
+    if (!this.options.enabled || !this.db || !this.statements || !this.initialized) {
       return { entries: 0, size: 0, hits: 0, misses: 0, hitRate: 0, ttl: this.options.defaultTTL };
     }
 
     try {
-      const totalEntries = this.db.prepare('SELECT COUNT(*) as count FROM cache_entries').get() as
-        | { count: number }
-        | undefined;
-
-      const totalSize = this.db
-        .prepare('SELECT SUM(length(value)) as total FROM cache_entries')
-        .get() as { total: number } | undefined;
-
+      const aggregate = this.statements.stats.get();
       const totalRequests = this.stats.hits + this.stats.misses;
       const hitRate = totalRequests > 0 ? this.stats.hits / totalRequests : 0;
 
       return {
-        entries: totalEntries?.count ?? 0,
-        size: totalSize?.total ?? 0,
+        entries: aggregate?.entries ?? 0,
+        size: aggregate?.size ?? 0,
         hits: this.stats.hits,
         misses: this.stats.misses,
         hitRate,
@@ -420,10 +515,13 @@ export class PersistentCache {
    * Close the database connection
    */
   async close(): Promise<void> {
+    this.stopAccessFlushTimer();
     if (!this.db) return;
 
     try {
+      this.flushAccessStats();
       this.db.close();
+      this.statements = null;
       this.db = null;
       this.initialized = false;
       this.initPromise = null;
