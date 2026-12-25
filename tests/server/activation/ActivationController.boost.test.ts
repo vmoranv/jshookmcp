@@ -2,12 +2,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventBus, type ServerEventMap } from '@server/EventBus';
 
 const state = vi.hoisted(() => ({
-  handleActivateDomain: vi.fn(
-    async (ctx: { enabledDomains: Set<string> }, args: { domain: string }) => {
-      ctx.enabledDomains.add(args.domain);
-      return { content: [{ type: 'text', text: '{"success":true}' }] };
-    },
-  ),
+  activateDomain: vi.fn(async (ctx: { enabledDomains: Set<string> }, args: { domain: string }) => {
+    ctx.enabledDomains.add(args.domain);
+    return {
+      ok: true,
+      status: 'full' as const,
+      domain: args.domain,
+      activationRatio: 1,
+      activated: [],
+      registered: [],
+      warmed: [],
+      mutatedToolList: false,
+      cacheCold: true,
+      mutationPolicy: 'idle-only' as const,
+      skipped: [],
+      evicted: [],
+      budget: { usedTokens: 0, maxTokens: 1000, activeTools: 0, maxTools: 10 },
+      totalDomainTools: 0,
+      ttlMinutes: 30,
+    };
+  }),
 }));
 
 vi.mock('@server/ToolCatalog', () => ({
@@ -20,8 +34,8 @@ vi.mock('@server/ToolCatalog', () => ({
   getProfileDomains: vi.fn(() => ['browser']),
 }));
 
-vi.mock('@server/MCPServer.search.handlers.domain', () => ({
-  handleActivateDomain: state.handleActivateDomain,
+vi.mock('@server/activation/DomainActivationService', () => ({
+  activateDomain: state.activateDomain,
 }));
 
 describe('activation/ActivationController – event-driven boost (ACTV-01~04)', () => {
@@ -39,7 +53,7 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
 
   afterEach(() => {
     vi.restoreAllMocks();
-    state.handleActivateDomain.mockClear();
+    state.activateDomain.mockClear();
   });
 
   it('emits domain_boosted event when domain boost is triggered (ACTV-02)', async () => {
@@ -53,7 +67,7 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       mockCtx,
       {
         domain: 'debugger',
@@ -84,7 +98,7 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       mockCtx,
       {
         domain: 'debugger',
@@ -112,7 +126,7 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       mockCtx,
       {
         domain: 'memory',
@@ -138,7 +152,7 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       mockCtx,
       {
         domain: 'network',
@@ -146,7 +160,7 @@ describe('activation/ActivationController – event-driven boost (ACTV-01~04)', 
       },
       { cause: 'boost' },
     );
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       mockCtx,
       {
         domain: 'instrumentation',

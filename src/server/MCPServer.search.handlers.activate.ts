@@ -26,6 +26,7 @@ import type { ExtensionToolRecord } from '@server/extensions/types';
 import { loadSearchCatalog } from '@server/registry/SearchCatalog';
 import { ensureDomainLoaded, getRegistrationByName } from '@server/registry/index';
 import { deactivateToolCore } from '@server/tool-lifecycle';
+import { evictForBudget } from '@server/activation/budgetEviction';
 import {
   clearWarmedTool,
   decideToolListMutation,
@@ -58,89 +59,7 @@ interface ActivationSummary {
   mutationPolicy: string;
 }
 
-/**
- * LRU eviction helper (kimi-cu report P2-4): when an incoming tool does not
- * fit the activation budget, deactivate the least recently used dynamic
- * tools until it does, instead of hard-failing the activation. Tools in the
- * current request are never evicted; meta-tools live outside
- * `activatedToolNames` and are never candidates.
- *
- * Returns the evicted names. Nothing is deactivated when eviction cannot
- * free enough room — the caller falls back to the budgetExceeded path.
- */
-export async function evictForBudget(
-  ctx: MCPServerContext,
-  budget: ActivationBudgetTracker,
-  protectedNames: ReadonlySet<string>,
-  incoming: { tools: number; tokens: number },
-): Promise<string[]> {
-  if (!budget.enforced) return [];
-  const fits = () =>
-    budget.activeTools + incoming.tools <= budget.maxTools &&
-    budget.usedTokens + incoming.tokens <= budget.maxTokens;
-  if (fits()) return [];
-
-  const catalog = await loadSearchCatalog();
-  const lastUsed = getToolLastUsedAt(ctx);
-  // Never-used tools sort oldest (0) and go first; recency keeps hot tools armed.
-  const candidates = [...ctx.activatedToolNames]
-    .filter((name) => !protectedNames.has(name))
-    .toSorted((a, b) => (lastUsed.get(a) ?? 0) - (lastUsed.get(b) ?? 0));
-
-  // Atomicity pre-check: only start evicting when the FULL candidate pool can
-  // free enough room. Evicting is irreversible (deactivateToolCore mutates
-  // ctx), so a hopeless request must leave every tool armed and fall through
-  // to the budgetExceeded path instead of deactivating tools for nothing.
-  let potentialTools = 0;
-  let potentialTokens = 0;
-  for (const name of candidates) {
-    const def = ctx.extensionToolsByName.get(name)?.tool ?? catalog.toolByName.get(name);
-    if (!def) continue;
-    potentialTools += 1;
-    potentialTokens += estimateToolTokens(def);
-  }
-  if (
-    budget.activeTools - potentialTools + incoming.tools > budget.maxTools ||
-    budget.usedTokens - potentialTokens + incoming.tokens > budget.maxTokens
-  ) {
-    return [];
-  }
-
-  const evicted: string[] = [];
-  for (const name of candidates) {
-    if (fits()) break;
-    const def = ctx.extensionToolsByName.get(name)?.tool ?? catalog.toolByName.get(name);
-    if (!def) continue;
-    withToolListCause(ctx, 'prune', () =>
-      deactivateToolCore(name, {
-        activatedToolNames: ctx.activatedToolNames,
-        activatedRegisteredTools: ctx.activatedRegisteredTools,
-        router: ctx.router,
-        extensionToolsByName: ctx.extensionToolsByName,
-      }),
-    );
-    budget.release(def);
-    evicted.push(name);
-  }
-
-  if (evicted.length > 0) {
-    const timestamp = new Date().toISOString();
-    emitBusEvent(ctx.eventBus, 'tool.activation.changed', {
-      action: 'lru-evicted',
-      toolNames: evicted,
-      timestamp,
-    });
-    for (const name of evicted) {
-      const domain =
-        ctx.extensionToolsByName.get(name)?.domain ?? catalog.entryByName.get(name)?.domain;
-      if (domain) {
-        emitBusEvent(ctx.eventBus, 'tool:deactivated', { toolName: name, domain, timestamp });
-      }
-    }
-    logger.info(`activate_tools: LRU-evicted ${evicted.length} tool(s) to make budget room`);
-  }
-  return evicted;
-}
+export { evictForBudget };
 
 async function notifyToolListChanged(
   ctx: MCPServerContext,
