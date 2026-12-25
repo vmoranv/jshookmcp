@@ -904,7 +904,7 @@ export class BrowserToolHandlers {
   // fallow-ignore-next-line unused-class-member
   async handleBrowserProfilerStatus(_args: Record<string, unknown>) {
     const { handleBrowserProfilerStatus } = await import('./handlers/performance-tools');
-    return handleBrowserProfilerStatus();
+    return handleBrowserProfilerStatus({ collector: this.collector });
   }
 
   async handleBrowserCpuProfileStart(args: Record<string, unknown>) {
@@ -938,7 +938,7 @@ export class BrowserToolHandlers {
   // fallow-ignore-next-line unused-class-member
   async handleBrowserTraceStatus(_args: Record<string, unknown>) {
     const { handleBrowserTraceStatus } = await import('./handlers/performance-tools');
-    return handleBrowserTraceStatus();
+    return handleBrowserTraceStatus({ collector: this.collector });
   }
 
   // ── Coverage & Script Blocking (P2) ──

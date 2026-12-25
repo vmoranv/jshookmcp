@@ -33,7 +33,7 @@ import {
   buildHotFunctions,
   type CpuProfilePayload,
   toCpuProfilePayload,
-} from '@server/domains/network/handlers/network-types';
+} from '@server/domains/shared/cpu-profile';
 import type { CodeCollector } from '@server/domains/shared/modules/collector';
 import type { ToolResponse } from '@server/types';
 
@@ -124,23 +124,28 @@ interface PerformanceMonitorDeps {
   };
 }
 
-// Monitors are keyed on the collector that backs them: ensure-browser-core
-// replaces ctx.collector on close/relaunch, and a monitor bound to a dead
-// collector would keep serving the stale session. A WeakMap drops the old
-// monitor once nothing references the replaced collector.
-const performanceMonitors = new WeakMap<PerformanceMonitorDeps['collector'], PerformanceMonitor>();
+/** Per-collector monitor and start/stop pairing state for tracing and CPU profiling. */
+interface PerformanceSessionState {
+  monitor: PerformanceMonitor;
+  tracingActive: boolean;
+  traceStartedAt: number | null;
+  traceCategories: string[] | null;
+  traceScreenshots: boolean;
+  cpuProfilingActive: boolean;
+  cpuProfileStartedAt: number | null;
+  cpuProfileSamplingInterval: number | null;
+}
 
-// Per-facade start/stop pairing state — the underlying PerformanceMonitor
-// tracks this on its own instance, but vi.fn() mocks don't replicate that
-// state machine. The wrapper owns the pairing invariants locally so the
-// browser facade behaves identically under mocks and the real class.
-let _tracingActive = false;
-let traceStartedAt: number | null = null;
-let traceCategories: string[] | null = null;
-let traceScreenshots = false;
-let _cpuProfilingActive = false;
-let cpuProfileStartedAt: number | null = null;
-let cpuProfileSamplingInterval: number | null = null;
+// Monitors and start/stop pairing flags are keyed per collector so concurrent
+// sessions never clobber each other's tracing or CPU profiling state. A WeakMap
+// drops the old state once nothing references a closed/replaced collector.
+let performanceSessions = new WeakMap<
+  PerformanceMonitorDeps['collector'],
+  PerformanceSessionState
+>();
+// GC-safe fallback for legacy 0-arg calls to handleBrowserTraceStatus() /
+// handleBrowserProfilerStatus(); multi-session callers pass `deps`.
+let lastCollectorRef: WeakRef<PerformanceMonitorDeps['collector']> | null = null;
 
 interface CoveragePayload {
   result?: CoverageScript[];
@@ -157,47 +162,73 @@ interface CoverageSession {
 // snapshot on a fresh session would return nothing.
 let coverageSessions = new WeakMap<object, CoverageSession>();
 
-function getPerformanceMonitor(collector: PerformanceMonitorDeps['collector']): PerformanceMonitor {
-  let monitor = performanceMonitors.get(collector);
-  if (!monitor) {
-    // Some test mocks use vi.fn(() => mockMethods) — vi.fn() returns an
-    // arrow-function-shaped callable that throws "is not a constructor"
-    // when invoked with `new`. Try `new` first (production / class-mock
-    // path); fall back to a plain call when the target isn't constructable.
-    try {
-      monitor = new PerformanceMonitor(collector as unknown as CodeCollector);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('not a constructor')) {
-        throw err;
-      }
-      monitor = (PerformanceMonitor as unknown as (c: typeof collector) => PerformanceMonitor)(
-        collector,
-      );
+function resetTracingState(state: PerformanceSessionState): void {
+  state.tracingActive = false;
+  state.traceStartedAt = null;
+  state.traceCategories = null;
+  state.traceScreenshots = false;
+}
+
+function resetCpuProfileState(state: PerformanceSessionState): void {
+  state.cpuProfilingActive = false;
+  state.cpuProfileStartedAt = null;
+  state.cpuProfileSamplingInterval = null;
+}
+
+function instantiatePerformanceMonitor(
+  collector: PerformanceMonitorDeps['collector'],
+): PerformanceMonitor {
+  // Some test mocks use vi.fn(() => mockMethods) — vi.fn() returns an
+  // arrow-function-shaped callable that throws "is not a constructor"
+  // when invoked with `new`. Try `new` first (production / class-mock
+  // path); fall back to a plain call when the target isn't constructable.
+  try {
+    return new PerformanceMonitor(collector as unknown as CodeCollector);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.includes('not a constructor')) {
+      throw err;
     }
-    performanceMonitors.set(collector, monitor);
-    // A fresh collector means a fresh browser session: a trace/profile that
-    // was "in progress" on the old one is gone, and the pairing flags must
-    // not block new starts.
-    _tracingActive = false;
-    traceStartedAt = null;
-    traceCategories = null;
-    traceScreenshots = false;
-    _cpuProfilingActive = false;
-    cpuProfileStartedAt = null;
-    cpuProfileSamplingInterval = null;
+    return (PerformanceMonitor as unknown as (c: typeof collector) => PerformanceMonitor)(
+      collector,
+    );
   }
-  return monitor;
+}
+
+function getPerformanceSessionState(
+  collector: PerformanceMonitorDeps['collector'],
+): PerformanceSessionState {
+  let state = performanceSessions.get(collector);
+  if (!state) {
+    state = {
+      monitor: instantiatePerformanceMonitor(collector),
+      tracingActive: false,
+      traceStartedAt: null,
+      traceCategories: null,
+      traceScreenshots: false,
+      cpuProfilingActive: false,
+      cpuProfileStartedAt: null,
+      cpuProfileSamplingInterval: null,
+    };
+    performanceSessions.set(collector, state);
+  }
+  lastCollectorRef = new WeakRef(collector);
+  return state;
+}
+
+function getReadOnlySessionState(
+  deps?: PerformanceMonitorDeps,
+): PerformanceSessionState | undefined {
+  if (deps) {
+    return performanceSessions.get(deps.collector);
+  }
+  const fallbackCollector = lastCollectorRef?.deref();
+  return fallbackCollector ? performanceSessions.get(fallbackCollector) : undefined;
 }
 
 export function resetPerformanceMonitorForTest(): void {
-  _tracingActive = false;
-  traceStartedAt = null;
-  traceCategories = null;
-  traceScreenshots = false;
-  _cpuProfilingActive = false;
-  cpuProfileStartedAt = null;
-  cpuProfileSamplingInterval = null;
+  performanceSessions = new WeakMap<PerformanceMonitorDeps['collector'], PerformanceSessionState>();
+  lastCollectorRef = null;
 }
 
 export function resetCoverageSessionsForTest(): void {
@@ -516,7 +547,7 @@ export async function handleBrowserGetMetrics(
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
     const includeTimeline = args['includeTimeline'] === true;
-    const monitor = getPerformanceMonitor(deps.collector);
+    const { monitor } = getPerformanceSessionState(deps.collector);
     const metrics = await monitor.getPerformanceMetrics();
     const result: Record<string, unknown> = { success: true, metrics };
     if (includeTimeline) {
@@ -655,7 +686,8 @@ export async function handleBrowserTraceStart(
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    if (_tracingActive) {
+    const state = getPerformanceSessionState(deps.collector);
+    if (state.tracingActive) {
       throw new ToolError(
         'PREREQUISITE',
         'Tracing already in progress. Call browser_trace_stop first.',
@@ -664,7 +696,7 @@ export async function handleBrowserTraceStart(
         },
       );
     }
-    const monitor = getPerformanceMonitor(deps.collector);
+    const { monitor } = state;
     const categories = argStringArray(args, 'categories');
     // Pass undefined (not false) when the agent didn't opt in, so the
     // PerformanceMonitor default-categories path picks the default set.
@@ -678,10 +710,10 @@ export async function handleBrowserTraceStart(
       categories: categories.length > 0 ? categories : undefined,
       screenshots,
     });
-    _tracingActive = true;
-    traceStartedAt = Date.now();
-    traceCategories = categories.length > 0 ? [...categories] : null;
-    traceScreenshots = screenshots === true;
+    state.tracingActive = true;
+    state.traceStartedAt = Date.now();
+    state.traceCategories = categories.length > 0 ? [...categories] : null;
+    state.traceScreenshots = screenshots === true;
 
     if (reload) {
       // A failed reload leaves the trace running so the caller can still stop
@@ -696,10 +728,7 @@ export async function handleBrowserTraceStart(
       // stopTracing resets monitor state in its own finally; the wrapper flag
       // must be reset even when the stop itself fails.
       const result = await monitor.stopTracing({ artifactPath: filePath }).finally(() => {
-        _tracingActive = false;
-        traceStartedAt = null;
-        traceCategories = null;
-        traceScreenshots = false;
+        resetTracingState(state);
       });
       return buildTraceStopPayload(result);
     }
@@ -721,7 +750,8 @@ export async function handleBrowserTraceStop(
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    if (!_tracingActive) {
+    const state = performanceSessions.get(deps.collector);
+    if (!state?.tracingActive) {
       throw new ToolError(
         'PREREQUISITE',
         'Tracing not in progress. Call browser_trace_start first.',
@@ -730,7 +760,7 @@ export async function handleBrowserTraceStop(
         },
       );
     }
-    const monitor = getPerformanceMonitor(deps.collector);
+    const { monitor } = state;
     const artifactPath =
       argString(args, 'artifactPath', '') || argString(args, 'filePath', '') || undefined;
     const maxSizeMB = argNumber(args, 'maxSizeMB');
@@ -743,10 +773,7 @@ export async function handleBrowserTraceStop(
     }
 
     const result = await monitor.stopTracing(stopOptions).finally(() => {
-      _tracingActive = false;
-      traceStartedAt = null;
-      traceCategories = null;
-      traceScreenshots = false;
+      resetTracingState(state);
     });
     return buildTraceStopPayload(result);
   });
@@ -758,18 +785,19 @@ export async function handleBrowserCpuProfileStart(
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    if (_cpuProfilingActive) {
+    const state = getPerformanceSessionState(deps.collector);
+    if (state.cpuProfilingActive) {
       throw new Error('CPU profiling already in progress. Call browser_cpu_profile_stop first.');
     }
-    const monitor = getPerformanceMonitor(deps.collector);
+    const { monitor } = state;
     const samplingInterval =
       typeof args['samplingInterval'] === 'number'
         ? (args['samplingInterval'] as number)
         : undefined;
     await monitor.startCPUProfiling({ samplingInterval });
-    _cpuProfilingActive = true;
-    cpuProfileStartedAt = Date.now();
-    cpuProfileSamplingInterval = samplingInterval ?? null;
+    state.cpuProfilingActive = true;
+    state.cpuProfileStartedAt = Date.now();
+    state.cpuProfileSamplingInterval = samplingInterval ?? null;
     return {
       success: true,
       message: 'CPU profiling started. Call browser_cpu_profile_stop to save the profile.',
@@ -783,17 +811,17 @@ export async function handleBrowserCpuProfileStop(
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    if (!_cpuProfilingActive) {
+    const state = performanceSessions.get(deps.collector);
+    if (!state?.cpuProfilingActive) {
       throw new Error('CPU profiling not in progress. Call browser_cpu_profile_start first.');
     }
-    const monitor = getPerformanceMonitor(deps.collector);
+    const { monitor } = state;
     const artifactPath = argString(args, 'artifactPath', '') || undefined;
     const topN = typeof args['topN'] === 'number' ? (args['topN'] as number) : undefined;
 
-    const profileRaw = await monitor.stopCPUProfiling();
-    _cpuProfilingActive = false;
-    cpuProfileStartedAt = null;
-    cpuProfileSamplingInterval = null;
+    const profileRaw = await monitor.stopCPUProfiling().finally(() => {
+      resetCpuProfileState(state);
+    });
 
     const profile: CpuProfilePayload =
       toCpuProfilePayload(profileRaw) || (profileRaw as CpuProfilePayload);
@@ -1191,7 +1219,8 @@ export async function handleBrowserTraceMarker(
         toolName: 'browser_trace_marker',
       });
     }
-    if (!_tracingActive) {
+    const state = performanceSessions.get(deps.collector);
+    if (!state?.tracingActive) {
       throw new ToolError(
         'PREREQUISITE',
         'No trace is running. Call browser_trace_start before inserting a marker.',
@@ -1213,16 +1242,21 @@ export async function handleBrowserTraceMarker(
 }
 
 /** browser_trace_status — report trace state without touching the trace. */
-export async function handleBrowserTraceStatus(): Promise<ToolResponse> {
+export async function handleBrowserTraceStatus(
+  deps?: PerformanceMonitorDeps,
+): Promise<ToolResponse> {
   return handleSafe(async () => {
+    const state = getReadOnlySessionState(deps);
+    const active = state?.tracingActive ?? false;
+    const startedAt = state?.traceStartedAt ?? null;
     return {
       success: true,
-      active: _tracingActive,
-      startedAt: traceStartedAt ? new Date(traceStartedAt).toISOString() : null,
-      elapsedMs: traceStartedAt ? Date.now() - traceStartedAt : 0,
-      categories: traceCategories,
-      screenshots: traceScreenshots,
-      hint: _tracingActive
+      active,
+      startedAt: startedAt ? new Date(startedAt).toISOString() : null,
+      elapsedMs: startedAt ? Date.now() - startedAt : 0,
+      categories: state?.traceCategories ?? null,
+      screenshots: state?.traceScreenshots ?? false,
+      hint: active
         ? 'Call browser_trace_stop to finalize and save the trace.'
         : 'Call browser_trace_start to begin a trace.',
     };
@@ -1230,15 +1264,20 @@ export async function handleBrowserTraceStatus(): Promise<ToolResponse> {
 }
 
 /** browser_profiler_status — report CPU profiling state without touching the profile. */
-export async function handleBrowserProfilerStatus(): Promise<ToolResponse> {
+export async function handleBrowserProfilerStatus(
+  deps?: PerformanceMonitorDeps,
+): Promise<ToolResponse> {
   return handleSafe(async () => {
+    const state = getReadOnlySessionState(deps);
+    const active = state?.cpuProfilingActive ?? false;
+    const startedAt = state?.cpuProfileStartedAt ?? null;
     return {
       success: true,
-      active: _cpuProfilingActive,
-      startedAt: cpuProfileStartedAt ? new Date(cpuProfileStartedAt).toISOString() : null,
-      elapsedMs: cpuProfileStartedAt ? Date.now() - cpuProfileStartedAt : 0,
-      samplingInterval: cpuProfileSamplingInterval,
-      hint: _cpuProfilingActive
+      active,
+      startedAt: startedAt ? new Date(startedAt).toISOString() : null,
+      elapsedMs: startedAt ? Date.now() - startedAt : 0,
+      samplingInterval: state?.cpuProfileSamplingInterval ?? null,
+      hint: active
         ? 'Call browser_cpu_profile_stop to finalize and save the profile.'
         : 'Call browser_cpu_profile_start to begin CPU profiling.',
     };
