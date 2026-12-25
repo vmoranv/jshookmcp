@@ -41,7 +41,11 @@ vi.mock('@errors/ToolError', () => ({
   ToolError: mocks.MockToolError,
 }));
 
-import { registerSingleTool, installCachedToolListHandler } from '@server/MCPServer.tools';
+import {
+  registerSingleTool,
+  installCachedToolListHandler,
+  stripParamDescriptions,
+} from '@server/MCPServer.tools';
 import { TEST_URLS } from '@tests/shared/test-urls';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -277,6 +281,60 @@ describe('MCPServer.tools', () => {
     expect(mocks.logger.error).toHaveBeenCalledWith(
       'Tool execution failed: page_navigate',
       expect.any(Error),
+    );
+  });
+
+  it('memoizes stripParamDescriptions, compiled Zod shapes, and outputSchema across repeated registrations', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Target URL' },
+        nested: {
+          type: 'object',
+          description: 'Nested config',
+          properties: {
+            flag: { type: 'boolean', description: 'Toggle flag' },
+          },
+        },
+      },
+      required: ['url'],
+    };
+    const strippedFirst = stripParamDescriptions(schema);
+    const strippedSecond = stripParamDescriptions(schema);
+    expect(strippedSecond).toBe(strippedFirst);
+    expect((strippedFirst.properties?.url as Record<string, unknown>)?.description).toBeUndefined();
+    expect(
+      (strippedFirst.properties?.nested as { properties?: Record<string, Record<string, unknown>> })
+        ?.properties?.flag?.description,
+    ).toBeUndefined();
+
+    const compiledShape = { url: z.string() };
+    mocks.buildZodShape.mockReturnValue(compiledShape);
+    const toolDef = {
+      name: 'memoized_tool',
+      description: 'Memoized tool',
+      inputSchema: {
+        type: 'object',
+        properties: { url: { type: 'string', description: 'URL' } },
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' } },
+        required: ['ok'],
+      },
+    };
+
+    const ctx1 = createCtx();
+    const ctx2 = createCtx();
+    registerSingleTool(ctx1, toolDef as any);
+    registerSingleTool(ctx2, toolDef as any);
+
+    expect(mocks.buildZodShape).toHaveBeenCalledTimes(1);
+    expect(ctx1.registrationsForTest[0].config.inputSchema).toBe(
+      ctx2.registrationsForTest[0].config.inputSchema,
+    );
+    expect(ctx1.registrationsForTest[0].config.outputSchema).toBe(
+      ctx2.registrationsForTest[0].config.outputSchema,
     );
   });
 });
