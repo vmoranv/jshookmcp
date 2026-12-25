@@ -6,7 +6,11 @@ import { once } from 'node:events';
 import { buildTestHost } from '@tests/shared/test-urls';
 import { ProxyHandlers } from '@server/domains/proxy/index';
 import { readBodyPreview } from '@server/domains/proxy/handlers.impl';
-import { PROXY_CAPTURE_BODY_SKIP_BYTES } from '@src/constants/proxy';
+import {
+  PROXY_CAPTURE_BODY_PREVIEW_BYTES,
+  PROXY_CAPTURE_BODY_SKIP_BYTES,
+  PROXY_CAPTURE_BUFFER_MAX,
+} from '@src/constants/proxy';
 import { TEST_HTTP_URLS, withPath } from '@tests/shared/test-urls';
 import { runWithToolRequestContext } from '@server/runtime/ToolRequestContext';
 
@@ -1381,14 +1385,12 @@ describe('ProxyHandlers (Integration)', () => {
   it('returns empty logs when capture is disabled even with stale buffered entries', async () => {
     // Simulate a previous capture=true session that left sensitive entries behind.
     (handlers as any).captureEnabled = false;
-    (handlers as any).captureBuffer = [
-      {
-        type: 'request',
-        id: 'stale',
-        url: `http://${buildTestHost('secret')}`,
-        timestamp: Date.now(),
-      },
-    ];
+    (handlers as any).appendCapture({
+      type: 'request',
+      id: 'stale',
+      url: `http://${buildTestHost('secret')}`,
+      timestamp: Date.now(),
+    });
 
     const data = parseResponse(await handlers.handleProxyGetRequests({}));
 
@@ -1398,18 +1400,17 @@ describe('ProxyHandlers (Integration)', () => {
   });
 
   it('clears stale captured traffic when starting with capture:false', async () => {
-    (handlers as any).captureBuffer = [
-      {
-        type: 'request',
-        id: 'stale',
-        url: `http://${buildTestHost('secret')}`,
-        timestamp: Date.now(),
-      },
-    ];
+    (handlers as any).appendCapture({
+      type: 'request',
+      id: 'stale',
+      url: `http://${buildTestHost('secret')}`,
+      timestamp: Date.now(),
+    });
 
     await handlers.handleProxyStart({ port: testPort + 23, useHttps: false, capture: false });
 
-    expect((handlers as any).captureBuffer).toEqual([]);
+    expect((handlers as any).captureBuffer.length).toBe(0);
+    expect((handlers as any).captureIndex.size).toBe(0);
     const data = parseResponse(await handlers.handleProxyGetRequests({}));
     expect(data.logs).toEqual([]);
     expect(parseResponse(await handlers.handleProxyStatus({})).capture).toBe(false);
@@ -1445,6 +1446,46 @@ describe('ProxyHandlers (Integration)', () => {
     expect(result.bodySkipped).toMatch(/exceeds/);
     expect(result.bodyBytes).toBe(bigBuffer.length);
     expect(getText).not.toHaveBeenCalled();
+  });
+
+  it('slices raw Buffer previews directly via subarray without full Buffer->string->Buffer copy', async () => {
+    // Place a 3-byte UTF-8 character across the 16 KB boundary to verify safe backoff.
+    const prefix = Buffer.alloc(PROXY_CAPTURE_BODY_PREVIEW_BYTES - 1, 0x61);
+    const multibyte = Buffer.from('中', 'utf8'); // 3 bytes
+    const tail = Buffer.alloc(64 * 1024, 0x62);
+    const raw = Buffer.concat([prefix, multibyte, tail]);
+    const toStringSpy = vi.spyOn(raw, 'toString');
+
+    const result = await readBodyPreview({ buffer: raw });
+
+    expect(toStringSpy).not.toHaveBeenCalled();
+    expect(result.bodyBytes).toBe(raw.length);
+    expect(result.bodyPreviewBytes).toBe(PROXY_CAPTURE_BODY_PREVIEW_BYTES - 1);
+    expect(result.bodyTruncated).toBe(true);
+    expect(result.bodyTextPreview).toBe('a'.repeat(PROXY_CAPTURE_BODY_PREVIEW_BYTES - 1));
+    expect(result.bodyTextPreview).not.toContain('\uFFFD');
+  });
+
+  it('evicts oldest proxy capture entries and keeps O(1) index synchronized past capacity', () => {
+    const total = PROXY_CAPTURE_BUFFER_MAX + 25;
+    for (let i = 0; i < total; i++) {
+      (handlers as any).appendCapture({
+        type: 'request',
+        id: `req-${i}`,
+        method: 'GET',
+        url: `http://${buildTestHost('example')}/${i}`,
+        timestamp: i + 1,
+      });
+    }
+
+    expect((handlers as any).captureBuffer.length).toBe(PROXY_CAPTURE_BUFFER_MAX);
+    expect((handlers as any).captureIndex.size).toBe(PROXY_CAPTURE_BUFFER_MAX);
+    expect((handlers as any).captureIndex.has('request:req-0')).toBe(false);
+    expect((handlers as any).captureIndex.has('request:req-24')).toBe(false);
+    expect((handlers as any).captureIndex.has('request:req-25')).toBe(true);
+
+    (handlers as any).updateCapture('request', `req-${total - 1}`, { bodyBytes: 123 });
+    expect((handlers as any).captureIndex.get(`request:req-${total - 1}`)?.bodyBytes).toBe(123);
   });
 
   // ── compileSafePattern: fail-closed regex guard (ReDoS / flags / length) ──

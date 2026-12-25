@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { WsHandlers } from '@server/domains/streaming/handlers/ws-handlers';
+import { MAX_WS_CONNECTIONS, WsHandlers } from '@server/domains/streaming/handlers/ws-handlers';
 import {
   createStreamingSharedState,
   compileRegex,
@@ -116,7 +116,7 @@ describe('WsHandlers', () => {
       timestamp: 1,
     });
 
-    const frame = env.state.wsFramesByRequest.get('a')![0]!;
+    const frame = env.state.wsFramesByRequest.get('a')!.peek()!;
     expect(frame.payloadLength).toBe(big.length);
     expect(frame.payloadTruncated).toBe(true);
     expect(Buffer.byteLength(frame.payload!, 'utf8')).toBeLessThanOrEqual(WS_PAYLOAD_MAX_BYTES);
@@ -140,9 +140,44 @@ describe('WsHandlers', () => {
       response: { opcode: 1, payloadData: 'small-frame' },
       timestamp: 1,
     });
-    const frame = env.state.wsFramesByRequest.get('a')![0]!;
+    const frame = env.state.wsFramesByRequest.get('a')!.peek()!;
     expect(frame.payloadTruncated).toBeFalsy();
     expect(frame.payload).toBe('small-frame');
+  });
+
+  it('bounds wsConnections at MAX_WS_CONNECTIONS, evicting closed connections before open ones', async () => {
+    await handlers.handleWsMonitorEnable({ maxFrames: 10 });
+
+    for (let i = 0; i < MAX_WS_CONNECTIONS; i++) {
+      emit(env.session.listeners, 'Network.webSocketCreated', {
+        requestId: `conn-${i}`,
+        url: `wss://host/ws/${i}`,
+      });
+    }
+    // Mark a non-oldest connection as closed; it should be evicted before open connections.
+    emit(env.session.listeners, 'Network.webSocketClosed', {
+      requestId: 'conn-5',
+      timestamp: 10,
+    });
+
+    emit(env.session.listeners, 'Network.webSocketCreated', {
+      requestId: 'conn-overflow-1',
+      url: 'wss://host/ws/overflow-1',
+    });
+
+    expect(env.state.wsConnections.size).toBe(MAX_WS_CONNECTIONS);
+    expect(env.state.wsConnections.has('conn-5')).toBe(false);
+    expect(env.state.wsConnections.has('conn-0')).toBe(true);
+    expect(env.state.wsConnections.has('conn-overflow-1')).toBe(true);
+
+    // With all connections open, evict the oldest connection to stay bounded.
+    emit(env.session.listeners, 'Network.webSocketCreated', {
+      requestId: 'conn-overflow-2',
+      url: 'wss://host/ws/overflow-2',
+    });
+    expect(env.state.wsConnections.size).toBe(MAX_WS_CONNECTIONS);
+    expect(env.state.wsConnections.has('conn-0')).toBe(false);
+    expect(env.state.wsConnections.has('conn-overflow-2')).toBe(true);
   });
 
   it('rejects catastrophic-backtracking urlFilter patterns before compiling', async () => {

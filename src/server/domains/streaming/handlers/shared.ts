@@ -111,7 +111,7 @@ export interface StreamingSharedState {
     urlFilterRaw?: string;
     urlFilter?: RegExp;
   };
-  wsFramesByRequest: Map<string, WsFrameRecord[]>;
+  wsFramesByRequest: Map<string, RingBuffer<WsFrameRecord>>;
   wsFrameOrder: RingBuffer<WsFrameOrderEntry>;
   wsConnections: Map<
     string,
