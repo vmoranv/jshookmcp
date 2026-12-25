@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { binaryInstrumentTools } from '@server/domains/binary-instrument/definitions';
+import { buildZodShape } from '@server/MCPServer.schema';
 
 type BinaryInstrumentTool = (typeof binaryInstrumentTools)[number];
 
@@ -67,5 +69,56 @@ describe('binary-instrument tool definitions', () => {
     expect(getTool('apk_manifest_query').inputSchema.required ?? []).toContain('apkPath');
     expect(getTool('apk_static_triage').inputSchema.required ?? []).toContain('apkPath');
     expect(getTool('jadx_decompile_apk').inputSchema.required ?? []).toContain('apkPath');
+  });
+
+  it('preserves device id through buildZodShape on Frida device-selecting tools', () => {
+    const cases: Array<{ toolName: string; input: Record<string, unknown> }> = [
+      {
+        toolName: 'frida_attach',
+        input: { target: 'com.example.app', device: 'id', id: 'emulator-5554' },
+      },
+      {
+        toolName: 'frida_spawn',
+        input: { target: 'com.example.app', device: 'id', id: 'emulator-5554' },
+      },
+      {
+        toolName: 'frida_list_processes',
+        input: { device: 'id', id: 'emulator-5554' },
+      },
+      {
+        toolName: 'frida_dex_dump',
+        input: { outputDir: '/tmp/dex', device: 'id', id: 'emulator-5554' },
+      },
+    ];
+
+    for (const { toolName, input } of cases) {
+      expect(getToolProperty(toolName, 'id').type).toBe('string');
+      const schema = z.object(
+        buildZodShape(getTool(toolName).inputSchema as Record<string, unknown>),
+      );
+      const parsed = schema.parse(input);
+      expect(parsed.id).toBe('emulator-5554');
+      expect(parsed.device).toBe('id');
+    }
+  });
+
+  it('declares args on unidbg_call and preserves arbitrary JNI argument keys via buildZodShape', () => {
+    const argsProp = getToolProperty('unidbg_call', 'args');
+    expect(argsProp.type).toBe('object');
+    expect(argsProp.additionalProperties).toBe(true);
+
+    const schema = z.object(
+      buildZodShape(getTool('unidbg_call').inputSchema as Record<string, unknown>),
+    );
+    const parsed = schema.parse({
+      sessionId: 'sess-1',
+      functionName: 'Java_com_example_Sign_compute',
+      args: { payload: 'hello', timestamp: 1700000000, nested: { key: 'v' } },
+    });
+    expect(parsed.args).toEqual({
+      payload: 'hello',
+      timestamp: 1700000000,
+      nested: { key: 'v' },
+    });
   });
 });

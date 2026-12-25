@@ -1139,6 +1139,10 @@
             "description": "Device host:port when device=remote, e.g. 192.168.1.11:27042",
             "type": "string"
           },
+          "id": {
+            "description": "Device id when device=id (-D id)",
+            "type": "string"
+          },
           "pid": {
             "description": "Attach by process id — bypasses App Label name mismatches on Android devices",
             "type": "number"
@@ -1302,6 +1306,10 @@
             "description": "Device host:port when device=remote, e.g. 192.168.1.11:27042",
             "type": "string"
           },
+          "id": {
+            "description": "Device id when device=id (see frida_list_devices)",
+            "type": "string"
+          },
           "outputDir": {
             "description": "Required output directory for dumped DEX files.",
             "type": "string"
@@ -1427,6 +1435,10 @@
           "host": {
             "description": "Device host:port when device=remote, e.g. 192.168.1.11:27042",
             "type": "string"
+          },
+          "id": {
+            "description": "Device id when device=id (see frida_list_devices)",
+            "type": "string"
           }
         },
         "type": "object"
@@ -1542,6 +1554,10 @@
           },
           "host": {
             "description": "Device host:port when device=remote, e.g. 192.168.1.11:27042",
+            "type": "string"
+          },
+          "id": {
+            "description": "Device id when device=id (see frida_list_devices)",
             "type": "string"
           },
           "target": {
@@ -1783,6 +1799,11 @@
       },
       "binary_instrument_unidbg_call": {
         "properties": {
+          "args": {
+            "additionalProperties": true,
+            "description": "Optional named arguments object forwarded to the JNI function",
+            "type": "object"
+          },
           "functionName": {
             "description": "JNI function name to call",
             "type": "string"
@@ -24065,7 +24086,7 @@
     },
     "/binary-instrument/frida_attach": {
       "post": {
-        "description": "Attach Frida to a target and open a session. Defaults to the local device; pass device+host for USB/remote devices. On Android the frida process name is the App Label (not the package name) — use frida_list_processes and attach by pid to avoid name mismatches.",
+        "description": "Attach Frida to a target process and open a session. Defaults to local; pass device+host/id for USB/remote/id devices. On Android use frida_list_processes and attach by pid (App Label differs from package name).",
         "operationId": "frida_attach",
         "requestBody": {
           "content": {
@@ -24089,7 +24110,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Attach Frida to a target and open a session.",
+        "summary": "Attach Frida to a target process and open a session.",
         "tags": ["binary-instrument"],
         "x-domain": "binary-instrument"
       }
