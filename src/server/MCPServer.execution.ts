@@ -32,6 +32,7 @@ import { failureStageSpan } from '@server/observability/FailureStageSpan';
 import { fastValidateToolArgs } from '@server/registry/compiled-validators';
 import { refreshDomainTtlForTool } from '@server/MCPServer.activation.ttl';
 import { isWarmedTool } from '@server/activation/toolListMutation';
+import { wireDispatchHandlers } from '@server/activation/toolDispatchWiring';
 import { recordToolUse } from '@server/MCPServer.search.helpers';
 import { emitBusEvent } from '@server/EventBus';
 import {
@@ -378,6 +379,16 @@ export async function executeToolWithTracking(ctx: MCPServerContext, name: strin
 
       if (ctx.circuitBreaker.shouldBlock(name)) {
         return circuitBreakerBlockedResponse(ctx, name);
+      }
+      // Half-open probe recovery: default-session deactivation stripped the
+      // router handler when the circuit opened; re-wire it so the admitted probe
+      // can execute instead of failing with ToolError('NOT_FOUND').
+      if (
+        ctx.circuitBreaker.getState(name)?.state === 'half-open' &&
+        typeof ctx.router?.has === 'function' &&
+        !ctx.router.has(name)
+      ) {
+        wireDispatchHandlers(ctx, [name]);
       }
 
       // Level-2 fast validation (JIT compiled validator pool): rejects
