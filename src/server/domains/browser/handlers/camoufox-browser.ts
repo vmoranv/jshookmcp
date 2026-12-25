@@ -59,7 +59,7 @@ export class CamoufoxBrowserHandlers {
 
       const port = argNumber(args, 'port');
       const ws_path = argString(args, 'ws_path');
-      const config = extractCamoufoxConfig(args);
+      const config = extractCamoufoxConfig(args, true);
 
       let camoufoxManager = this.deps.getCamoufoxManager();
       if (!camoufoxManager) {

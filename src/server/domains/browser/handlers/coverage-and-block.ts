@@ -98,7 +98,7 @@ export function resetScriptBlockRulesForTest() {
 
 export async function handlePageBlockScript(args: Record<string, unknown>): Promise<ToolResponse> {
   return handleSafe(async () => {
-    const action = argString(args, 'action', 'add');
+    const action = argString(args, 'action', 'list');
     const urlPattern = argString(args, 'urlPattern', '');
     const reason = argString(args, 'reason', '');
 
