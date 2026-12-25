@@ -4,75 +4,34 @@ import {
   validateSourceMapFetchUrl,
   decodeSourceMapDataUri,
 } from './handlers/sourcemap-fetch';
+import {
+  decodeSegmentAtCursor,
+  decodeVlqSegment as decodeVlqSegmentShared,
+  type CdpSessionLike,
+  type DecodedMapping,
+  type DiscoverItem,
+  type ExtensionTarget,
+  type JsonRecord,
+  type MutableDiscoverItem,
+  type ParsedSourceMapResult,
+  type SourceMapV3,
+  type TextToolResponse,
+} from './handlers/shared';
 
-export type JsonRecord = Record<string, unknown>;
+export type {
+  CdpSessionLike,
+  DecodedMapping,
+  DiscoverItem,
+  ExtensionTarget,
+  JsonRecord,
+  MutableDiscoverItem,
+  ParsedSourceMapResult,
+  SourceMapV3,
+  TextToolResponse,
+};
 
-export interface TextToolResponse {
-  content: Array<{ type: 'text'; text: string }>;
-}
-
-export interface CdpSessionLike {
-  send(method: string, params?: JsonRecord): Promise<unknown>;
-  on?(event: string, listener: (params: unknown) => void): void;
-  off?(event: string, listener: (params: unknown) => void): void;
-  detach?(): Promise<void>;
-}
-
-export interface SourceMapV3 {
-  version: 3;
-  sources: string[];
-  sourcesContent?: Array<string | null>;
-  mappings: string;
-  names: string[];
-  sourceRoot?: string;
-}
-
-export interface DecodedMapping {
-  generatedLine: number;
-  generatedColumn: number;
-  sourceIndex?: number;
-  originalLine?: number;
-  originalColumn?: number;
-  nameIndex?: number;
-}
-
-export interface ParsedSourceMapResult {
-  resolvedUrl: string;
-  map: SourceMapV3;
-  mappings: DecodedMapping[];
-  mappingsCount: number;
-  segmentCount: number;
-}
-
-export interface DiscoverItem {
-  scriptUrl: string;
-  sourceMapUrl: string;
-  isInline: boolean;
-  scriptId: string;
-}
-
-export interface MutableDiscoverItem extends DiscoverItem {}
-
-export interface ExtensionTarget {
-  targetId: string;
-  extensionId: string;
-  name: string;
-  type: 'service_worker' | 'background_page';
-  url: string;
-}
-
-const VlqConstant = {
-  BASE_SHIFT: 5,
-  BASE: 1 << 5, // 1 << BASE_SHIFT
-  BASE_MASK: (1 << 5) - 1, // BASE - 1
-  CONTINUATION_BIT: 1 << 5, // BASE
-} as const;
-
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-const BASE64_DECODE_MAP: ReadonlyMap<string, number> = new Map(
-  Array.from(BASE64_ALPHABET).map((char, index) => [char, index]),
-);
+const CHAR_SEMICOLON = 59; // ';'
+const CHAR_COMMA = 44; // ','
 
 export class SourcemapToolHandlersParseBase {
   protected collector: CodeCollector;
@@ -86,14 +45,13 @@ export class SourcemapToolHandlersParseBase {
     scriptUrl?: string,
   ): Promise<ParsedSourceMapResult> {
     const loaded = await this.loadSourceMap(sourceMapUrl, scriptUrl);
-    const mappings = this.decodeMappings(loaded.map.mappings);
-    const generatedLines = new Set<number>(mappings.map((item) => item.generatedLine));
+    const { mappings, mappingsCount } = this.decodeMappingsWithStats(loaded.map.mappings);
 
     return {
       resolvedUrl: loaded.resolvedUrl,
       map: loaded.map,
       mappings,
-      mappingsCount: generatedLines.size,
+      mappingsCount,
       segmentCount: mappings.length,
     };
   }
@@ -216,65 +174,87 @@ export class SourcemapToolHandlersParseBase {
   }
 
   protected decodeMappings(mappings: string): DecodedMapping[] {
+    return this.decodeMappingsWithStats(mappings).mappings;
+  }
+
+  protected decodeMappingsWithStats(mappings: string): {
+    mappings: DecodedMapping[];
+    mappingsCount: number;
+  } {
     if (!mappings) {
-      return [];
+      return { mappings: [], mappingsCount: 0 };
     }
 
     const decoded: DecodedMapping[] = [];
+    const fields = new Float64Array(5);
+    const len = mappings.length;
 
     let previousSource = 0;
     let previousOriginalLine = 0;
     let previousOriginalColumn = 0;
     let previousName = 0;
+    let pos = 0;
+    let lineIndex = 0;
+    let generatedColumn = 0;
+    let lineHasSegment = false;
+    let mappingsCount = 0;
 
-    const lines = mappings.split(';');
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-      const line = lines[lineIndex] ?? '';
-      let generatedColumn = 0;
-
-      if (!line) {
+    while (pos < len) {
+      const ch = mappings.charCodeAt(pos);
+      if (ch === CHAR_SEMICOLON) {
+        lineIndex += 1;
+        generatedColumn = 0;
+        lineHasSegment = false;
+        pos += 1;
+        continue;
+      }
+      if (ch === CHAR_COMMA) {
+        pos += 1;
         continue;
       }
 
-      const segments = line.split(',');
-      for (const segment of segments) {
-        if (!segment) {
-          continue;
+      const { end, count } = decodeSegmentAtCursor(mappings, pos, len, fields);
+      pos = end;
+      if (count === 0) {
+        continue;
+      }
+
+      generatedColumn += fields[0]!;
+      const generatedLine = lineIndex + 1;
+      if (!lineHasSegment) {
+        lineHasSegment = true;
+        mappingsCount += 1;
+      }
+
+      if (count >= 4) {
+        previousSource += fields[1]!;
+        previousOriginalLine += fields[2]!;
+        previousOriginalColumn += fields[3]!;
+        if (count >= 5) {
+          previousName += fields[4]!;
+          decoded.push({
+            generatedLine,
+            generatedColumn,
+            sourceIndex: previousSource,
+            originalLine: previousOriginalLine + 1,
+            originalColumn: previousOriginalColumn,
+            nameIndex: previousName,
+          });
+        } else {
+          decoded.push({
+            generatedLine,
+            generatedColumn,
+            sourceIndex: previousSource,
+            originalLine: previousOriginalLine + 1,
+            originalColumn: previousOriginalColumn,
+          });
         }
-
-        const values = this.decodeVlqSegment(segment);
-        const generatedDelta = values[0];
-        if (generatedDelta === undefined) {
-          continue;
-        }
-
-        generatedColumn += generatedDelta;
-
-        const mapping: DecodedMapping = {
-          generatedLine: lineIndex + 1,
-          generatedColumn,
-        };
-
-        if (values.length >= 4) {
-          previousSource += values[1] ?? 0;
-          previousOriginalLine += values[2] ?? 0;
-          previousOriginalColumn += values[3] ?? 0;
-
-          mapping.sourceIndex = previousSource;
-          mapping.originalLine = previousOriginalLine + 1;
-          mapping.originalColumn = previousOriginalColumn;
-
-          if (values.length >= 5) {
-            previousName += values[4] ?? 0;
-            mapping.nameIndex = previousName;
-          }
-        }
-
-        decoded.push(mapping);
+      } else {
+        decoded.push({ generatedLine, generatedColumn });
       }
     }
 
-    return decoded;
+    return { mappings: decoded, mappingsCount };
   }
 
   protected countMappingsStats(mappings: string): { mappingsCount: number; segmentCount: number } {
@@ -283,17 +263,15 @@ export class SourcemapToolHandlersParseBase {
     let segmentCount = 0;
     let inNonEmptyLine = false;
     for (let i = 0; i < mappings.length; i++) {
-      const ch = mappings[i];
-      if (ch === ';') {
+      const ch = mappings.charCodeAt(i);
+      if (ch === CHAR_SEMICOLON) {
         if (inNonEmptyLine) mappingsCount++;
         inNonEmptyLine = false;
-      } else if (ch === ',') {
+      } else if (ch === CHAR_COMMA) {
         segmentCount++;
-      } else {
-        if (!inNonEmptyLine) {
-          inNonEmptyLine = true;
-          segmentCount++;
-        }
+      } else if (!inNonEmptyLine) {
+        inNonEmptyLine = true;
+        segmentCount++;
       }
     }
     if (inNonEmptyLine) mappingsCount++;
@@ -301,36 +279,7 @@ export class SourcemapToolHandlersParseBase {
   }
 
   protected decodeVlqSegment(segment: string): number[] {
-    const values: number[] = [];
-    let index = 0;
-
-    while (index < segment.length) {
-      let result = 0;
-      let shift = 0;
-      let continuation = true;
-
-      while (continuation) {
-        const char = segment.charAt(index);
-        if (!char) {
-          throw new Error(`Unexpected end of VLQ segment: "${segment}"`);
-        }
-
-        index += 1;
-        const digit = BASE64_DECODE_MAP.get(char);
-        if (digit === undefined) {
-          throw new Error(`Invalid VLQ base64 char "${char}" in segment "${segment}"`);
-        }
-
-        continuation = (digit & VlqConstant.CONTINUATION_BIT) !== 0;
-        const digitValue = digit & VlqConstant.BASE_MASK;
-        result += digitValue << shift;
-        shift += VlqConstant.BASE_SHIFT;
-      }
-
-      values.push(this.fromVlqSigned(result));
-    }
-
-    return values;
+    return decodeVlqSegmentShared(segment);
   }
 
   protected fromVlqSigned(value: number): number {
