@@ -34,6 +34,23 @@ interface TraceNetworkCaptureCounts {
 // stays readable in SQLite, only the in-memory mirror is bounded.
 const MAX_TRACKED_RESOURCES = 500;
 const MAX_TRACKED_REQUEST_KEYS = 4096;
+const BASE64_PADDING_CHAR_CODE = 61; // '='
+
+/**
+ * Compute decoded byte length of a base64 string in O(1) without allocating a Buffer.
+ *
+ * @param base64 - Standard base64-encoded payload.
+ * @returns Exact decoded byte count for RFC 4648 base64 payloads without whitespace.
+ */
+function getBase64DecodedByteLength(base64: string): number {
+  const len = base64.length;
+  if (len === 0) return 0;
+  let padding = 0;
+  if (base64.charCodeAt(len - 1) === BASE64_PADDING_CHAR_CODE) {
+    padding = len >= 2 && base64.charCodeAt(len - 2) === BASE64_PADDING_CHAR_CODE ? 2 : 1;
+  }
+  return Math.max(0, Math.floor((len * 3) / 4) - padding);
+}
 
 export class TraceNetworkCapture {
   private readonly deps: TraceNetworkCaptureDeps;
@@ -400,7 +417,7 @@ export class TraceNetworkCapture {
       if (isObjectRecord(result)) {
         const bufferedData = asString(result['bufferedData']);
         if (bufferedData) {
-          const dataLength = Buffer.from(bufferedData, 'base64').length;
+          const dataLength = getBase64DecodedByteLength(bufferedData);
           const bufferedChunk: NetworkTraceChunk = {
             requestId: key,
             sequence: resource.chunkCount + 1,
@@ -445,7 +462,7 @@ export class TraceNetworkCapture {
 
       resource.bodyBase64Encoded = rawResult.base64Encoded;
       resource.bodySize = rawResult.base64Encoded
-        ? Buffer.from(rawResult.body, 'base64').length
+        ? getBase64DecodedByteLength(rawResult.body)
         : Buffer.byteLength(rawResult.body, 'utf8');
       resource.bodyTruncated = resource.bodySize > this.options.maxBodyBytes;
 
