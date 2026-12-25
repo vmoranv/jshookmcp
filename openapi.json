@@ -13322,10 +13322,6 @@
             "description": "Path to binary file (for open_binary)",
             "type": "string"
           },
-          "endpoint": {
-            "description": "Binary Ninja bridge server URL",
-            "type": "string"
-          },
           "functionName": {
             "description": "Function name or address (for decompile_function, disassemble_function, get_xrefs)",
             "type": "string"
@@ -13374,10 +13370,6 @@
             "description": "Path to binary file (for open_project)",
             "type": "string"
           },
-          "endpoint": {
-            "description": "Ghidra bridge server URL (http backend only)",
-            "type": "string"
-          },
           "functionName": {
             "description": "Function name or address (for decompile_function, get_xrefs)",
             "type": "string"
@@ -13422,10 +13414,6 @@
             "description": "Path to binary file (for open_binary)",
             "type": "string"
           },
-          "endpoint": {
-            "description": "IDA bridge server URL",
-            "type": "string"
-          },
           "functionName": {
             "description": "Function name or address (for decompile_function, get_xrefs)",
             "type": "string"
@@ -13456,36 +13444,12 @@
             "description": "Which backend to check",
             "enum": ["ghidra", "ida", "rizin", "binaryninja", "all"],
             "type": "string"
-          },
-          "binaryNinjaEndpoint": {
-            "default": "http://127.0.0.1:18083",
-            "description": "Binary Ninja bridge server URL",
-            "type": "string"
-          },
-          "ghidraEndpoint": {
-            "default": "http://127.0.0.1:18080",
-            "description": "Ghidra bridge server URL",
-            "type": "string"
-          },
-          "idaEndpoint": {
-            "default": "http://127.0.0.1:18081",
-            "description": "IDA bridge server URL",
-            "type": "string"
-          },
-          "rizinEndpoint": {
-            "default": "http://127.0.0.1:18082",
-            "description": "Rizin bridge server URL",
-            "type": "string"
           }
         },
         "type": "object"
       },
       "native_bridge_native_symbol_sync": {
         "properties": {
-          "endpoint": {
-            "description": "Bridge server URL",
-            "type": "string"
-          },
           "exportFormat": {
             "default": "json",
             "description": "Output format",
@@ -13536,10 +13500,6 @@
           },
           "command": {
             "description": "Rizin/r2 command to execute (for run_command)",
-            "type": "string"
-          },
-          "endpoint": {
-            "description": "Rizin bridge server URL",
             "type": "string"
           },
           "functionName": {
@@ -38067,7 +38027,7 @@
     },
     "/native-bridge/binary_ninja_bridge": {
       "post": {
-        "description": "Send a command to a local Binary Ninja analysis bridge.",
+        "description": "Send a command to a local Binary Ninja analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18083; caller endpoint overrides are disabled).",
         "operationId": "binary_ninja_bridge",
         "requestBody": {
           "content": {
@@ -38091,14 +38051,14 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Send a command to a local Binary Ninja analysis bridge.",
+        "summary": "Send a command to a local Binary Ninja analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18083; caller endpoint...",
         "tags": ["native-bridge"],
         "x-domain": "native-bridge"
       }
     },
     "/native-bridge/ghidra_bridge": {
       "post": {
-        "description": "Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080). Auto mode prefers the pip TCP server when it answers.",
+        "description": "Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080, configured via GHIDRA_BRIDGE_URL env var; caller endpoint overrides are disabled). Auto mode prefers the pip TCP server when it answers.",
         "operationId": "ghidra_bridge",
         "requestBody": {
           "content": {
@@ -38129,7 +38089,7 @@
     },
     "/native-bridge/ida_bridge": {
       "post": {
-        "description": "Send a command to an IDA Pro plugin bridge.",
+        "description": "Send a command to an IDA Pro plugin bridge. Endpoint is configured via IDA_BRIDGE_URL env var (default HTTP 127.0.0.1:18081; caller endpoint overrides are disabled).",
         "operationId": "ida_bridge",
         "requestBody": {
           "content": {
@@ -38160,7 +38120,7 @@
     },
     "/native-bridge/native_bridge_status": {
       "post": {
-        "description": "Check native bridge backend health.",
+        "description": "Check native bridge backend health. Endpoints are fixed at server startup (loopback-only; configure via GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL env vars or default loopback ports 18080-18083).",
         "operationId": "native_bridge_status",
         "requestBody": {
           "content": {
@@ -38191,7 +38151,7 @@
     },
     "/native-bridge/native_symbol_sync": {
       "post": {
-        "description": "Export native symbols to connected analysis backends. Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.",
+        "description": "Export native symbols to connected analysis backends using server-configured loopback bridge endpoints (GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL or default loopback ports; caller endpoint overrides are disabled). Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.",
         "operationId": "native_symbol_sync",
         "requestBody": {
           "content": {
@@ -38215,14 +38175,14 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Export native symbols to connected analysis backends.",
+        "summary": "Export native symbols to connected analysis backends using server-configured loopback bridge endpoints (GHIDRA_BRIDGE...",
         "tags": ["native-bridge"],
         "x-domain": "native-bridge"
       }
     },
     "/native-bridge/rizin_bridge": {
       "post": {
-        "description": "Send a command to a local Rizin/r2 analysis bridge.",
+        "description": "Send a command to a local Rizin/r2 analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18082; caller endpoint overrides are disabled).",
         "operationId": "rizin_bridge",
         "requestBody": {
           "content": {
@@ -38246,7 +38206,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Send a command to a local Rizin/r2 analysis bridge.",
+        "summary": "Send a command to a local Rizin/r2 analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18082; caller endpoint ove...",
         "tags": ["native-bridge"],
         "x-domain": "native-bridge"
       }
