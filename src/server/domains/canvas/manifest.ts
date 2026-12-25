@@ -113,19 +113,19 @@ const manifest = {
   prerequisites: {
     canvas_engine_fingerprint: [
       {
-        condition: 'Browser must be running',
+        condition: 'Browser must be launched',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
     canvas_scene_dump: [
       {
-        condition: 'Browser must be running',
+        condition: 'Browser must be launched',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
     canvas_pick_object_at_point: [
       {
-        condition: 'Browser must be running',
+        condition: 'Browser must be launched',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
@@ -137,31 +137,31 @@ const manifest = {
     ],
     canvas_inject_draw_hook: [
       {
-        condition: 'Browser must be running',
+        condition: 'Browser must be launched',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
     canvas_dump_shaders: [
       {
-        condition: 'Browser must be running',
+        condition: 'Browser must be launched',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
     canvas_memory_invariants: [
       {
-        condition: 'Browser must be running',
+        condition: 'Browser must be launched',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
     skia_detect_renderer: [
       {
-        condition: 'Browser must be running with CDP attached',
+        condition: 'Browser must be launched with CDP attached',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
     skia_extract_scene: [
       {
-        condition: 'Browser must be running with CDP attached',
+        condition: 'Browser must be launched with CDP attached',
         fix: 'Call browser_launch or browser_attach first',
       },
     ],
