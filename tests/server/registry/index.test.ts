@@ -237,4 +237,67 @@ describe('registry/index', () => {
 
     expect(handler).not.toHaveBeenCalled();
   });
+
+  it('deduplicates concurrent ensureDomainLoaded calls for the same domain', async () => {
+    state.discoverDomainManifests.mockResolvedValue([]);
+    const deferred = Promise.withResolvers<ReturnType<typeof makeManifest>>();
+    state.loadSingleManifest.mockImplementation(() => deferred.promise);
+
+    const registry = await import('@server/registry/index');
+    await registry.initRegistry();
+
+    const { createServerEventBus } = await import('@server/EventBus');
+    const bus = createServerEventBus();
+    const loadedEvents = vi.fn();
+    bus.on('domain:loaded', loadedEvents);
+
+    const p1 = registry.ensureDomainLoaded('concurrent_domain', bus);
+    const p2 = registry.ensureDomainLoaded('concurrent_domain', bus);
+    const p3 = registry.ensureDomainLoaded('concurrent_domain', bus);
+
+    deferred.resolve(
+      makeManifest(
+        'concurrent_domain',
+        'concurrentDep',
+        ['full'],
+        [makeRegistration('c1', 'concurrent_domain')],
+      ),
+    );
+
+    const [m1, m2, m3] = await Promise.all([p1, p2, p3]);
+    expect(m1).toBe(m2);
+    expect(m2).toBe(m3);
+    expect(state.loadSingleManifest).toHaveBeenCalledTimes(1);
+    expect(loadedEvents).toHaveBeenCalledTimes(1);
+    expect(registry.getAllManifests().filter((m) => m.domain === 'concurrent_domain')).toHaveLength(
+      1,
+    );
+    expect(registry.getAllRegistrations().map((r) => r.tool.name)).toEqual(['c1']);
+  });
+
+  it('clears in-flight tracking when loadSingleManifest rejects so retries succeed', async () => {
+    state.discoverDomainManifests.mockResolvedValue([]);
+    state.loadSingleManifest
+      .mockRejectedValueOnce(new Error('transient load error'))
+      .mockResolvedValueOnce(
+        makeManifest(
+          'retry_domain',
+          'retryDep',
+          ['full'],
+          [makeRegistration('r1', 'retry_domain')],
+        ),
+      );
+
+    const registry = await import('@server/registry/index');
+    await registry.initRegistry();
+
+    await expect(registry.ensureDomainLoaded('retry_domain')).rejects.toThrow(
+      'transient load error',
+    );
+    const manifest = await registry.ensureDomainLoaded('retry_domain');
+
+    expect(manifest?.domain).toBe('retry_domain');
+    expect(state.loadSingleManifest).toHaveBeenCalledTimes(2);
+    expect(registry.getRegistrationByName('r1')?.tool.name).toBe('r1');
+  });
 });
