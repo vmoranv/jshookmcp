@@ -174,6 +174,7 @@ export class MCPServer implements MCPServerContext {
    * blocker.
    */
   skillsSourcePromise: Promise<LoadedJshookSkills | null>;
+  resolvedSkillsSource: LoadedJshookSkills | null = null;
   /**
    * Ordered, replayable tool-call trace recorder (P2 — A²E-style action-layer
    * audit). Buffers tool:called events per session; the offline analyzer
@@ -330,7 +331,10 @@ export class MCPServer implements MCPServerContext {
     this.initExecutionPipeline(config);
     this.initMcpServerShell(config);
     // Fire the async skills read now; start() awaits it before connecting.
-    this.skillsSourcePromise = loadJshookSkillsWithSource();
+    this.skillsSourcePromise = loadJshookSkillsWithSource().then((loaded) => {
+      this.resolvedSkillsSource = loaded;
+      return loaded;
+    });
     this.initObservabilityForwarding();
     this.initRuntimeInstances(config, runtimeOptions);
     this.initEventSubscriptions();
@@ -813,6 +817,7 @@ export class MCPServer implements MCPServerContext {
     // loadJshookSkills never rejects (disabled/missing dir resolve to null), so
     // a skills failure cannot block startup.
     const skillsSource = await this.skillsSourcePromise;
+    this.resolvedSkillsSource = skillsSource;
     if (skillsSource) {
       attachJshookSkills(this.server, skillsSource.catalog);
     }

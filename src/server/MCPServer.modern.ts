@@ -1,12 +1,17 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import type { McpRequestContext } from '@modelcontextprotocol/server';
+import type { McpRequestContext, RegisteredTool, Tool } from '@modelcontextprotocol/server';
 import type { MCPServerContext } from '@server/MCPServer.context';
+import type { ExtensionToolRecord } from '@server/extensions/types';
 import { registerSingleTool as registerSingleToolImpl } from '@server/MCPServer.tools';
 import { registerSearchMetaTools } from '@server/MCPServer.search';
 import { registerServerResources } from '@server/MCPServer.resources';
 import { registerServerPrompts } from '@server/MCPServer.prompts';
 import { TaskStoreAdapter } from '@server/tasks/TaskStoreAdapter';
 import { CACHE_HINT_DEFAULTS, type CacheHintsTable } from '@server/mcp2/cache-defaults';
+import { attachJshookSkills, type LoadedJshookSkills } from '@server/skills/skills-extension';
+import { isRegistryInitialised } from '@server/registry/state';
+import { getRegistrationByName } from '@server/registry/views';
+import { logger } from '@utils/logger';
 import type { ToolListMutationReason } from '@src/constants';
 
 /**
@@ -25,6 +30,76 @@ import type { ToolListMutationReason } from '@src/constants';
 export const MODERN_CACHE_HINTS: CacheHintsTable = Object.freeze({
   'tools/list': CACHE_HINT_DEFAULTS,
 });
+
+const MAX_COMPLETION_SUGGESTIONS = 100;
+
+/** Resolved skills sources cached per promise so sync modern server factories can attach immediately. */
+const resolvedSkillsCache = new WeakMap<
+  Promise<LoadedJshookSkills | null>,
+  LoadedJshookSkills | null
+>();
+
+function installCompletionHandler(
+  server: McpServer,
+  toolAutocompleteHandlers: MCPServerContext['toolAutocompleteHandlers'],
+): void {
+  server.server.setRequestHandler('completion/complete', async (request) => {
+    try {
+      const refName = (request.params.ref as { name?: string }).name;
+      if (!refName) {
+        return { completion: { values: [], total: 0, hasMore: false } };
+      }
+      const argName = request.params.argument.name;
+      const argValue = request.params.argument.value;
+      const toolHandlers = toolAutocompleteHandlers.get(refName);
+      if (!toolHandlers) return { completion: { values: [], total: 0, hasMore: false } };
+      const handler = toolHandlers[argName];
+      if (!handler) return { completion: { values: [], total: 0, hasMore: false } };
+
+      const results = await handler(argValue);
+      return {
+        completion: {
+          values: results.slice(0, MAX_COMPLETION_SUGGESTIONS),
+          total: results.length,
+          hasMore: results.length > MAX_COMPLETION_SUGGESTIONS,
+        },
+      };
+    } catch (err) {
+      logger.error('Modern autocomplete failed:', err);
+      return { completion: { values: [], total: 0, hasMore: false } };
+    }
+  });
+}
+
+function resolveActivatedToolDefinition(
+  core: MCPServerContext,
+  toolName: string,
+): Tool | undefined {
+  const extTool = core.extensionToolsByName?.get(toolName)?.tool;
+  if (extTool) return extTool;
+  if (!isRegistryInitialised()) return undefined;
+  return getRegistrationByName(toolName)?.tool;
+}
+
+function attachResolvedSkills(server: McpServer, core: MCPServerContext): void {
+  if (core.resolvedSkillsSource) {
+    attachJshookSkills(server, core.resolvedSkillsSource.catalog);
+    return;
+  }
+  const promise = core.skillsSourcePromise;
+  if (!promise) return;
+  if (resolvedSkillsCache.has(promise)) {
+    const cached = resolvedSkillsCache.get(promise);
+    if (cached) attachJshookSkills(server, cached.catalog);
+    return;
+  }
+  void promise
+    .then((loaded) => {
+      resolvedSkillsCache.set(promise, loaded);
+      if (loaded) attachJshookSkills(server, loaded.catalog);
+    })
+    .catch(() => undefined);
+}
 
 /**
  * Build the per-request SDK server used by the MCP 2.0 HTTP handler.
@@ -58,11 +133,19 @@ export function createModernMcpServer(
   new TaskStoreAdapter(core.taskManager).install(server.server);
 
   // Keep protocol bookkeeping local to this request. Domain instances and
-  // execution managers remain shared, but activation/list metadata must not
-  // leak between concurrent modern exchanges.
+  // execution managers remain shared, but activation/list/warm metadata must
+  // not leak between concurrent modern exchanges, and legacy RegisteredTool
+  // handles must never be cloned onto a modern server.
   const requestState = {
-    activatedToolNames: new Set(core.activatedToolNames),
-    activatedRegisteredTools: new Map(core.activatedRegisteredTools),
+    activatedToolNames: new Set<string>(),
+    activatedRegisteredTools: new Map<string, RegisteredTool>(),
+    warmedToolNames: new Set<string>(core.warmedToolNames ?? []),
+    extensionToolsByName: new Map<string, ExtensionToolRecord>(
+      Array.from(core.extensionToolsByName?.entries() ?? [], ([name, record]) => [
+        name,
+        { ...record, registeredTool: undefined },
+      ]),
+    ),
     domainTtlEntries: new Map(core.domainTtlEntries),
     metaToolsByName: new Map(core.metaToolsByName),
     toolAutocompleteHandlers: new Map(core.toolAutocompleteHandlers),
@@ -70,6 +153,8 @@ export function createModernMcpServer(
     // Attribution must not leak between concurrent modern exchanges.
     toolListCause: undefined as ToolListMutationReason | undefined,
   };
+
+  installCompletionHandler(server, requestState.toolAutocompleteHandlers);
 
   const facade = new Proxy(core, {
     get(target, property, receiver) {
@@ -111,12 +196,27 @@ export function createModernMcpServer(
   // currently identical; request-scoped metadata is attached by handlers.
   void request.era;
 
+  const selectedNames = new Set<string>();
   for (const toolDef of core.selectedTools) {
+    selectedNames.add(toolDef.name);
     registerSingleToolImpl(facade, toolDef, { isModern: true });
+  }
+  for (const toolName of core.activatedToolNames) {
+    if (selectedNames.has(toolName)) continue;
+    const toolDef = resolveActivatedToolDefinition(core, toolName);
+    if (!toolDef) continue;
+    const registered = registerSingleToolImpl(facade, toolDef, { isModern: true });
+    requestState.activatedRegisteredTools.set(toolName, registered);
+    requestState.activatedToolNames.add(toolName);
+    const modernExtRecord = requestState.extensionToolsByName.get(toolName);
+    if (modernExtRecord) {
+      modernExtRecord.registeredTool = registered;
+    }
   }
   registerSearchMetaTools(facade, { isModern: true });
   registerServerResources(facade);
   registerServerPrompts(facade);
+  attachResolvedSkills(server, core);
 
   return server;
 }
