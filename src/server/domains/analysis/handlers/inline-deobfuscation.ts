@@ -11,7 +11,7 @@ const CFF_PATTERN_VAR2 =
   /var\s+([A-Za-z_$]\w*)\s*=\s*\[(['"][^'"]*['"]\s*(?:,\s*['"][^'"]*['"]\s*)*)\];\s*var\s+(\w+)\s*=\s*(\d+);\s*while\s*\(\s*!!\[\]\s*\)\s*\{\s*switch\s*\(\s*\1\[\s*\3\+\+\]\s*\)\s*\{([\s\S]*?)\}\s*break;\s*\}/g;
 const STRING_CONCAT = /['"]([^'"]*)['"]\s*\+\s*['"]([^'"]*)['"]/g;
 
-interface TextReplacement {
+export interface TextReplacement {
   start: number;
   end: number;
   text: string;
@@ -27,13 +27,65 @@ function findNonWhitespace(input: string, start: number, step: -1 | 1): string {
   return '';
 }
 
-function applyTextReplacements(code: string, replacements: TextReplacement[]): string {
-  const sorted = replacements.toSorted((a, b) => b.start - a.start || b.end - a.end);
-  let next = code;
-  for (const replacement of sorted) {
-    next = `${next.slice(0, replacement.start)}${replacement.text}${next.slice(replacement.end)}`;
+/**
+ * Apply non-overlapping source span replacements in O(N + K log K) time via a
+ * single ascending chunk-join pass, eliminating O(K * N) string slice churn.
+ *
+ * @param code - Original source string.
+ * @param replacements - Span replacements measured against `code`.
+ * @returns Rewritten source string.
+ */
+export function applyTextReplacements(
+  code: string,
+  replacements: readonly TextReplacement[],
+): string {
+  if (replacements.length === 0) {
+    return code;
   }
-  return next;
+  const sorted = replacements.toSorted((a, b) => a.start - b.start || b.end - a.end);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < sorted.length; i += 1) {
+    const replacement = sorted[i]!;
+    if (replacement.start < cursor) {
+      continue;
+    }
+    if (replacement.start > cursor) {
+      parts.push(code.slice(cursor, replacement.start));
+    }
+    if (replacement.text.length > 0) {
+      parts.push(replacement.text);
+    }
+    cursor = replacement.end;
+  }
+  if (cursor < code.length) {
+    parts.push(code.slice(cursor));
+  }
+  return parts.join('');
+}
+
+/**
+ * Record a post-order AST replacement onto `stack`, popping any nested inner
+ * replacements covered by `[start, end]` in O(1) amortized time.
+ */
+function pushCoveringReplacement(
+  stack: TextReplacement[],
+  node: { start?: number | null | undefined; end?: number | null | undefined },
+  text: string,
+): void {
+  const { start, end } = node;
+  if (start === null || start === undefined || end === null || end === undefined) {
+    return;
+  }
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    if (top.start >= start && top.end <= end) {
+      stack.pop();
+    } else {
+      break;
+    }
+  }
+  stack.push({ start, end, text });
 }
 
 function getBindingReplacement(
@@ -197,31 +249,10 @@ function applyConstantFoldWithAst(code: string): string | null {
       sourceType: 'unambiguous',
       plugins: BABEL_PARSE_PLUGINS,
     });
-    const replacements = new Map<string, TextReplacement>();
-    const record = (
-      node: { start?: number | null | undefined; end?: number | null | undefined },
-      text: string,
-    ): void => {
-      if (
-        node.start === null ||
-        node.start === undefined ||
-        node.end === null ||
-        node.end === undefined
-      ) {
-        return;
-      }
-      // Drop any nested replacement covered by this node: once the outer
-      // range is rewritten, the inner positions would drift (they were
-      // measured against the original text) and corrupt the output.
-      for (const [key, existing] of replacements) {
-        if (existing.start >= node.start && existing.end <= node.end) {
-          replacements.delete(key);
-        }
-      }
-      replacements.set(`${node.start}:${node.end}`, { start: node.start, end: node.end, text });
-    };
+    const replacements: TextReplacement[] = [];
 
     traverse(ast, {
+      noScope: true,
       BinaryExpression: {
         exit(path) {
           const node = path.node;
@@ -232,22 +263,26 @@ function applyConstantFoldWithAst(code: string): string | null {
           const value = numericValueOf(node);
           const folded = value === null ? null : formatFoldValue(value);
           if (folded !== null) {
-            record(node, folded);
+            pushCoveringReplacement(replacements, node, folded);
           } else if (
             node.operator === '+' &&
             t.isStringLiteral(node.left) &&
             t.isStringLiteral(node.right)
           ) {
-            record(node, JSON.stringify(node.left.value + node.right.value));
+            pushCoveringReplacement(
+              replacements,
+              node,
+              JSON.stringify(node.left.value + node.right.value),
+            );
           }
         },
       },
     });
 
-    if (replacements.size === 0) {
+    if (replacements.length === 0) {
       return code;
     }
-    return applyTextReplacements(code, [...replacements.values()]);
+    return applyTextReplacements(code, replacements);
   } catch {
     return null;
   }
@@ -350,23 +385,16 @@ function applyDeadCodeRemoveWithAst(code: string): string | null {
       sourceType: 'unambiguous',
       plugins: BABEL_PARSE_PLUGINS,
     });
-    const replacements = new Map<string, TextReplacement>();
+    const replacements: TextReplacement[] = [];
     const record = (
       node: { start?: number | null | undefined; end?: number | null | undefined },
       text: string,
     ): void => {
-      if (
-        node.start === null ||
-        node.start === undefined ||
-        node.end === null ||
-        node.end === undefined
-      ) {
-        return;
-      }
-      replacements.set(`${node.start}:${node.end}`, { start: node.start, end: node.end, text });
+      pushCoveringReplacement(replacements, node, text);
     };
 
     traverse(ast, {
+      noScope: true,
       IfStatement: {
         exit(path) {
           const node = path.node;
@@ -416,10 +444,10 @@ function applyDeadCodeRemoveWithAst(code: string): string | null {
       },
     });
 
-    if (replacements.size === 0) {
+    if (replacements.length === 0) {
       return code;
     }
-    return applyTextReplacements(code, [...replacements.values()]);
+    return applyTextReplacements(code, replacements);
   } catch {
     return null;
   }
