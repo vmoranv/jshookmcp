@@ -183,4 +183,32 @@ describe('ToolCircuitBreaker', () => {
       });
     }
   });
+
+  it('passes the originating sessionId to onChange listeners on opened and recovered events', async () => {
+    const events: Array<{ event: string; toolName: string; sessionId: string }> = [];
+    breaker.onChange((event, toolName, sessionId) => {
+      events.push({ event, toolName, sessionId });
+    });
+
+    await runWithToolRequestContext({ sessionId: 'session-alpha' }, async () => {
+      breaker.recordFailure('tool_x');
+      breaker.recordFailure('tool_x');
+      breaker.recordFailure('tool_x');
+
+      const entry = breaker.getState('tool_x')!;
+      entry.lastFailureTime = Date.now() - breaker.getRecoveryMs() - 1;
+      expect(breaker.shouldBlock('tool_x')).toBe(false);
+      breaker.recordSuccess('tool_x');
+    });
+
+    breaker.recordFailure('tool_y');
+    breaker.recordFailure('tool_y');
+    breaker.recordFailure('tool_y');
+
+    expect(events).toEqual([
+      { event: 'opened', toolName: 'tool_x', sessionId: 'session-alpha' },
+      { event: 'recovered', toolName: 'tool_x', sessionId: 'session-alpha' },
+      { event: 'opened', toolName: 'tool_y', sessionId: 'default' },
+    ]);
+  });
 });
