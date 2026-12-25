@@ -422,6 +422,7 @@ export class MCPServer implements MCPServerContext {
 
     // Context guard: lazily resolves TabRegistry from browser handlers (loaded on demand)
     this.contextGuard = new ToolCallContextGuard(() => {
+      if (!this.enabledDomains.has('browser')) return null;
       const bh = this.handlerDeps.browserHandlers as { getTabRegistry?: () => unknown } | undefined;
       if (bh && typeof bh.getTabRegistry === 'function') {
         return bh.getTabRegistry() as {
@@ -735,6 +736,10 @@ export class MCPServer implements MCPServerContext {
 
   public async executeToolWithTracking(name: string, args: ToolArgs) {
     return executeToolWithTrackingImpl(this, name, args);
+  }
+
+  public async ensureDomainLoaded(domainName: string): Promise<unknown> {
+    return ensureDomainLoaded(domainName, this.eventBus);
   }
 
   // ── Lifecycle ──
