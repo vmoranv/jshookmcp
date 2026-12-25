@@ -28,9 +28,7 @@ type ContextSensitiveToolDomain =
   | 'js_heap'
   | 'script'
   | 'captcha'
-  | 'ai_hook'
   | 'instrumentation'
-  | 'hook_preset'
   | 'ws'
   | 'sse'
   | 'fetch_stream'
@@ -65,9 +63,7 @@ const CONTEXT_SENSITIVE_PREFIXES = [
   'js_heap_',
   'script_',
   'captcha_',
-  'ai_hook_',
   'instrumentation_',
-  'hook_preset_',
   'ws_',
   'sse_',
   'fetch_stream_',
@@ -93,6 +89,9 @@ const CONTEXT_SENSITIVE_TOOLS = new Set([
   'collect_code',
   'call_graph_analyze',
   'script_replace_persist',
+  // Hook tools whose names have no trailing-underscore prefix and bind to the active tab.
+  'ai_hook',
+  'hook_preset',
   // Debugger tools whose historical names predate the debugger_ prefix.
   'breakpoint',
   'get_call_stack',
@@ -151,7 +150,8 @@ const DOMAIN_ALTERNATIVES: ReadonlyMap<string, readonly string[]> = new Map([
   ['console', ['page_evaluate', 'console_get_logs', 'page_screenshot']],
   ['network', ['network_get_requests', 'page_navigate']],
   ['captcha', ['captcha_wait', 'page_screenshot']],
-  ['ai_hook', ['manage_hooks', 'page_evaluate', 'ai_hook_inject']],
+  ['ai_hook', ['manage_hooks', 'hook_preset', 'page_evaluate']],
+  ['hook_preset', ['ai_hook', 'manage_hooks', 'page_evaluate']],
   ['instrumentation', ['instrumentation_session', 'instrumentation_artifact']],
   ['evidence', ['evidence_query', 'evidence_chain']],
 ]);
@@ -301,7 +301,8 @@ export class TabContextEnricher {
     const alternatives =
       toolName === 'page_evaluate'
         ? ['browser_jsdom_parse', 'js_bundle_search', 'network_get_requests', 'page_screenshot']
-        : (DOMAIN_ALTERNATIVES.get(prefix) ?? ['page_navigate', 'page_evaluate']);
+        : (DOMAIN_ALTERNATIVES.get(toolName) ??
+          DOMAIN_ALTERNATIVES.get(prefix) ?? ['page_navigate', 'page_evaluate']);
     // Filter out the repeated tool itself from suggestions
     const suggestions = alternatives.filter((t) => t !== toolName);
 
