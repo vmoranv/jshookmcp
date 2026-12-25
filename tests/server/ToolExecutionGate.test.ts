@@ -30,6 +30,7 @@ import {
   type ToolExecutionGateHost,
   type ToolPermissionRule,
 } from '@server/ToolCallContextGuard';
+import { getCompiledToolRules } from '@server/context/ToolExecutionGate';
 import { runWithToolRequestContext } from '@server/runtime/ToolRequestContext';
 import type { EventBus, ServerEventMap } from '@server/EventBus';
 import { TOOL_GATE_MAX_LISTED_RULES } from '@src/constants/server';
@@ -561,6 +562,81 @@ describe('runToolExecutionGate (shared meta-tool gate entry)', () => {
     };
     expect(runToolExecutionGate(host, 'activate_tools', {})).not.toBeNull();
     expect(runToolExecutionGate(host, 'search_tools', {})).toBeNull();
+  });
+
+  it('caches compiled rules per toolExecution config and invalidates on updates', () => {
+    expect(getCompiledToolRules(undefined)).toBe(getCompiledToolRules(undefined));
+
+    const toolExecution: { allowTools: string[]; rules: ToolPermissionRule[] } = {
+      allowTools: ['page_navigate'],
+      rules: [{ tool: 'console_execute', action: 'deny' }],
+    };
+    const first = getCompiledToolRules(toolExecution);
+    const second = getCompiledToolRules(toolExecution);
+    expect(second).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+
+    // Replacing rules array invalidates cache.
+    toolExecution.rules = [{ tool: 'page/*', action: 'deny' }];
+    const third = getCompiledToolRules(toolExecution);
+    expect(third).not.toBe(first);
+    expect(third.at(-1)).toEqual({ tool: 'page/*', action: 'deny', source: 'rules' });
+
+    // In-place length change also invalidates cache.
+    toolExecution.rules.push({ tool: 'page_navigate', action: 'allow' });
+    const fourth = getCompiledToolRules(toolExecution);
+    expect(fourth).not.toBe(third);
+    expect(fourth.at(-1)).toEqual({ tool: 'page_navigate', action: 'allow', source: 'rules' });
+  });
+
+  it('skips JSON.stringify when recordDoomLoop is false and no pattern rule exists', () => {
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const host: ToolExecutionGateHost = {
+      config: { toolExecution: { allowTools: [], rules: [] } },
+      contextGuard: new ToolCallContextGuard(() => null),
+    };
+
+    expect(
+      runToolExecutionGate(
+        host,
+        'call_tool',
+        { name: 'page_evaluate', args: { payload: 'a'.repeat(10_000) } },
+        { recordDoomLoop: false },
+      ),
+    ).toBeNull();
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    // Non-pattern allow/deny rules also skip arg serialization when recordDoomLoop is false.
+    const ruleHost: ToolExecutionGateHost = {
+      config: {
+        toolExecution: { allowTools: [], rules: [{ tool: 'search_tools', action: 'allow' }] },
+      },
+      contextGuard: new ToolCallContextGuard(() => null),
+    };
+    expect(
+      runToolExecutionGate(ruleHost, 'search_tools', { query: 'test' }, { recordDoomLoop: false }),
+    ).toBeNull();
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    // Pattern rules still serialize args and enforce matching.
+    const patternHost: ToolExecutionGateHost = {
+      config: {
+        toolExecution: {
+          allowTools: [],
+          rules: [{ tool: 'call_tool', pattern: '*forbidden*', action: 'deny' }],
+        },
+      },
+      contextGuard: new ToolCallContextGuard(() => null),
+    };
+    expect(
+      runToolExecutionGate(
+        patternHost,
+        'call_tool',
+        { name: 'forbidden_op' },
+        { recordDoomLoop: false },
+      ),
+    ).not.toBeNull();
+    expect(stringifySpy).toHaveBeenCalled();
   });
 });
 
