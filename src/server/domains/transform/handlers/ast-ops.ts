@@ -4,7 +4,7 @@ import {
   generate,
   t,
   type NodePath,
-} from '@server/domains/analysis/shared/ast-utils';
+} from '@server/domains/shared/ast-utils';
 import { decodeEscapedString } from './shared';
 
 type BabelAst = ReturnType<typeof parseCode>;

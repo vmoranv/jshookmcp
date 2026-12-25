@@ -172,7 +172,7 @@ export class ReverseMWTHandlers {
 
       if (doDisassemble) {
         try {
-          const { Disassembler } = await import('@server/domains/exploit-dev/utils/disasm');
+          const { Disassembler } = await import('@modules/disasm/CapstoneDisassembler');
           const disasm = new Disassembler();
           const instrs = await disasm.disassemble(rawBytes, {
             arch: 'x64',

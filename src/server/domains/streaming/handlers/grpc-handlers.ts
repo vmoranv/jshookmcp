@@ -27,7 +27,7 @@ import {
   parseOptionalStringArg,
   parseBooleanArg,
 } from './shared';
-import { parseGrpcFrames } from '@server/domains/network/grpc-raw';
+import { parseGrpcFrames } from '@server/domains/shared/grpc-raw';
 import { asJson } from './shared';
 
 type UnknownRecord = Record<string, unknown>;
