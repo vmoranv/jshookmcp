@@ -72,7 +72,29 @@ type JsonSchemaObj = Record<string, unknown> & {
   additionalProperties?: unknown;
 };
 
-function stripParamDescriptions(schema: JsonSchemaObj): JsonSchemaObj {
+interface CachedToolShape {
+  readonly shape: Record<string, z.ZodTypeAny>;
+  readonly hasProps: boolean;
+}
+
+const strippedSchemaCache = new WeakMap<JsonSchemaObj, JsonSchemaObj>();
+const compiledShapeCache = new WeakMap<object, CachedToolShape>();
+const compiledOutputSchemaCache = new WeakMap<object, ReturnType<typeof fromJsonSchema>>();
+
+/**
+ * Recursively strip `description` fields from a tool JSON Schema object,
+ * memoized by object identity via `WeakMap` so repeated registrations do not
+ * deep-clone static schemas.
+ *
+ * @param schema - JSON Schema object to strip.
+ * @returns Stripped JSON Schema object (cached per input reference).
+ */
+export function stripParamDescriptions(schema: JsonSchemaObj): JsonSchemaObj {
+  const cached = strippedSchemaCache.get(schema);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const clone: JsonSchemaObj = { ...schema };
   if (clone.properties) {
     const props: Record<string, JsonSchemaObj> = {};
@@ -95,7 +117,40 @@ function stripParamDescriptions(schema: JsonSchemaObj): JsonSchemaObj {
       clone.additionalProperties as JsonSchemaObj,
     );
   }
+  strippedSchemaCache.set(schema, clone);
   return clone;
+}
+
+const EMPTY_TOOL_SHAPE: CachedToolShape = Object.freeze({
+  shape: Object.freeze({}),
+  hasProps: false,
+});
+
+function getCachedToolShape(rawSchema: unknown): CachedToolShape {
+  if (!rawSchema || typeof rawSchema !== 'object') {
+    return EMPTY_TOOL_SHAPE;
+  }
+  const cached = compiledShapeCache.get(rawSchema);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const shape = buildZodShape(rawSchema as Record<string, unknown>);
+  const entry: CachedToolShape = {
+    shape,
+    hasProps: Object.keys(shape).length > 0,
+  };
+  compiledShapeCache.set(rawSchema, entry);
+  return entry;
+}
+
+function getCachedOutputSchema(outputSchema: object): ReturnType<typeof fromJsonSchema> {
+  const cached = compiledOutputSchemaCache.get(outputSchema);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const compiled = fromJsonSchema(outputSchema as Parameters<typeof fromJsonSchema>[0]);
+  compiledOutputSchemaCache.set(outputSchema, compiled);
+  return compiled;
 }
 
 /** Minimal surface of the SDK's inner `Server` that the cache installer reaches into. */
@@ -378,19 +433,16 @@ export function registerSingleTool(
     MCP_COMPACT_SCHEMA && toolDef.inputSchema
       ? stripParamDescriptions(toolDef.inputSchema as JsonSchemaObj)
       : toolDef.inputSchema;
-  const shape =
-    rawSchema && typeof rawSchema === 'object'
-      ? buildZodShape(rawSchema as Record<string, unknown>)
-      : {};
+  const { shape, hasProps } = getCachedToolShape(rawSchema);
   const description = toolDef.description ?? toolDef.name;
   const registrationMetadata = {
     ...(toolDef.annotations ? { annotations: toolDef.annotations } : {}),
-    ...(builtTool.outputSchema
-      ? { outputSchema: fromJsonSchema(builtTool.outputSchema as any) }
+    ...(builtTool.outputSchema && typeof builtTool.outputSchema === 'object'
+      ? { outputSchema: getCachedOutputSchema(builtTool.outputSchema) }
       : {}),
   };
 
-  if (Object.keys(shape).length > 0) {
+  if (hasProps) {
     const registeredTool = ctx.server.registerTool(
       toolDef.name,
       {

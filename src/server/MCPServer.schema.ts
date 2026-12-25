@@ -132,7 +132,25 @@ function objectSchema(prop: Record<string, unknown>): z.ZodTypeAny {
   return z.record(z.string(), z.unknown());
 }
 
+const zodShapeCache = new WeakMap<
+  Record<string, unknown>,
+  Readonly<Record<string, z.ZodTypeAny>>
+>();
+
+/**
+ * Convert a JSON Schema object descriptor into a Zod raw shape, memoized by
+ * `inputSchema` object identity via `WeakMap` so repeated tool registrations
+ * and per-request MCP server setups avoid rebuilding identical Zod ASTs.
+ *
+ * @param inputSchema - Tool JSON Schema object (`{ properties, required }`).
+ * @returns Frozen mapping of parameter names to Zod validators.
+ */
 export function buildZodShape(inputSchema: Record<string, unknown>): Record<string, z.ZodTypeAny> {
+  const cached = zodShapeCache.get(inputSchema);
+  if (cached !== undefined) {
+    return cached as Record<string, z.ZodTypeAny>;
+  }
+
   const props = (inputSchema.properties as Record<string, unknown>) ?? {};
   const requiredKeys = new Set(
     Array.isArray(inputSchema.required) ? (inputSchema.required as string[]) : [],
@@ -144,5 +162,7 @@ export function buildZodShape(inputSchema: Record<string, unknown>): Record<stri
     );
     shape[key] = requiredKeys.has(key) ? zodType : zodType.optional();
   }
-  return shape;
+  const frozen = Object.freeze(shape);
+  zodShapeCache.set(inputSchema, frozen);
+  return frozen as Record<string, z.ZodTypeAny>;
 }
