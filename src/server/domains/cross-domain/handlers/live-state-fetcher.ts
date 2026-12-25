@@ -1,4 +1,5 @@
 import type { MCPServerContext } from '@server/domains/shared/registry';
+import { ensureToolDispatchable } from '@server/activation/ensureToolDispatchable';
 import { ResponseBuilder } from '@server/domains/shared/ResponseBuilder';
 import type { ToolResponse } from '@server/types';
 
@@ -223,6 +224,7 @@ export class LiveStateFetcher {
     }
 
     try {
+      await ensureToolDispatchable(this.ctx, toolName);
       const payload = responseJson(await this.ctx.executeToolWithTracking(toolName, toolArgs));
       const parsed = parse(payload);
       args[key] = parsed;
