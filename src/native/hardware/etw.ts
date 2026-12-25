@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { EtwTraceResult } from '@modules/hardware/types';
+import type { EtwTraceResult } from './types';
 
 const execFileAsync = promisify(execFile);
 const LOGMAN = 'C:\\Windows\\System32\\logman.exe';
