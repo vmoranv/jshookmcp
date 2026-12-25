@@ -37,17 +37,23 @@ function sha256Hex(data: string): string {
  */
 export function hashToolLeaf(tool: ToolDescriptorForCommitment): string {
   // Presence marker: an explicit `false`/`null` schema is distinct from an
-  // absent one (truthiness would collapse them).
+  // absent one (truthiness would collapse them). Stream-update the hash directly
+  // instead of concatenating large JSON schema strings into intermediate buffers.
   const hasSchema = tool.inputSchema !== undefined;
-  const schemaStr = hasSchema ? stableStringify(tool.inputSchema) : '';
-  const canonical = [
-    tool.name,
-    tool.domain ?? '',
-    tool.description ?? '',
-    hasSchema ? 'schema' : 'no-schema',
-    schemaStr,
-  ].join('\x1f');
-  return sha256Hex(`tool_leaf\x00${canonical}`);
+  const hash = createHash('sha256');
+  hash.update('tool_leaf\x00');
+  hash.update(tool.name);
+  hash.update('\x1f');
+  hash.update(tool.domain ?? '');
+  hash.update('\x1f');
+  hash.update(tool.description ?? '');
+  hash.update('\x1f');
+  hash.update(hasSchema ? 'schema' : 'no-schema');
+  hash.update('\x1f');
+  if (hasSchema) {
+    hash.update(stableStringify(tool.inputSchema));
+  }
+  return hash.digest('hex');
 }
 
 /**

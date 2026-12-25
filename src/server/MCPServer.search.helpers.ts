@@ -146,15 +146,77 @@ function hashExtensionWitness(
   return hash.digest('hex').slice(0, 12);
 }
 
+interface CachedExtensionSignatureEntry {
+  readonly name: string;
+  readonly record: unknown;
+  readonly domain: string;
+  readonly tool: unknown;
+  readonly description: string | undefined;
+  readonly inputSchema: unknown;
+}
+
+interface CachedExtensionSignature {
+  readonly workflowSize: number;
+  readonly extMapRef: unknown;
+  readonly entries: readonly CachedExtensionSignatureEntry[];
+  readonly signature: string;
+}
+
+const extensionSignatureCache = new WeakMap<MCPServerContext, CachedExtensionSignature>();
+
+function isExtensionSignatureCacheValid(
+  cached: CachedExtensionSignature,
+  ctx: MCPServerContext,
+): boolean {
+  if (cached.workflowSize !== ctx.extensionWorkflowRuntimeById.size) return false;
+  if (cached.extMapRef !== ctx.extensionToolsByName) return false;
+  if (cached.entries.length !== ctx.extensionToolsByName.size) return false;
+  for (const entry of cached.entries) {
+    const record = ctx.extensionToolsByName.get(entry.name);
+    if (!record || record !== entry.record) return false;
+    if ((record.domain ?? '') !== entry.domain) return false;
+    if (record.tool !== entry.tool) return false;
+    if (record.tool?.description !== entry.description) return false;
+    if (record.tool?.inputSchema !== entry.inputSchema) return false;
+  }
+  return true;
+}
+
 export function buildSearchSignature(ctx: MCPServerContext): string {
+  const workflowSize = ctx.extensionWorkflowRuntimeById.size;
+  if (ctx.extensionToolsByName.size === 0) {
+    return `${workflowSize}::`;
+  }
+
+  const cached = extensionSignatureCache.get(ctx);
+  if (cached && isExtensionSignatureCacheValid(cached, ctx)) {
+    return cached.signature;
+  }
+
   const extParts: string[] = [];
+  const entries: CachedExtensionSignatureEntry[] = [];
   for (const [name, record] of ctx.extensionToolsByName) {
     const domain = record.domain ?? '';
     extParts.push(`${name}:${domain}:${hashExtensionWitness(name, domain, record.tool)}`);
+    entries.push({
+      name,
+      record,
+      domain,
+      tool: record.tool,
+      description: record.tool?.description,
+      inputSchema: record.tool?.inputSchema,
+    });
   }
   extParts.sort();
 
-  return [ctx.extensionWorkflowRuntimeById.size, extParts.join('|')].join('::');
+  const signature = `${workflowSize}::${extParts.join('|')}`;
+  extensionSignatureCache.set(ctx, {
+    workflowSize,
+    extMapRef: ctx.extensionToolsByName,
+    entries,
+    signature,
+  });
+  return signature;
 }
 
 export async function getSearchEngine(ctx: MCPServerContext): Promise<ToolSearchEngine> {
