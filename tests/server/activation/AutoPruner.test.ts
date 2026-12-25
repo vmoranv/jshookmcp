@@ -165,4 +165,29 @@ describe('activation/AutoPruner', () => {
     pruner.dispose();
     pruner.dispose(); // hits if (!this.checkTimer) branch
   });
+
+  it('suppresses activation:domain_pruned when onPrune returns or resolves false', async () => {
+    vi.useFakeTimers();
+    const prunedEvents: string[] = [];
+    eventBus.on('activation:domain_pruned', (payload) => {
+      prunedEvents.push(payload.domain);
+    });
+
+    const pruner = new AutoPruner(
+      eventBus,
+      new Set(),
+      async (domain) => domain === 'active_ttl_domain',
+      { checkIntervalMs: 50, autoActivatedInactivityMs: 10 },
+    );
+
+    pruner.markAutoActivated('no_ttl_domain');
+    pruner.markAutoActivated('active_ttl_domain');
+
+    await vi.advanceTimersByTimeAsync(60);
+
+    expect(prunedEvents).toEqual(['active_ttl_domain']);
+
+    vi.useRealTimers();
+    pruner.dispose();
+  });
 });

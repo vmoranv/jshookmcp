@@ -665,5 +665,50 @@ describe('MCPServer.activation.ttl', () => {
       // browser domain disabled because selected tool is for debugger domain
       expect(ctx.enabledDomains.has('browser')).toBe(false);
     });
+
+    it('emits canonical deactivation EventBus events and returns structured result', async () => {
+      const emit = vi.fn(async () => undefined);
+      const ctx = createMockCtx({ eventBus: { emit } as unknown as MCPServerContext['eventBus'] });
+      ctx.activatedToolNames.add('page_navigate');
+      ctx.activatedRegisteredTools.set('page_navigate', {
+        remove: vi.fn(),
+      } as unknown as RegisteredTool);
+      ctx.enabledDomains.add('browser');
+
+      startDomainTtl(ctx, 'browser', 10, ['page_navigate']);
+      const outcome = await deactivateDomainOnExpiry(ctx, 'browser');
+
+      expect(outcome).toEqual({
+        deactivated: true,
+        removedCount: 1,
+        warmedRetired: 0,
+        toolNames: ['page_navigate'],
+      });
+      expect(emit).toHaveBeenCalledWith(
+        'tool.activation.changed',
+        expect.objectContaining({
+          action: 'deactivated',
+          toolNames: ['page_navigate'],
+        }),
+      );
+      expect(emit).toHaveBeenCalledWith(
+        'tool:deactivated',
+        expect.objectContaining({
+          toolName: 'page_navigate',
+          domain: 'browser',
+        }),
+      );
+
+      // Second call without TTL entry returns deactivated: false and emits nothing.
+      emit.mockClear();
+      const noopOutcome = await deactivateDomainOnExpiry(ctx, 'browser');
+      expect(noopOutcome).toEqual({
+        deactivated: false,
+        removedCount: 0,
+        warmedRetired: 0,
+        toolNames: [],
+      });
+      expect(emit).not.toHaveBeenCalled();
+    });
   });
 });

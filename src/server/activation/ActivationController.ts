@@ -15,9 +15,8 @@
  */
 import type { EventBus, ServerEventMap } from '@server/EventBus';
 import type { MCPServerContext } from '@server/MCPServer.context';
-import { handleActivateDomain } from '@server/MCPServer.search.handlers.domain';
-import { deactivateDomainOnExpiry } from '@server/MCPServer.activation.ttl';
-import type { ToolResponse } from '@server/types';
+import { activateDomain } from './DomainActivationService';
+import { deactivateDomainOnExpiry } from './DomainTtlStore';
 import type { ActivationControllerOptions, BoostRule, EventRecord } from './types';
 import { CompoundConditionEngine, type ConditionState } from './CompoundConditionEngine';
 import { PredictiveBooster } from './PredictiveBooster';
@@ -32,33 +31,6 @@ import {
   ACTIVATION_EVENT_HISTORY_MAX,
   ACTIVATION_TTL_MINUTES,
 } from '@src/constants';
-
-/**
- * True only when `handleActivateDomain` actually activated the domain.
- *
- * It reports failure by returning `{ success: false, error }` inside a text
- * content block rather than by throwing, and it does not set `isError` on
- * those paths — so neither "did not throw" nor `isError` is a valid success
- * test. The `success` field in the JSON payload is the only reliable signal.
- * Anything unparseable is treated as failure, so a future response shape
- * cannot silently promote a failed boost to an auto-activation.
- */
-function isSuccessfulActivation(response: ToolResponse): boolean {
-  const text = response.content?.find((part) => part.type === 'text')?.text;
-  if (typeof text !== 'string') {
-    return false;
-  }
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return (
-      parsed !== null &&
-      typeof parsed === 'object' &&
-      (parsed as { success?: unknown }).success === true
-    );
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Default boost rules mapping events to domain activations.
@@ -209,17 +181,18 @@ export class ActivationController {
     this.predictiveBooster = new PredictiveBooster();
 
     const baseDomains = new Set(getProfileDomains(ctx.baseTier));
-    // The callback is the whole point of AutoPruner. It used to only log, so
-    // the sweep announced a prune (log + `activation:domain_pruned`) while
-    // every tool stayed activated and routed — the event asserted a state
-    // change that never happened. Delegate to the TTL teardown instead of
-    // duplicating it: it is generation-guarded against stale timers and is a
-    // safe no-op when the domain has no TTL entry.
-    this.autoPruner = new AutoPruner(eventBus, baseDomains, (domain) => {
+    // Delegate pruning to DomainTtlStore and return whether any tools were
+    // actually deactivated so AutoPruner only emits `activation:domain_pruned`
+    // when a real state transition occurred.
+    this.autoPruner = new AutoPruner(eventBus, baseDomains, async (domain) => {
       logger.info(`[ActivationController] Auto-pruning domain "${domain}"`);
-      void deactivateDomainOnExpiry(this.ctx, domain).catch((err) => {
+      try {
+        const result = await deactivateDomainOnExpiry(this.ctx, domain);
+        return result.deactivated;
+      } catch (err) {
         logger.error(`[ActivationController] Auto-prune of domain "${domain}" failed:`, err);
-      });
+        return false;
+      }
     });
 
     this.subscribe();
@@ -343,26 +316,13 @@ export class ActivationController {
 
     logger.info(`[ActivationController] Boosting domain "${domain}" — reason: ${reason}`);
 
-    const result = await handleActivateDomain(
+    const result = await activateDomain(
       this.ctx,
       { domain, ttlMinutes: ACTIVATION_TTL_MINUTES },
       { cause: 'boost' },
     );
 
-    // This is the only auto-activation path (`attemptBoost` serves predictive
-    // boosting, boost rules and compound conditions), so it is where a domain
-    // becomes "auto-activated" and earns the shorter inactivity leash. Without
-    // this call `autoActivatedDomains` stayed empty for the life of the
-    // process and AUTOPRUNE_AUTO_INACTIVITY_MS was unreachable.
-    //
-    // Gated on the returned `success` flag, NOT on the absence of a throw:
-    // handleActivateDomain reports a rejected domain by RETURNING
-    // `{ success: false, error }` (unknown domain, or an empty domain name) and
-    // never throws, so "did not throw" would mark a domain that was never
-    // activated as auto-activated — seeding lastActivity and letting the
-    // pruner later emit `activation:domain_pruned` for a domain that never
-    // existed in the registry.
-    if (!isSuccessfulActivation(result)) {
+    if (!result.ok) {
       logger.warn(
         `[ActivationController] Boost of domain "${domain}" did not succeed; not marking auto-activated`,
       );

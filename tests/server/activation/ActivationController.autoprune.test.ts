@@ -19,16 +19,41 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventBus, type ServerEventMap } from '@server/EventBus';
+import type { DomainActivationResult } from '@server/activation/DomainActivationService';
 import { AUTOPRUNE_CHECK_INTERVAL_MS, AUTOPRUNE_MANUAL_INACTIVITY_MS } from '@src/constants';
 
 const state = vi.hoisted(() => ({
-  handleActivateDomain: vi.fn(
-    async (ctx: { enabledDomains: Set<string> }, args: { domain: string }) => {
+  activateDomain: vi.fn(
+    async (
+      ctx: { enabledDomains: Set<string> },
+      args: { domain: string },
+    ): Promise<DomainActivationResult> => {
       ctx.enabledDomains.add(args.domain);
-      return { content: [{ type: 'text', text: '{"success":true}' }] };
+      return {
+        ok: true,
+        status: 'full',
+        domain: args.domain,
+        activationRatio: 1,
+        activated: ['debug_pause'],
+        registered: ['debug_pause'],
+        warmed: [],
+        mutatedToolList: true,
+        cacheCold: true,
+        mutationPolicy: 'idle-only',
+        skipped: [],
+        evicted: [],
+        budget: { usedTokens: 10, maxTokens: 1000, activeTools: 1, maxTools: 10 },
+        totalDomainTools: 1,
+        ttlMinutes: 30,
+      };
     },
   ),
-  deactivateDomainOnExpiry: vi.fn(async () => undefined),
+  deactivateDomainOnExpiry: vi.fn(async () => ({
+    deactivated: true,
+    removedCount: 1,
+    warmedRetired: 0,
+    toolNames: ['debug_pause'],
+  })),
 }));
 
 vi.mock('@server/ToolCatalog', () => ({
@@ -40,11 +65,11 @@ vi.mock('@server/ToolCatalog', () => ({
   getProfileDomains: vi.fn(() => ['browser']),
 }));
 
-vi.mock('@server/MCPServer.search.handlers.domain', () => ({
-  handleActivateDomain: state.handleActivateDomain,
+vi.mock('@server/activation/DomainActivationService', () => ({
+  activateDomain: state.activateDomain,
 }));
 
-vi.mock('@server/MCPServer.activation.ttl', () => ({
+vi.mock('@server/activation/DomainTtlStore', () => ({
   deactivateDomainOnExpiry: state.deactivateDomainOnExpiry,
   startDomainTtl: vi.fn(),
   refreshDomainTtl: vi.fn(),
@@ -60,7 +85,7 @@ describe('activation/ActivationController -> AutoPruner (production wiring)', ()
     vi.resetModules();
     eventBus = new EventBus<ServerEventMap>();
     mockCtx = { enabledDomains: new Set<string>(), baseTier: 'search' };
-    state.handleActivateDomain.mockClear();
+    state.activateDomain.mockClear();
     state.deactivateDomainOnExpiry.mockClear();
   });
 
@@ -115,26 +140,20 @@ describe('activation/ActivationController -> AutoPruner (production wiring)', ()
     // attemptBoost is fire-and-forget; let its awaited activation settle.
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(state.handleActivateDomain).toHaveBeenCalledTimes(1);
+    expect(state.activateDomain).toHaveBeenCalledTimes(1);
     expect(controller.getAutoPruner().isAutoActivated('debugger')).toBe(true);
 
     controller.dispose();
   });
 
   it('does not flag a boost as auto-activation when activation reports failure', async () => {
-    // handleActivateDomain reports a rejected domain by RETURNING
-    // { success: false } and never throws, so gating on "did not throw" used to
-    // mark an unregistered domain as auto-activated — seeding lastActivity and
-    // letting the pruner later emit activation:domain_pruned for a domain that
-    // was never activated.
-    state.handleActivateDomain.mockImplementationOnce(
-      async (ctx: { enabledDomains: Set<string> }, args: { domain: string }) => {
-        ctx.enabledDomains.add(args.domain);
-        return {
-          content: [{ type: 'text', text: '{"success":false,"error":"Unknown domain"}' }],
-        };
-      },
-    );
+    state.activateDomain.mockImplementationOnce(async () => ({
+      ok: false,
+      error: 'Unknown domain',
+      activated: [],
+      warmed: [],
+      registered: [],
+    }));
 
     const { ActivationController } = await import('@server/activation/ActivationController');
     const controller = new ActivationController(eventBus, mockCtx as never);
@@ -146,10 +165,35 @@ describe('activation/ActivationController -> AutoPruner (production wiring)', ()
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(state.handleActivateDomain).toHaveBeenCalledTimes(1);
+    expect(state.activateDomain).toHaveBeenCalledTimes(1);
     expect(controller.getAutoPruner().isAutoActivated('debugger')).toBe(false);
     // markAutoActivated also seeds lastActivity; a failed boost must seed neither.
     expect(controller.getAutoPruner().getLastActivity('debugger')).toBeUndefined();
+
+    controller.dispose();
+  });
+
+  it('does not emit activation:domain_pruned when TTL teardown deactivated nothing', async () => {
+    vi.useFakeTimers();
+    const prunedEvents: Array<{ domain: string }> = [];
+    eventBus.on('activation:domain_pruned', (payload) => {
+      prunedEvents.push(payload);
+    });
+    state.deactivateDomainOnExpiry.mockResolvedValueOnce({
+      deactivated: false,
+      removedCount: 0,
+      warmedRetired: 0,
+      toolNames: [],
+    });
+
+    const { ActivationController } = await import('@server/activation/ActivationController');
+    const controller = new ActivationController(eventBus, mockCtx as never);
+
+    controller.getAutoPruner().recordActivity('debugger');
+    await vi.advanceTimersByTimeAsync(AUTOPRUNE_MANUAL_INACTIVITY_MS + AUTOPRUNE_CHECK_INTERVAL_MS);
+
+    expect(state.deactivateDomainOnExpiry).toHaveBeenCalledWith(mockCtx, 'debugger');
+    expect(prunedEvents).toHaveLength(0);
 
     controller.dispose();
   });

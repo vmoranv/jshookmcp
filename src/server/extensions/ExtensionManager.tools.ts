@@ -2,7 +2,7 @@ import { getToolDomain } from '@server/registry/views';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import type { ToolProfileId } from '@server/registry/contracts';
 import type { ExtensionToolRecord } from '@server/extensions/types';
-import { deactivateToolCore } from '@server/tool-lifecycle';
+import { deactivateToolCore, registerExtensionToolCore } from '@server/tool-lifecycle';
 
 const DEFAULT_EXTENSION_PROFILES: readonly ToolProfileId[] = ['search', 'workflow', 'full'];
 
@@ -59,28 +59,7 @@ export function registerExtensionToolRecord(
   record: ExtensionToolRecord,
   activationSource: 'reload' | 'activate_tools' | 'activate_domain' = 'activate_tools',
 ): boolean {
-  if (ctx.activatedToolNames.has(record.name)) {
-    ctx.enabledDomains.add(record.domain);
-    record.activationSource ??= activationSource;
-    record.activatedAt ??= new Date().toISOString();
-    return false;
-  }
-
-  const registeredTool = ctx.registerSingleTool(record.tool);
-  ctx.activatedToolNames.add(record.name);
-  ctx.activatedRegisteredTools.set(record.name, registeredTool);
-  record.registeredTool = registeredTool;
-  record.activationSource = activationSource;
-  record.activatedAt = new Date().toISOString();
-  ctx.enabledDomains.add(record.domain);
-
-  if (record.handler) {
-    ctx.router.addHandlers({
-      [record.name]: record.handler as Parameters<typeof ctx.router.addHandlers>[0][string],
-    });
-  }
-
-  return true;
+  return registerExtensionToolCore(ctx, record, activationSource);
 }
 
 export function unregisterExtensionToolRecord(

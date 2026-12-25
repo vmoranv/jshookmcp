@@ -75,6 +75,10 @@ vi.mock('@server/registry/SearchCatalog', () => ({
   loadSearchCatalog: vi.fn(async () => state.searchCatalog),
 }));
 
+vi.mock('@server/activation/DomainTtlStore', () => ({
+  startDomainTtl: state.startDomainTtl,
+}));
+
 vi.mock('@server/MCPServer.activation.ttl', () => ({
   startDomainTtl: state.startDomainTtl,
 }));
@@ -441,5 +445,80 @@ describe('MCPServer.search.handlers.domain', () => {
       skipped: [{ tool: 'network_get_requests', reason: 'budget' }],
       recommendedSubset: ['page_navigate'],
     });
+  });
+
+  it('deduplicates extension overrides and emits canonical activation EventBus events', async () => {
+    const extensionHandler = vi.fn(async () => ({ overridden: true }));
+    const emit = vi.fn(async () => undefined);
+    const ctx = createCtx({
+      eventBus: { emit },
+      extensionToolsByName: new Map([
+        [
+          'page_navigate',
+          {
+            name: 'page_navigate',
+            domain: 'browser',
+            tool: tool('page_navigate', 'Overridden navigate'),
+            handler: extensionHandler,
+          },
+        ],
+      ]),
+    });
+
+    const response = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+
+    expect(response).toMatchObject({
+      success: true,
+      status: 'full',
+      totalDomainTools: 1,
+      activated: 1,
+      activatedTools: ['page_navigate'],
+      registered: ['page_navigate'],
+    });
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'tool.activation.changed',
+      expect.objectContaining({
+        action: 'activated',
+        toolNames: ['page_navigate'],
+      }),
+    );
+    expect(emit).toHaveBeenCalledWith(
+      'tool:activated',
+      expect.objectContaining({
+        toolName: 'page_navigate',
+        domain: 'browser',
+      }),
+    );
+  });
+
+  it('skips already-warmed tools on repeated warm-only activations', async () => {
+    const emit = vi.fn(async () => undefined);
+    const ctx = createCtx({ cacheColdAtRequestStart: false, eventBus: { emit } });
+
+    const first = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(first).toMatchObject({
+      success: true,
+      status: 'full',
+      activated: 1,
+      warmed: ['page_navigate'],
+    });
+
+    emit.mockClear();
+    state.startDomainTtl.mockClear();
+    ctx.router.addHandlers.mockClear();
+
+    const second = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(second).toMatchObject({
+      success: true,
+      status: 'full',
+      activationRatio: 1,
+      activated: 0,
+      activatedTools: [],
+      warmed: [],
+    });
+    expect(ctx.router.addHandlers).not.toHaveBeenCalled();
+    expect(state.startDomainTtl).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 });

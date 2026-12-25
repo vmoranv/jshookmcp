@@ -8,6 +8,64 @@
 
 import { logger } from '@utils/logger';
 
+/** Minimum surface needed by the extension tool registration helper. */
+export interface ExtensionToolRegistrationDeps {
+  activatedToolNames: Set<string>;
+  activatedRegisteredTools: Map<string, unknown>;
+  enabledDomains: Set<string>;
+  registerSingleTool(tool: unknown): unknown;
+  router: { addHandlers(handlers: Record<string, unknown>): void };
+}
+
+/** Minimum record shape needed to register an extension tool. */
+export interface RegisterableExtensionToolRecord {
+  name: string;
+  domain: string;
+  tool: unknown;
+  handler?: unknown;
+  registeredTool?: unknown;
+  activatedAt?: string;
+  activationSource?: 'reload' | 'activate_tools' | 'activate_domain';
+}
+
+/**
+ * Core extension-tool registration sequence shared by ExtensionManager.tools
+ * and DomainActivationService so activation does not depend on extensions.
+ *
+ * @param deps Server context subset owning tool registration and routing state.
+ * @param record Extension tool record to register into the active tool set.
+ * @param activationSource Origin of the activation for lifecycle telemetry.
+ * @returns True when newly registered; false when already active.
+ */
+export function registerExtensionToolCore(
+  deps: ExtensionToolRegistrationDeps,
+  record: RegisterableExtensionToolRecord,
+  activationSource: 'reload' | 'activate_tools' | 'activate_domain' = 'activate_tools',
+): boolean {
+  if (deps.activatedToolNames.has(record.name)) {
+    deps.enabledDomains.add(record.domain);
+    record.activationSource ??= activationSource;
+    record.activatedAt ??= new Date().toISOString();
+    return false;
+  }
+
+  const registeredTool = deps.registerSingleTool(record.tool);
+  deps.activatedToolNames.add(record.name);
+  deps.activatedRegisteredTools.set(record.name, registeredTool);
+  record.registeredTool = registeredTool;
+  record.activationSource = activationSource;
+  record.activatedAt = new Date().toISOString();
+  deps.enabledDomains.add(record.domain);
+
+  if (record.handler) {
+    deps.router.addHandlers({
+      [record.name]: record.handler,
+    });
+  }
+
+  return true;
+}
+
 /** Minimum surface needed by the deactivation helpers. */
 export interface ToolDeactivationDeps {
   activatedToolNames: Set<string>;

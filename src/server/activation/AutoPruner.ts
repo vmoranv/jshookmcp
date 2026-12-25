@@ -25,6 +25,9 @@ export interface AutoPruneConfig {
   checkIntervalMs?: number;
 }
 
+/** Return value of an auto-prune callback: `false` suppresses `activation:domain_pruned`. */
+export type AutoPruneCallbackResult = boolean | number | void | Promise<boolean | void>;
+
 export class AutoPruner {
   /** Per-domain last activity timestamp. */
   private readonly lastActivity = new Map<string, number>();
@@ -42,12 +45,12 @@ export class AutoPruner {
   private readonly eventBus: EventBus<ServerEventMap>;
 
   /** Callback invoked when a domain should be pruned. */
-  private readonly onPrune: (domain: string) => void;
+  private readonly onPrune: (domain: string) => AutoPruneCallbackResult;
 
   constructor(
     eventBus: EventBus<ServerEventMap>,
     baseDomains: Set<string>,
-    onPrune: (domain: string) => void,
+    onPrune: (domain: string) => AutoPruneCallbackResult,
     config: AutoPruneConfig = {},
   ) {
     this.eventBus = eventBus;
@@ -107,21 +110,41 @@ export class AutoPruner {
         // and a throwing callback must not leave stale state behind.
         this.lastActivity.delete(domain);
         this.autoActivatedDomains.delete(domain);
+
+        const reason = `inactivity (${Math.round(inactivityMs / 1000)}s)`;
+        const emitPruned = (): void => {
+          void this.eventBus.emit('activation:domain_pruned', {
+            domain,
+            reason,
+            timestamp: new Date().toISOString(),
+          });
+        };
+
         try {
-          this.onPrune(domain);
+          const outcome = this.onPrune(domain);
+          if (outcome && typeof outcome === 'object' && 'then' in outcome) {
+            void outcome.then(
+              (pruned) => {
+                if (pruned !== false) {
+                  emitPruned();
+                }
+              },
+              (error: unknown) => {
+                logger.warn(
+                  `[AutoPruner] onPrune handler failed for "${domain}": ` +
+                    `${error instanceof Error ? error.message : String(error)}`,
+                );
+              },
+            );
+          } else if (outcome !== false) {
+            emitPruned();
+          }
         } catch (error) {
           logger.warn(
             `[AutoPruner] onPrune handler failed for "${domain}": ` +
               `${error instanceof Error ? error.message : String(error)}`,
           );
         }
-
-        // Emit pruned event
-        void this.eventBus.emit('activation:domain_pruned', {
-          domain,
-          reason: `inactivity (${Math.round(inactivityMs / 1000)}s)`,
-          timestamp: new Date().toISOString(),
-        });
       }
     }
   }
