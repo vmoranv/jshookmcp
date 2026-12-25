@@ -3023,7 +3023,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'binary_ninja_bridge',
-      description: 'Send a command to a local Binary Ninja analysis bridge.',
+      description:
+        'Send a command to a local Binary Ninja analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18083; caller endpoint overrides are disabled).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -3067,10 +3068,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Binary Ninja bridge server URL',
           },
         },
         required: ['action'],
@@ -13980,7 +13977,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'ghidra_bridge',
       description:
-        'Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080). Auto mode prefers the pip TCP server when it answers.',
+        'Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080, configured via GHIDRA_BRIDGE_URL env var; caller endpoint overrides are disabled). Auto mode prefers the pip TCP server when it answers.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -14026,10 +14023,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Ghidra bridge server URL (http backend only)',
           },
         },
         required: ['action'],
@@ -15771,7 +15764,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'ida_bridge',
-      description: 'Send a command to an IDA Pro plugin bridge.',
+      description:
+        'Send a command to an IDA Pro plugin bridge. Endpoint is configured via IDA_BRIDGE_URL env var (default HTTP 127.0.0.1:18081; caller endpoint overrides are disabled).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -15812,10 +15806,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'IDA bridge server URL',
           },
         },
         required: ['action'],
@@ -21376,7 +21366,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'native_bridge_status',
-      description: 'Check native bridge backend health.',
+      description:
+        'Check native bridge backend health. Endpoints are fixed at server startup (loopback-only; configure via GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL env vars or default loopback ports 18080-18083).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -21385,26 +21376,6 @@ export const GENERATED_TOOL_CATALOG = [
             enum: ['ghidra', 'ida', 'rizin', 'binaryninja', 'all'],
             description: 'Which backend to check',
             default: 'all',
-          },
-          ghidraEndpoint: {
-            type: 'string',
-            description: 'Ghidra bridge server URL',
-            default: 'http://127.0.0.1:18080',
-          },
-          idaEndpoint: {
-            type: 'string',
-            description: 'IDA bridge server URL',
-            default: 'http://127.0.0.1:18081',
-          },
-          rizinEndpoint: {
-            type: 'string',
-            description: 'Rizin bridge server URL',
-            default: 'http://127.0.0.1:18082',
-          },
-          binaryNinjaEndpoint: {
-            type: 'string',
-            description: 'Binary Ninja bridge server URL',
-            default: 'http://127.0.0.1:18083',
           },
         },
       },
@@ -21426,7 +21397,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'native_symbol_sync',
       description:
-        'Export native symbols to connected analysis backends. Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.',
+        'Export native symbols to connected analysis backends using server-configured loopback bridge endpoints (GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL or default loopback ports; caller endpoint overrides are disabled). Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -21449,10 +21420,6 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description:
               'Optional content hash from a previous sync. When the backend supports incremental export, only symbols changed since this hash are returned; unsupported backends return the full set.',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Bridge server URL',
           },
         },
         required: ['source'],
@@ -28588,7 +28555,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'rizin_bridge',
-      description: 'Send a command to a local Rizin/r2 analysis bridge.',
+      description:
+        'Send a command to a local Rizin/r2 analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18082; caller endpoint overrides are disabled).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -28626,10 +28594,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Rizin bridge server URL',
           },
         },
         required: ['action'],
