@@ -1,5 +1,5 @@
 import type { Tool } from '@modelcontextprotocol/server';
-import { networkAuthorizationSchema } from '@server/domains/network/authorization-schema';
+import { networkAuthorizationSchema } from '@server/domains/shared/authorization-schema';
 import { tool } from '@server/registry/tool-builder';
 
 const queryTypes = [
