@@ -35,6 +35,7 @@ import {
   enforceOffloadDirectoryQuota,
 } from '@utils/sanitizeForCache';
 import { resolveArtifactPath } from '@utils/artifacts';
+import { ioLimit } from '@utils/concurrency';
 import { logger } from '@utils/logger';
 import { OFFLOADER_DETAIL_THRESHOLD_BYTES, OFFLOADER_FILE_THRESHOLD_BYTES } from '@src/constants';
 
@@ -126,29 +127,37 @@ export class LargeDataOffloader {
   private async writeOffloadedFile(
     raw: string,
     mimeType: string | undefined,
-  ): Promise<{ path: string; size: string }> {
-    const { absolutePath, displayPath } = await resolveArtifactPath({
-      category: 'offloaded',
-      toolName: 'offload',
-      ext: mimeType ? 'bin' : 'txt',
-      customDir: this.outputDir,
+    skipQuota = false,
+  ): Promise<{ path: string; size: string; absolutePath?: string }> {
+    const { absolutePath, displayPath } = await ioLimit(async () => {
+      const resolved = await resolveArtifactPath({
+        category: 'offloaded',
+        toolName: 'offload',
+        ext: mimeType ? 'bin' : 'txt',
+        customDir: this.outputDir,
+      });
+
+      if (mimeType) {
+        const dataUriMatch = raw.match(DATA_URI_RE);
+        const base64 = dataUriMatch ? raw.slice(dataUriMatch[0].length) : raw;
+        await fs.writeFile(resolved.absolutePath, Buffer.from(base64, 'base64'));
+      } else {
+        await fs.writeFile(resolved.absolutePath, raw, 'utf8');
+      }
+
+      return resolved;
     });
 
-    if (mimeType) {
-      const dataUriMatch = raw.match(DATA_URI_RE);
-      const base64 = dataUriMatch ? raw.slice(dataUriMatch[0].length) : raw;
-      await fs.writeFile(absolutePath, Buffer.from(base64, 'base64'));
-    } else {
-      await fs.writeFile(absolutePath, raw, 'utf8');
+    if (!skipQuota) {
+      // Bound the offload directory after a direct single-file write.
+      // Batch callers pass skipQuota=true and enforce once after Promise.all().
+      await enforceOffloadDirectoryQuota(this.outputDir, this.maxOffloadFiles, absolutePath);
     }
-
-    // Bound the offload directory after the write (RAM audit #3): the file this
-    // call just wrote is the newest and survives its own prune.
-    await enforceOffloadDirectoryQuota(this.outputDir, this.maxOffloadFiles);
 
     return {
       path: displayPath,
       size: formatSize(raw.length),
+      absolutePath,
     };
   }
 
@@ -206,6 +215,8 @@ export class LargeDataOffloader {
     // to whether it changed anything, so concurrent writes can't race and a
     // single entry's failure never prevents its siblings from offloading.
     const tasks: Array<() => Promise<boolean>> = [];
+    const writtenFilePaths = new Set<string>();
+    let wroteFilesInBatch = false;
 
     for (let i = 0; i < content.length; i++) {
       const entry = content[i];
@@ -264,7 +275,9 @@ export class LargeDataOffloader {
       if (dataUriMatch) {
         tasks.push(async () => {
           try {
-            const file = await this.writeOffloadedFile(text, dataUriMatch[1]);
+            const file = await this.writeOffloadedFile(text, dataUriMatch[1], true);
+            wroteFilesInBatch = true;
+            if (file.absolutePath) writtenFilePaths.add(file.absolutePath);
             content[i] = {
               ...record,
               text: JSON.stringify(
@@ -322,7 +335,9 @@ export class LargeDataOffloader {
       if (text.length >= this.fileThreshold) {
         tasks.push(async () => {
           try {
-            const file = await this.writeOffloadedFile(text, undefined);
+            const file = await this.writeOffloadedFile(text, undefined, true);
+            wroteFilesInBatch = true;
+            if (file.absolutePath) writtenFilePaths.add(file.absolutePath);
             content[i] = {
               ...record,
               text: JSON.stringify(
@@ -351,6 +366,15 @@ export class LargeDataOffloader {
     }
 
     const results = await Promise.all(tasks.map((task) => task()));
+    if (wroteFilesInBatch) {
+      // Enforce directory quota ONCE for the entire offload batch instead of
+      // once per file, protecting every file written in this batch.
+      await enforceOffloadDirectoryQuota(
+        this.outputDir,
+        this.maxOffloadFiles,
+        writtenFilePaths.size > 0 ? writtenFilePaths : undefined,
+      );
+    }
     if (results.some((changed) => changed)) {
       logger.debug(`[Offloader] Offloaded large data from ${toolName}`);
     }

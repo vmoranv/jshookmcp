@@ -25,6 +25,7 @@ import { mkdir, writeFile, readdir, stat, rm } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { resolve, relative, isAbsolute, sep, join } from 'node:path';
 import { generateShortId, getArtifactDir, getArtifactsRoot } from '@utils/artifacts';
+import { ioLimit } from '@utils/concurrency';
 import { getProjectRoot } from '@utils/outputPaths';
 import { OFFLOAD_FIELD_SANITIZE_THRESHOLD_BYTES } from '@src/constants';
 import { logger } from '@utils/logger';
@@ -132,30 +133,58 @@ function isOffloadPlaceholder(value: object): boolean {
   );
 }
 
+/** Matches offload filenames with an embedded UTC ISO timestamp prefix. */
+const OFFLOAD_TIMESTAMP_PREFIX_RE = /^offload-(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})-/;
+
+interface QuotaFlightState {
+  promise: Promise<number>;
+  activeExcludes: Set<string>;
+  pending?: {
+    maxFiles: number;
+    excludes: Set<string>;
+  };
+}
+
+/** Per-directory single-flight coordinator to eliminate concurrent readdir/stat storms. */
+const inFlightQuotaByDir = new Map<string, QuotaFlightState>();
+
 /**
- * Enforce a soft file-count cap on an offload directory by deleting the oldest
- * files first (mtime order).
- *
- * Rationale (RAM audit #3): the offload write paths (sanitizeForCache and
- * ToolResponseOffloader) wrote into artifacts/offloaded/ with no cap, while
- * DetailedDataManager eviction only unlinks its OWN persistPath (a separate
- * tmp/detailed-data/ dir) — so DDM could never reclaim offloaded files. The only
- * cleanup was the 7-day retention scheduler, which is disabled when
- * MCP_ARTIFACT_RETENTION_DAYS=0, leaving truly unbounded growth. This backstop
- * bounds the FILE COUNT independent of the age/size retention scheduler, so
- * disabling retention can no longer fill the disk. Byte-level bounding remains
- * the retention scheduler's job; this is the last-resort count invariant.
- *
- * Callers await it AFTER writing a file, so the directory never exceeds
- * `maxFiles` once a write completes. The just-written file is the newest entry
- * and is therefore never the victim of its own prune.
- *
- * @returns the number of files removed.
+ * Parse the embedded UTC timestamp from an offload filename (`offload-YYYY-MM-DD_HH-MM-SS-...`)
+ * into epoch milliseconds so directory quota sorting avoids `fs.stat()` syscalls.
+ * Returns `null` for non-matching filenames so callers fall back to bounded `stat()`.
  */
-export async function enforceOffloadDirectoryQuota(
+function parseOffloadTimestampMs(fileName: string): number | null {
+  const match = OFFLOAD_TIMESTAMP_PREFIX_RE.exec(fileName);
+  if (!match) return null;
+  const ms = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6]),
+  );
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function collectExcludePaths(
+  excludePath: string | ReadonlySet<string> | undefined,
+  target: Set<string>,
+): void {
+  if (!excludePath) return;
+  if (typeof excludePath === 'string') {
+    target.add(excludePath);
+    return;
+  }
+  for (const p of excludePath) {
+    target.add(p);
+  }
+}
+
+async function runDirectoryQuotaSweep(
   outputDir: string,
-  maxFiles: number = OFFLOAD_MAX_FILES,
-  excludePath?: string,
+  maxFiles: number,
+  excludePaths: ReadonlySet<string>,
 ): Promise<number> {
   if (maxFiles <= 0) return 0;
 
@@ -169,79 +198,183 @@ export async function enforceOffloadDirectoryQuota(
   const files = entries.filter((entry) => entry.isFile());
   if (files.length <= maxFiles) return 0;
 
-  const withMtime = await Promise.all(
-    files.map(async (file) => {
-      try {
-        const info = await stat(join(outputDir, file.name));
-        return { path: join(outputDir, file.name), mtimeMs: info.mtimeMs };
-      } catch {
-        return null;
-      }
-    }),
+  const prunable: Array<{ path: string; name: string; sortMs: number }> = [];
+  const needStat: Array<{ path: string; name: string }> = [];
+
+  for (const file of files) {
+    const fullPath = join(outputDir, file.name);
+    if (excludePaths.has(fullPath)) continue;
+    const prefixMs = parseOffloadTimestampMs(file.name);
+    if (prefixMs !== null) {
+      prunable.push({ path: fullPath, name: file.name, sortMs: prefixMs });
+    } else {
+      needStat.push({ path: fullPath, name: file.name });
+    }
+  }
+
+  if (needStat.length > 0) {
+    const statResults = await Promise.all(
+      needStat.map((entry) =>
+        ioLimit(async () => {
+          try {
+            const info = await stat(entry.path);
+            return { path: entry.path, name: entry.name, sortMs: info.mtimeMs };
+          } catch {
+            return null;
+          }
+        }),
+      ),
+    );
+    for (const item of statResults) {
+      if (item !== null) prunable.push(item);
+    }
+  }
+
+  // Re-check excludes in case a coalesced caller added newly-written paths
+  // while fallback stat() calls were awaiting.
+  const eligible =
+    excludePaths.size > 0 ? prunable.filter((item) => !excludePaths.has(item.path)) : prunable;
+
+  // Oldest first; ties break lexicographically on filename.
+  eligible.sort((a, b) =>
+    a.sortMs !== b.sortMs ? a.sortMs - b.sortMs : a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
 
-  const prunable = withMtime
-    .filter((x): x is { path: string; mtimeMs: number } => x !== null)
-    .filter((x) => x.path !== excludePath);
-  // mtime ties prune an arbitrary equally-old file — acceptable, since the
-  // freshly written file is protected by excludePath, not by ordering.
-  prunable.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  const excess = files.length - maxFiles;
+  const victims = eligible.slice(0, Math.max(0, excess));
+  if (victims.length === 0) return 0;
 
-  const victims = prunable.slice(0, files.length - maxFiles);
-  // Best-effort removal: a concurrent reader (get_offloaded_data) must not turn
-  // a failed unlink into a failed offload.
-  await Promise.all(victims.map((file) => rm(file.path, { force: true }).catch(() => {})));
+  // Best-effort removal bounded by ioLimit: a concurrent reader
+  // (get_offloaded_data) must not turn a failed unlink into a failed offload.
+  await Promise.all(
+    victims.map((file) => ioLimit(() => rm(file.path, { force: true }).catch(() => {}))),
+  );
   return victims.length;
 }
 
-/** Write raw string bytes to artifacts/offloaded and return the project-relative path. */
+/**
+ * Enforce a soft file-count cap on an offload directory by deleting the oldest
+ * files first.
+ *
+ * Uses single-flight deduplication per directory so concurrent offload writes
+ * share one quota sweep instead of triggering `M * 2000` concurrent `fs.stat()`
+ * bursts, and parses embedded UTC timestamp prefixes on offload filenames
+ * before falling back to `ioLimit`-bounded `fs.stat()`.
+ *
+ * @returns the number of files removed by the completed sweep.
+ */
+export async function enforceOffloadDirectoryQuota(
+  outputDir: string,
+  maxFiles: number = OFFLOAD_MAX_FILES,
+  excludePath?: string | ReadonlySet<string>,
+): Promise<number> {
+  if (maxFiles <= 0) return 0;
+
+  const dirKey = resolve(outputDir);
+  const existing = inFlightQuotaByDir.get(dirKey);
+  if (existing) {
+    // Protect newly-written files from the active sweep AND record a single
+    // coalesced follow-up pass in case new files landed after readdir().
+    collectExcludePaths(excludePath, existing.activeExcludes);
+    if (!existing.pending) {
+      const pendingExcludes = new Set<string>();
+      collectExcludePaths(excludePath, pendingExcludes);
+      existing.pending = { maxFiles, excludes: pendingExcludes };
+    } else {
+      existing.pending.maxFiles = Math.min(existing.pending.maxFiles, maxFiles);
+      collectExcludePaths(excludePath, existing.pending.excludes);
+    }
+    return existing.promise;
+  }
+
+  const activeExcludes = new Set<string>();
+  collectExcludePaths(excludePath, activeExcludes);
+
+  const state: QuotaFlightState = {
+    promise: Promise.resolve(0),
+    activeExcludes,
+  };
+
+  state.promise = (async () => {
+    let totalRemoved = 0;
+    try {
+      totalRemoved += await runDirectoryQuotaSweep(outputDir, maxFiles, state.activeExcludes);
+      while (state.pending) {
+        const next = state.pending;
+        state.pending = undefined;
+        totalRemoved += await runDirectoryQuotaSweep(outputDir, next.maxFiles, next.excludes);
+      }
+      return totalRemoved;
+    } finally {
+      if (inFlightQuotaByDir.get(dirKey) === state) {
+        inFlightQuotaByDir.delete(dirKey);
+      }
+    }
+  })();
+
+  inFlightQuotaByDir.set(dirKey, state);
+  return state.promise;
+}
+
+/** Write raw string bytes to artifacts/offloaded and return display + absolute paths. */
 async function writeOffloadFile(
   raw: string,
   mimeType: string | undefined,
   outputDir: string,
-  maxFiles: number,
-): Promise<string> {
-  await mkdir(outputDir, { recursive: true });
+  ensureDir: () => Promise<void>,
+): Promise<{ displayPath: string; absolutePath: string }> {
+  return ioLimit(async () => {
+    await ensureDir();
 
-  const ts = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
-  const ext = mimeType ? 'bin' : 'txt';
-  // For a data: URI we persist the decoded bytes; otherwise the raw string.
-  const dataUriMatch = mimeType ? raw.match(DATA_URI_RE) : null;
-  const payload: string | Buffer = dataUriMatch
-    ? Buffer.from(raw.slice(dataUriMatch[0].length), 'base64')
-    : raw;
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
+    const ext = mimeType ? 'bin' : 'txt';
+    // For a data: URI we persist the decoded bytes; otherwise the raw string.
+    const dataUriMatch = mimeType ? raw.match(DATA_URI_RE) : null;
+    const payload: string | Buffer = dataUriMatch
+      ? Buffer.from(raw.slice(dataUriMatch[0].length), 'base64')
+      : raw;
 
-  // Exclusive create ('wx', same semantics as open with O_EXCL): a colliding
-  // name fails with EEXIST instead of silently overwriting another session's
-  // file (a2-08). Regenerate the UUID-derived ID once and retry.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const absolutePath = resolve(outputDir, `offload-${ts}-${generateShortId()}.${ext}`);
-    try {
-      await writeFile(absolutePath, payload, { encoding: 'utf8', flag: 'wx' });
-      // Bound the directory after the write so it never exceeds the cap once a
-      // write completes. The freshly written file is excluded explicitly (and
-      // via the name tie-break) so a prune can never delete the path we are
-      // about to return.
-      await enforceOffloadDirectoryQuota(outputDir, maxFiles, absolutePath);
-      return relative(getProjectRoot(), absolutePath).replace(/\\/g, '/');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST' && attempt === 0) {
-        continue;
+    // Exclusive create ('wx', same semantics as open with O_EXCL): a colliding
+    // name fails with EEXIST instead of silently overwriting another session's
+    // file (a2-08). Regenerate the UUID-derived ID once and retry.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const absolutePath = resolve(outputDir, `offload-${ts}-${generateShortId()}.${ext}`);
+      try {
+        await writeFile(absolutePath, payload, { encoding: 'utf8', flag: 'wx' });
+        return {
+          displayPath: relative(getProjectRoot(), absolutePath).replace(/\\/g, '/'),
+          absolutePath,
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST' && attempt === 0) {
+          continue;
+        }
+        throw error;
       }
-      throw error;
     }
-  }
-  // Unreachable: the second attempt either returns or throws.
-  throw new Error(`[sanitizeForCache] could not reserve a unique offload file in ${outputDir}`);
+    // Unreachable: the second attempt either returns or throws.
+    throw new Error(`[sanitizeForCache] could not reserve a unique offload file in ${outputDir}`);
+  });
+}
+
+interface BatchWriteContext {
+  pendingWrites: Promise<void>[];
+  writtenPaths: Set<string>;
+  outputDir: string | null;
+  ensureDir: () => Promise<void>;
+  resolveOutputDir: () => string;
 }
 
 /** Build the compact placeholder for an oversized string, scheduling its disk write. */
 function offloadString(
   value: string,
-  opts: Required<SanitizeOptions>,
-  pendingWrites: Promise<void>[],
+  opts: ResolvedSanitizeOptions,
+  batch: BatchWriteContext,
 ): OffloadFilePlaceholder {
-  const mimeType = value.match(DATA_URI_RE)?.[1];
+  const mimeType =
+    value.charCodeAt(0) === 100 && value.startsWith('data:')
+      ? value.match(DATA_URI_RE)?.[1]
+      : undefined;
   const sample = value.slice(0, SAMPLE_LENGTH);
 
   const placeholder: OffloadFilePlaceholder = {
@@ -255,15 +388,15 @@ function offloadString(
   };
 
   if (opts.writeFile) {
-    // Fan the write out rather than awaiting inline: multiple oversized fields
-    // (or array elements) write concurrently, and a single field's failure only
-    // clears its own path — it never fails a sibling. The caller awaits
-    // Promise.all(pendingWrites) before returning, so every placeholder still
-    // carries a real, readable path.
-    pendingWrites.push(
-      writeOffloadFile(value, mimeType, opts.outputDir, opts.maxFiles)
-        .then((path) => {
-          placeholder._offload.path = path;
+    const outputDir = batch.resolveOutputDir();
+    // Fan the write out under ioLimit rather than awaiting inline: multiple
+    // oversized fields write concurrently, a single field's failure only clears
+    // its own path, and quota enforcement runs ONCE after the whole batch lands.
+    batch.pendingWrites.push(
+      writeOffloadFile(value, mimeType, outputDir, batch.ensureDir)
+        .then(({ displayPath, absolutePath }) => {
+          placeholder._offload.path = displayPath;
+          batch.writtenPaths.add(absolutePath);
         })
         .catch((error) => {
           logger.warn(`[sanitizeForCache] Failed to offload field to disk: ${String(error)}`);
@@ -274,34 +407,40 @@ function offloadString(
   return placeholder;
 }
 
+interface ResolvedSanitizeOptions {
+  readonly threshold: number;
+  readonly writeFile: boolean;
+  readonly maxFiles: number;
+}
+
 /** True when a string should be offloaded: any data: URI, or any string over the threshold. */
 function shouldOffloadString(value: string, threshold: number): boolean {
-  return DATA_URI_RE.test(value) || value.length > threshold;
+  if (value.length > threshold) return true;
+  // Fast prefix check avoids running regex on 99.9%+ of normal JSON strings.
+  return (
+    value.length >= 13 &&
+    value.charCodeAt(0) === 100 /* 'd' */ &&
+    value.startsWith('data:') &&
+    DATA_URI_RE.test(value)
+  );
 }
 
 /**
  * Walk and sanitize an arbitrary value graph with active-stack cycle breaking
  * (`seen`) and cross-branch DAG memoization (`memo`), scheduling any required
- * disk writes into `pendingWrites`.
- *
- * @param value - Input value to sanitize.
- * @param opts - Resolved sanitizer options.
- * @param seen - Active ancestor set for circular reference detection.
- * @param memo - Cross-branch memoization map preventing O(2^D) shared-DAG blowup.
- * @param pendingWrites - Collector array for asynchronous offload disk writes.
- * @returns Sanitized value (identical reference when unchanged).
+ * disk writes into `batch`. Lazy-clones arrays and objects only when a child
+ * mutates or an unsafe own key is encountered so no-offload JSON trees (such as
+ * `DetailedDataManager.store()` payloads) allocate zero copies.
  */
 function sanitizeValue(
   value: unknown,
-  opts: Required<SanitizeOptions>,
+  opts: ResolvedSanitizeOptions,
   seen: WeakSet<object>,
   memo: WeakMap<object, unknown>,
-  pendingWrites: Promise<void>[],
+  batch: BatchWriteContext,
 ): unknown {
   if (typeof value === 'string') {
-    return shouldOffloadString(value, opts.threshold)
-      ? offloadString(value, opts, pendingWrites)
-      : value;
+    return shouldOffloadString(value, opts.threshold) ? offloadString(value, opts, batch) : value;
   }
 
   if (value === null || typeof value !== 'object') {
@@ -328,35 +467,59 @@ function sanitizeValue(
   seen.add(value);
 
   if (Array.isArray(value)) {
-    let mutated = false;
-    const result: unknown[] = [];
-    for (const element of value) {
-      const sanitized = sanitizeValue(element, opts, seen, memo, pendingWrites);
-      if (sanitized !== element) mutated = true;
-      result.push(sanitized);
+    let result: unknown[] | null = null;
+    for (let i = 0; i < value.length; i++) {
+      const element = value[i];
+      const sanitized = sanitizeValue(element, opts, seen, memo, batch);
+      if (sanitized !== element) {
+        if (result === null) {
+          result = value.slice(0, i);
+        }
+        result.push(sanitized);
+      } else if (result !== null) {
+        result.push(element);
+      }
     }
     seen.delete(value);
-    const finalArray = mutated ? result : value;
+    const finalArray = result ?? value;
     memo.set(value, finalArray);
     return finalArray;
   }
 
-  let mutated = false;
-  let skippedUnsafe = false;
-  const entries: Array<[string, unknown]> = [];
-  for (const [key, item] of Object.entries(value)) {
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  let copy: Record<string, unknown> | null = null;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) {
-      skippedUnsafe = true;
+      // An unsafe key forces a fresh copy even when nothing else mutated, so
+      // the original object (with its hostile own key) is never returned as-is.
+      if (copy === null) {
+        copy = {};
+        for (let j = 0; j < i; j++) {
+          const prevKey = keys[j]!;
+          copy[prevKey] = record[prevKey];
+        }
+      }
       continue;
     }
-    const sanitized = sanitizeValue(item, opts, seen, memo, pendingWrites);
-    if (sanitized !== item) mutated = true;
-    entries.push([key, sanitized]);
+    const item = record[key];
+    const sanitized = sanitizeValue(item, opts, seen, memo, batch);
+    if (sanitized !== item) {
+      if (copy === null) {
+        copy = {};
+        for (let j = 0; j < i; j++) {
+          const prevKey = keys[j]!;
+          copy[prevKey] = record[prevKey];
+        }
+      }
+      copy[key] = sanitized;
+    } else if (copy !== null) {
+      copy[key] = item;
+    }
   }
   seen.delete(value);
-  // An unsafe key forces a fresh copy even when nothing else mutated, so the
-  // original object (with its hostile own key) is never returned as-is.
-  const finalObject = mutated || skippedUnsafe ? Object.fromEntries(entries) : value;
+  const finalObject = copy ?? value;
   memo.set(value, finalObject);
   return finalObject;
 }
@@ -372,6 +535,28 @@ function isUserAbsolutePath(inputPath: string): boolean {
   return isAbsolute(inputPath) || /^[A-Za-z]:[\\/]/.test(inputPath) || inputPath.startsWith('\\\\');
 }
 
+function resolveSanitizeOutputDir(requestedDir: string | undefined): string {
+  if (!requestedDir) {
+    return getArtifactDir('offloaded');
+  }
+  const projectRoot = getProjectRoot();
+  // Path-guard: offload files are only ever written inside the project root,
+  // even when a caller supplies a custom outputDir (mirrors the guard in
+  // resolveArtifactPath). A relative outputDir is resolved against the project
+  // root; anything that escapes falls back to the default offload dir.
+  const candidateDir = isUserAbsolutePath(requestedDir)
+    ? resolve(requestedDir)
+    : resolve(projectRoot, requestedDir);
+  if (isInsideDir(projectRoot, candidateDir)) {
+    return candidateDir;
+  }
+  logger.warn(
+    `[sanitizeForCache] Refusing outputDir outside project root (${requestedDir}); ` +
+      `falling back to default offload dir`,
+  );
+  return getArtifactDir('offloaded');
+}
+
 /**
  * Recursively sanitize a value for caching. Oversized strings and data: URIs are
  * replaced with disk-backed `{ _offload }` placeholders. Returns the original
@@ -381,39 +566,43 @@ function isUserAbsolutePath(inputPath: string): boolean {
  * but the event loop is never blocked by a synchronous disk write.
  */
 export async function sanitizeForCache<T>(data: T, options: SanitizeOptions = {}): Promise<T> {
-  const projectRoot = getProjectRoot();
-  const requestedDir = options.outputDir ?? getArtifactDir('offloaded');
-  // Path-guard: offload files are only ever written inside the project root,
-  // even when a caller supplies a custom outputDir (mirrors the guard in
-  // resolveArtifactPath). A relative outputDir is resolved against the project
-  // root; anything that escapes falls back to the default offload dir.
-  const candidateDir = isUserAbsolutePath(requestedDir)
-    ? resolve(requestedDir)
-    : resolve(projectRoot, requestedDir);
-  const outputDir = isInsideDir(projectRoot, candidateDir)
-    ? candidateDir
-    : (logger.warn(
-        `[sanitizeForCache] Refusing outputDir outside project root (${requestedDir}); ` +
-          `falling back to default offload dir`,
-      ),
-      getArtifactDir('offloaded'));
-
-  const opts: Required<SanitizeOptions> = {
+  const opts: ResolvedSanitizeOptions = {
     threshold: options.threshold ?? OFFLOAD_FIELD_SANITIZE_THRESHOLD_BYTES,
-    outputDir,
     writeFile: options.writeFile ?? true,
     maxFiles: options.maxFiles ?? OFFLOAD_MAX_FILES,
   };
-  const pendingWrites: Promise<void>[] = [];
+  let dirReady: Promise<void> | null = null;
+  const batch: BatchWriteContext = {
+    pendingWrites: [],
+    writtenPaths: new Set<string>(),
+    outputDir: null,
+    resolveOutputDir: () => {
+      if (batch.outputDir === null) {
+        batch.outputDir = resolveSanitizeOutputDir(options.outputDir);
+      }
+      return batch.outputDir;
+    },
+    ensureDir: () => {
+      if (!dirReady) {
+        dirReady = mkdir(batch.resolveOutputDir(), { recursive: true }).then(() => undefined);
+      }
+      return dirReady;
+    },
+  };
   const result = sanitizeValue(
     data,
     opts,
     new WeakSet<object>(),
     new WeakMap<object, unknown>(),
-    pendingWrites,
+    batch,
   ) as T;
-  if (pendingWrites.length > 0) {
-    await Promise.all(pendingWrites);
+  if (batch.pendingWrites.length > 0) {
+    await Promise.all(batch.pendingWrites);
+    // Enforce quota ONCE per batch after all writes settle, protecting every
+    // file written by this batch from self-pruning.
+    if (batch.writtenPaths.size > 0 && batch.outputDir !== null) {
+      await enforceOffloadDirectoryQuota(batch.outputDir, opts.maxFiles, batch.writtenPaths);
+    }
   }
   return result;
 }
