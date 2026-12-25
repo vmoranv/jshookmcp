@@ -321,8 +321,8 @@ const manifest = {
   },
   toolDependencies: [
     {
-      from: 'process',
-      to: 'binary-instrument',
+      from: 'process_find',
+      to: 'frida_attach',
       relation: 'uses',
       weight: 0.6,
     },

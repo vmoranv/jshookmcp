@@ -17,7 +17,10 @@ export interface PrerequisiteEntry {
 }
 
 function buildPrerequisiteCheck(condition: string): (state: RoutingState) => boolean {
-  if (condition.includes('Browser must be launched')) {
+  if (
+    condition.includes('Browser must be launched') ||
+    condition.includes('Browser must be running')
+  ) {
     return (state) => state.hasActivePage;
   }
 
@@ -65,14 +68,28 @@ export function getEffectivePrerequisites(): Record<string, PrerequisiteEntry[]>
   if (cachedPrerequisites) return cachedPrerequisites;
   const merged: Record<string, PrerequisiteEntry[]> = {};
   for (const m of getLoadedManifests()) {
-    if (m.prerequisites) {
-      for (const [toolName, entries] of Object.entries(m.prerequisites)) {
-        merged[toolName] = entries.map((e) => ({
-          condition: e.condition,
-          check: buildPrerequisiteCheck(e.condition),
-          fix: e.fix,
-        }));
+    if (!m.prerequisites) continue;
+    const wildcardEntries = m.prerequisites['*']?.map((e) => ({
+      condition: e.condition,
+      check: buildPrerequisiteCheck(e.condition),
+      fix: e.fix,
+    }));
+    if (wildcardEntries && wildcardEntries.length > 0) {
+      for (const reg of m.registrations) {
+        const name = reg.tool.name;
+        const existing = merged[name] ?? [];
+        merged[name] = [...existing, ...wildcardEntries];
       }
+    }
+    for (const [toolName, entries] of Object.entries(m.prerequisites)) {
+      if (toolName === '*') continue;
+      const mapped = entries.map((e) => ({
+        condition: e.condition,
+        check: buildPrerequisiteCheck(e.condition),
+        fix: e.fix,
+      }));
+      const existing = merged[toolName] ?? [];
+      merged[toolName] = [...existing, ...mapped];
     }
   }
   cachedPrerequisites = merged;
