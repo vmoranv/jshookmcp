@@ -57,4 +57,22 @@ describe('native-bridge domain definitions', () => {
       expect.arrayContaining(['ghidra', 'ida', 'rizin', 'binaryninja']),
     );
   });
+
+  it('does not expose caller-controlled endpoint URL override parameters (SSRF guardrail)', async () => {
+    const forbidden = [
+      'endpoint',
+      'ghidraEndpoint',
+      'idaEndpoint',
+      'rizinEndpoint',
+      'binaryNinjaEndpoint',
+    ];
+    expect(nativeBridgeTools).toHaveLength(6);
+    for (const tool of nativeBridgeTools) {
+      expect(tool.description ?? '').not.toMatch(/https?:\/\//i);
+      const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+      for (const param of forbidden) {
+        expect(properties, `${tool.name} must not expose ${param}`).not.toHaveProperty(param);
+      }
+    }
+  });
 });
