@@ -3,7 +3,7 @@ import type { CDPSession, Page } from 'rebrowser-puppeteer-core';
 import type { CodeSummary, SmartCollectOptions } from '@modules/collector/SmartCodeCollector';
 import { logger } from '@utils/logger';
 import { getReverseEngineeringConfig } from '@utils/reverseEngineeringConfig';
-import { toChromeCompatibleWaitUntil } from '@modules/browser/navigation-wait-until';
+import { toChromeCompatibleWaitUntil } from '@modules/cdp/navigation-wait-until';
 import {
   collectInlineScripts,
   collectServiceWorkers,

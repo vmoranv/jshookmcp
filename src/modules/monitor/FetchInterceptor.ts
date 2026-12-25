@@ -1,4 +1,4 @@
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import { logger } from '@utils/logger';
 import { compileSafeRegex } from '@utils/safeRegExp';
 import { ToolError } from '@errors/ToolError';
