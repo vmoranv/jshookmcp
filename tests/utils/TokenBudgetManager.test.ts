@@ -203,4 +203,31 @@ describe('TokenBudgetManager', () => {
     manager.recordToolCall('test', { valid: true }, null);
     expect(loggerMock).toHaveBeenCalled();
   });
+
+  it('avoids JSON.stringify on plain request args and avoids toArray() during stale pruning', () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new TokenBudgetManager();
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+      manager.recordToolCall(
+        'page_evaluate',
+        { expression: 'window.location.href', timeout: 5000, nested: { a: [1, 2, 3] } },
+        { content: [{ type: 'text', text: 'https://example.com' }] },
+      );
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      // Advance past 5-minute retention and spy on RingBuffer.toArray().
+      vi.advanceTimersByTime(6 * 60 * 1000);
+      const history = (manager as unknown as { toolCallHistory: { toArray: () => unknown[] } })
+        .toolCallHistory;
+      const toArraySpy = vi.spyOn(history, 'toArray');
+
+      manager.recordToolCall('page_evaluate', { expression: '1+1' }, null);
+      expect(toArraySpy).not.toHaveBeenCalled();
+      expect(manager.getStats().toolCallCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

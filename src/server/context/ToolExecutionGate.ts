@@ -462,6 +462,81 @@ function resolveGateSessionId(args: Record<string, unknown>): string | null {
   return getToolRequestContext()?.sessionId ?? null;
 }
 
+const EMPTY_COMPILED_RULES: readonly ToolPermissionRule[] = Object.freeze([]);
+
+interface CompiledRuleCacheEntry {
+  allowTools: readonly string[] | undefined;
+  allowToolsLength: number;
+  rules: readonly ToolPermissionRule[] | readonly ToolExecutionRuleConfig[] | undefined;
+  rulesLength: number;
+  compiled: readonly ToolPermissionRule[];
+  hasPatternRule: boolean;
+}
+
+const EMPTY_COMPILED_ENTRY: CompiledRuleCacheEntry = {
+  allowTools: undefined,
+  allowToolsLength: 0,
+  rules: undefined,
+  rulesLength: 0,
+  compiled: EMPTY_COMPILED_RULES,
+  hasPatternRule: false,
+};
+
+const compiledRuleCache = new WeakMap<ToolExecutionConfig, CompiledRuleCacheEntry>();
+
+function getCompiledRuleEntry(
+  toolExecution: ToolExecutionConfig | undefined,
+): CompiledRuleCacheEntry {
+  if (toolExecution === undefined) {
+    return EMPTY_COMPILED_ENTRY;
+  }
+  const allowTools = toolExecution.allowTools;
+  const rules = toolExecution.rules;
+  const allowToolsLength = allowTools?.length ?? 0;
+  const rulesLength = rules?.length ?? 0;
+
+  const cached = compiledRuleCache.get(toolExecution);
+  if (
+    cached &&
+    cached.allowTools === allowTools &&
+    cached.allowToolsLength === allowToolsLength &&
+    cached.rules === rules &&
+    cached.rulesLength === rulesLength
+  ) {
+    return cached;
+  }
+
+  const compiled =
+    allowToolsLength === 0 && rulesLength === 0
+      ? EMPTY_COMPILED_RULES
+      : Object.freeze(compileToolRules(allowTools ?? [], rules ?? []));
+  const hasPatternRule = compiled.some((rule) => rule.pattern !== undefined);
+  const entry: CompiledRuleCacheEntry = {
+    allowTools,
+    allowToolsLength,
+    rules,
+    rulesLength,
+    compiled,
+    hasPatternRule,
+  };
+  compiledRuleCache.set(toolExecution, entry);
+  return entry;
+}
+
+/**
+ * Return the cached, frozen compiled rule list for a `toolExecution` config.
+ * Invalidates automatically when the config object or its `allowTools`/`rules`
+ * arrays are replaced or change length.
+ *
+ * @param toolExecution - Server tool-execution permission config section.
+ * @returns Frozen ordered list of compiled permission rules.
+ */
+export function getCompiledToolRules(
+  toolExecution: ToolExecutionConfig | undefined,
+): readonly ToolPermissionRule[] {
+  return getCompiledRuleEntry(toolExecution).compiled;
+}
+
 /**
  * Tool-execution permission gate shared by the meta-tool entry points:
  * ordered rules from config.toolExecution (legacy allowTools whitelist
@@ -476,31 +551,37 @@ export function runToolExecutionGate(
   args: Record<string, unknown>,
   options: ToolExecutionGateOptions = {},
 ): ToolGateBlockedResponse | null {
-  const argsJson = stableSerializeArgs(args);
-  const toolExecution = host.config?.toolExecution;
-  const compiledRules = compileToolRules(
-    toolExecution?.allowTools ?? [],
-    toolExecution?.rules ?? [],
+  const { compiled: compiledRules, hasPatternRule } = getCompiledRuleEntry(
+    host.config?.toolExecution,
   );
-  const decision = evaluateToolRules(compiledRules, toolName, argsJson);
-  if (!decision.allowed && decision.matchedRule) {
-    // Metadata-only deny telemetry (rule is static config, never runtime args).
-    emitBusEvent(host.eventBus, 'tool.gate.denied', {
-      toolName,
-      source: decision.matchedRule.source ?? 'rules',
-      rule: {
-        tool: decision.matchedRule.tool,
-        ...(decision.matchedRule.pattern !== undefined
-          ? { pattern: decision.matchedRule.pattern }
-          : {}),
-        action: decision.matchedRule.action,
-      },
-      sessionId: resolveGateSessionId(args),
-      timestamp: new Date().toISOString(),
-    });
-    return buildToolGateDenyResponse(toolName, decision.matchedRule, compiledRules);
+  const shouldRecordDoomLoop =
+    options.recordDoomLoop !== false &&
+    MCP_DOOM_LOOP_THRESHOLD > 0 &&
+    host.contextGuard !== undefined;
+  const needsArgsJson = hasPatternRule || shouldRecordDoomLoop;
+  const argsJson = needsArgsJson ? stableSerializeArgs(args) : '';
+
+  if (compiledRules.length > 0) {
+    const decision = evaluateToolRules(compiledRules, toolName, argsJson);
+    if (!decision.allowed && decision.matchedRule) {
+      // Metadata-only deny telemetry (rule is static config, never runtime args).
+      emitBusEvent(host.eventBus, 'tool.gate.denied', {
+        toolName,
+        source: decision.matchedRule.source ?? 'rules',
+        rule: {
+          tool: decision.matchedRule.tool,
+          ...(decision.matchedRule.pattern !== undefined
+            ? { pattern: decision.matchedRule.pattern }
+            : {}),
+          action: decision.matchedRule.action,
+        },
+        sessionId: resolveGateSessionId(args),
+        timestamp: new Date().toISOString(),
+      });
+      return buildToolGateDenyResponse(toolName, decision.matchedRule, compiledRules);
+    }
   }
-  if (options.recordDoomLoop === false) return null;
+  if (!shouldRecordDoomLoop) return null;
   const trip = host.contextGuard?.recordDoomLoopCall(toolName, argsJson, MCP_DOOM_LOOP_THRESHOLD);
   if (trip) {
     emitBusEvent(host.eventBus, 'tool.gate.denied', {

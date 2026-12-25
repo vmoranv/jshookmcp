@@ -31,167 +31,116 @@ describe('TokenBudgetManager – v8 ignore branch coverage', () => {
     vi.restoreAllMocks();
   });
 
-  // ── normalizeForSizeEstimate unreachable paths ───────────────────────────
+  // ── estimateValueBytes / calculateSize coverage paths ───────────────────
 
-  it('normalizeForSizeEstimate handles non-record object (v8 ignore next 3)', () => {
-    // After the 'if (valueType === "object")' check, the value IS an object.
-    // The '!this.isRecord(value)' branch is TypeScript-unreachable but present.
-    // We invoke the private method directly with a class instance (which is an object
-    // but isRecord returns false because it checks 'typeof === "object"' and
-    // class instances pass that — actually class instances DO pass isRecord.
-    // We need something that typeof says is 'object' but isRecord says is not.
-    // null is typeof 'object' but isRecord(null) returns false — but we already
-    // handle null earlier. Symbol and function are handled.
-    // The only path where !isRecord is true for an object type is theoretically
-    // impossible in this TypeScript code. We invoke it directly to exercise the branch.
-    const result = (manager as any).normalizeForSizeEstimate(
-      // Use a Proxy that passes 'typeof === "object"' but 'isRecord' returns false
+  it('calculateSize handles class instances without cloning or JSON.stringify', () => {
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const result = (manager as any).calculateSize(
       new (class Foo {
         public bar = 1;
       })(),
-      0,
-      new WeakSet(),
     );
-    expect(result).toBeDefined();
+    expect(result).toBeGreaterThan(0);
+    expect(stringifySpy).not.toHaveBeenCalled();
   });
 
-  it('normalizeForSizeEstimate handles symbol type', () => {
+  it('calculateSize handles symbol type', () => {
     const sym = Symbol('test');
-    const result = (manager as any).normalizeForSizeEstimate(sym, 0, new WeakSet());
-    expect(result).toContain('Symbol(test)');
+    const result = (manager as any).calculateSize(sym);
+    expect(result).toBe(2 + sym.toString().length);
   });
 
-  it('normalizeForSizeEstimate handles function type', () => {
-    const result = (manager as any).normalizeForSizeEstimate(() => {}, 0, new WeakSet());
-    expect(result).toBe('[Function]');
+  it('calculateSize handles function type', () => {
+    const result = (manager as any).calculateSize(() => {});
+    expect(result).toBe(12);
   });
 
-  it('normalizeForSizeEstimate handles Error objects', () => {
+  it('calculateSize handles Error objects and truncates oversized stack', () => {
     const err = new Error('test error');
-    const result = (manager as any).normalizeForSizeEstimate(err, 0, new WeakSet()) as Record<
-      string,
-      unknown
-    >;
-    expect(result.name).toBe('Error');
-    expect(result.message).toBe('test error');
-    expect(result.stack).toBeDefined();
+    const baseSize = (manager as any).calculateSize(err);
+    expect(baseSize).toBeGreaterThan(20);
+
+    const hugeErr = new Error('tiny');
+    hugeErr.stack = 'x'.repeat(5000);
+    const hugeSize = (manager as any).calculateSize(hugeErr);
+    expect(hugeSize).toBeLessThan(2500);
   });
 
-  it('normalizeForSizeEstimate truncates Error.stack at MAX_ESTIMATION_STRING_LENGTH', () => {
-    const err = new Error('tiny');
-    err.stack = 'x'.repeat(5000);
-    const result = (manager as any).normalizeForSizeEstimate(err, 0, new WeakSet()) as Record<
-      string,
-      unknown
-    >;
-    expect((result.stack as string).length).toBeLessThan(5000);
-    expect((result.stack as string).length).toBeLessThanOrEqual(2000); // MAX_ESTIMATION_STRING_LENGTH
-  });
-
-  it('normalizeForSizeEstimate handles Buffer', () => {
+  it('calculateSize handles Buffer', () => {
     const buf = Buffer.from('hello world');
-    const result = (manager as any).normalizeForSizeEstimate(buf, 0, new WeakSet());
-    expect(result).toBe('[Buffer:11]');
+    const result = (manager as any).calculateSize(buf);
+    expect(result).toBe(13); // "[Buffer:11]"
   });
 
-  it('normalizeForSizeEstimate handles bigint', () => {
-    const result = (manager as any).normalizeForSizeEstimate(BigInt(123456789), 0, new WeakSet());
-    expect(result).toBe('123456789');
+  it('calculateSize handles bigint', () => {
+    const result = (manager as any).calculateSize(BigInt(123456789));
+    expect(result).toBe(11); // "123456789"
   });
 
-  it('normalizeForSizeEstimate handles null and undefined at various depths', () => {
-    const norm = (v: unknown) => (manager as any).normalizeForSizeEstimate(v, 0, new WeakSet());
-    expect(norm(null)).toBeNull();
-    expect(norm(undefined)).toBeUndefined();
-    expect(norm([null, undefined, 1])).toEqual([null, undefined, 1]);
-    expect(norm({ a: null, b: undefined })).toEqual({ a: null, b: undefined });
+  it('calculateSize handles null, undefined, boolean, and number primitives', () => {
+    const calc = (v: unknown) => (manager as any).calculateSize(v);
+    expect(calc(null)).toBe(4);
+    expect(calc(undefined)).toBe(0);
+    expect(calc(true)).toBe(4);
+    expect(calc(false)).toBe(5);
+    expect(calc(0)).toBe(1);
+    expect(calc(42)).toBe(2);
+    expect(calc(3.14)).toBe(4);
+    expect(calc(-1)).toBe(2);
+    expect(calc(Number.NaN)).toBe(4);
+    expect(calc([null, undefined, 1])).toBeGreaterThan(0);
+    expect(calc({ a: null, b: undefined })).toBeGreaterThan(0);
   });
 
-  it('normalizeForSizeEstimate handles boolean and number primitives', () => {
-    const norm = (v: unknown) => (manager as any).normalizeForSizeEstimate(v, 0, new WeakSet());
-    expect(norm(true)).toBe(true);
-    expect(norm(false)).toBe(false);
-    expect(norm(0)).toBe(0);
-    expect(norm(42)).toBe(42);
-    expect(norm(3.14)).toBe(3.14);
-    expect(norm(-1)).toBe(-1);
+  it('estimateValueBytes handles depth limit for objects and arrays', () => {
+    const deepObj = { a: { b: { c: { d: { e: 1 } } } } };
+    expect((manager as any).estimateValueBytes(deepObj, 4, 1024, null)).toBe(10);
+
+    const deepArr = [[[[[1]]]]];
+    expect((manager as any).estimateValueBytes(deepArr, 4, 1024, null)).toBe(11);
   });
 
-  it('normalizeForSizeEstimate handles depth limit returning [Object] for objects', () => {
-    const deep = { a: { b: { c: { d: { e: 1 } } } } };
-    // At depth=4 (MAX_ESTIMATION_DEPTH), root object is replaced with '[Object]'
-    const result = (manager as any).normalizeForSizeEstimate(deep, 4, new WeakSet());
-    expect(result).toBe('[Object]');
-  });
-
-  it('normalizeForSizeEstimate handles depth limit returning [Array:N] for arrays', () => {
-    const arr = [[[[[1]]]]];
-    // At depth=4 (MAX_ESTIMATION_DEPTH), root array is replaced with '[Array:1]'
-    const result = (manager as any).normalizeForSizeEstimate(arr, 4, new WeakSet());
-    expect(result).toBe('[Array:1]');
-  });
-
-  it('normalizeForSizeEstimate handles truncated arrays', () => {
+  it('calculateSize bounds truncated arrays and wide objects', () => {
     const longArr = Array.from({ length: 100 }, (_, i) => i);
-    const result = (manager as any).normalizeForSizeEstimate(longArr, 0, new WeakSet()) as (
-      | number
-      | string
-    )[];
-    expect(result.length).toBe(51); // 50 items + 1 truncation marker
-    expect(result[50]).toBe('[truncated:50]');
-  });
+    const shortArr = Array.from({ length: 50 }, (_, i) => i);
+    expect((manager as any).calculateSize(longArr)).toBeGreaterThan(
+      (manager as any).calculateSize(shortArr),
+    );
 
-  it('normalizeForSizeEstimate handles truncated object keys', () => {
     const wideObj: Record<string, number> = {};
     for (let i = 0; i < 100; i++) {
       wideObj[`k${i}`] = i;
     }
-    const result = (manager as any).normalizeForSizeEstimate(wideObj, 0, new WeakSet()) as Record<
-      string,
-      unknown
-    >;
-    // 50 keys + 1 __truncatedKeys = 51 total enumerable keys
-    expect(Object.keys(result).length).toBe(51);
-    expect(result.__truncatedKeys).toBe(50);
+    const narrowObj: Record<string, number> = {};
+    for (let i = 0; i < 50; i++) {
+      narrowObj[`k${i}`] = i;
+    }
+    expect((manager as any).calculateSize(wideObj)).toBeGreaterThan(
+      (manager as any).calculateSize(narrowObj),
+    );
   });
 
-  it('normalizeForSizeEstimate handles circular references', () => {
-    const circ: any = { name: 'root' };
+  it('calculateSize handles direct and nested circular references', () => {
+    const circ: Record<string, unknown> = { name: 'root' };
     circ.self = circ;
-    const result = (manager as any).normalizeForSizeEstimate(circ, 0, new WeakSet()) as Record<
-      string,
-      unknown
-    >;
-    expect(result.self).toBe('[Circular]');
-  });
+    expect((manager as any).calculateSize(circ)).toBeGreaterThan(15);
 
-  it('normalizeForSizeEstimate handles nested circular references', () => {
-    const a: any = { name: 'a' };
-    const b: any = { name: 'b', ref: a };
+    const a: Record<string, unknown> = { name: 'a' };
+    const b: Record<string, unknown> = { name: 'b', ref: a };
     a.ref = b;
-    const result = (manager as any).normalizeForSizeEstimate(a, 0, new WeakSet()) as Record<
-      string,
-      unknown
-    >;
-    // @ts-expect-error
-    expect(result.ref.ref).toBe('[Circular]');
+    expect((manager as any).calculateSize(a)).toBeGreaterThan(20);
   });
 
-  it('normalizeForSizeEstimate truncates long strings', () => {
+  it('calculateSize caps long string estimation without slicing', () => {
     const longStr = 'x'.repeat(5000);
-    const result = (manager as any).normalizeForSizeEstimate(longStr, 0, new WeakSet()) as string;
-    expect(result.length).toBeLessThan(5000);
-    expect(result).toContain('[truncated:5000]');
-    expect(result.length).toBeLessThanOrEqual(2000); // MAX_ESTIMATION_STRING_LENGTH + truncation marker
+    expect((manager as any).calculateSize(longStr)).toBe(2000);
+    const wrapped = (manager as any).calculateSize({ text: longStr });
+    expect(wrapped).toBeLessThan(2100);
   });
 
-  it('normalizeForSizeEstimate returns String(value) as fallback (v8 ignore next)', () => {
-    // This fallback is TypeScript-unreachable because all possible typeof values
-    // are explicitly handled above. Invoking directly to exercise coverage.
-    // Use an exotic object that reaches the end of the function.
+  it('calculateSize handles exotic objects safely', () => {
     const exotic = { [Symbol.toStringTag]: 'Exotic' };
-    const result = (manager as any).normalizeForSizeEstimate(exotic, 0, new WeakSet());
-    expect(result).toBeDefined();
+    expect((manager as any).calculateSize(exotic)).toBeGreaterThanOrEqual(2);
   });
 
   // ── hasDetailedSummarySize ────────────────────────────────────────────────
@@ -310,27 +259,17 @@ describe('TokenBudgetManager – v8 ignore branch coverage', () => {
 
   // ── calculateSize ────────────────────────────────────────────────────────
 
-  it('calculateSize handles empty serialized string (returns 0)', () => {
-    // When JSON.stringify returns '' (can happen for undefined in certain edge cases
-    // with a replacer), the serialized check catches it.
-    // We mock the normalization to return an object whose stringify produces empty.
-    const mockNorm = vi
-      .spyOn(manager as any, 'normalizeForSizeEstimate')
-      .mockReturnValueOnce(Symbol('empty'));
-    const result = (manager as any).calculateSize({ some: 'data' });
-    expect(result).toBe(0);
-    mockNorm.mockRestore();
+  it('calculateSize handles zero remaining budget safely', () => {
+    expect((manager as any).estimateValueBytes({ some: 'data' }, 0, 0, null)).toBe(0);
   });
 
-  it('calculateSize handles throwing normalizeForSizeEstimate', () => {
-    const mockNorm = vi
-      .spyOn(manager as any, 'normalizeForSizeEstimate')
-      .mockImplementationOnce(() => {
-        throw new Error('normalize failed');
-      });
+  it('calculateSize handles throwing estimator gracefully', () => {
+    const mockEst = vi.spyOn(manager as any, 'estimateValueBytes').mockImplementationOnce(() => {
+      throw new Error('estimate failed');
+    });
     const result = (manager as any).calculateSize({ some: 'data' });
     expect(result).toBe(0);
-    mockNorm.mockRestore();
+    mockEst.mockRestore();
   });
 
   it('calculateSize caps result at MAX_ESTIMATION_BYTES', () => {
