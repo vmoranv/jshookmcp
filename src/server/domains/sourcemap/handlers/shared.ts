@@ -95,39 +95,67 @@ const VlqConstant = {
 } as const;
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const BASE64_DECODE_MAP: ReadonlyMap<string, number> = new Map(
-  Array.from(BASE64_ALPHABET).map((char, index) => [char, index]),
-);
+const BASE64_DECODE_LUT = new Int8Array(128).fill(-1);
+for (let i = 0; i < BASE64_ALPHABET.length; i += 1) {
+  BASE64_DECODE_LUT[BASE64_ALPHABET.charCodeAt(i)] = i;
+}
+
+const CHAR_SEMICOLON = 59; // ';'
+const CHAR_COMMA = 44; // ','
+const MAX_BITWISE_VLQ_SHIFT = 30;
+const MAX_INT31 = 0x7fff_ffff;
 
 // ── VLQ decoding ──
 
 function fromVlqSigned(value: number): number {
-  // Arithmetic (not bitwise) so 32-bit boundary values survive: `>> 1` would overflow
-  // past 2^31 and corrupt legal tc39 boundary mappings into negatives.
+  if (value <= MAX_INT31) {
+    const shifted = value >>> 1;
+    return (value & 1) === 1 ? -shifted : shifted;
+  }
+  // Arithmetic fallback past 31 bits so TC39 32-bit boundary values survive.
   const isNegative = value % 2 === 1;
   const shifted = (value - (isNegative ? 1 : 0)) / 2;
   return isNegative ? -shifted : shifted;
 }
 
+function extractSegmentForError(mappings: string, segStart: number): string {
+  let end = segStart;
+  while (end < mappings.length) {
+    const ch = mappings.charCodeAt(end);
+    if (ch === CHAR_SEMICOLON || ch === CHAR_COMMA) break;
+    end += 1;
+  }
+  return mappings.slice(segStart, end);
+}
+
+/**
+ * Decode a single VLQ-encoded segment string into signed integers using an
+ * `Int8Array(128)` lookup table.
+ *
+ * @param segment - Raw Base64-VLQ segment without delimiters.
+ * @returns Decoded signed integer fields.
+ */
 export function decodeVlqSegment(segment: string): number[] {
   const values: number[] = [];
+  const len = segment.length;
   let index = 0;
-  while (index < segment.length) {
+  while (index < len) {
     let result = 0;
     let shift = 0;
     let continuation = true;
     while (continuation) {
-      const char = segment.charAt(index);
-      if (!char) throw new Error(`Unexpected end of VLQ segment: "${segment}"`);
+      if (index >= len) throw new Error(`Unexpected end of VLQ segment: "${segment}"`);
+      const code = segment.charCodeAt(index);
       index += 1;
-      const digit = BASE64_DECODE_MAP.get(char);
-      if (digit === undefined)
-        throw new Error(`Invalid VLQ base64 char "${char}" in segment "${segment}"`);
+      const digit = code < 128 ? (BASE64_DECODE_LUT[code] ?? -1) : -1;
+      if (digit < 0) {
+        throw new Error(
+          `Invalid VLQ base64 char "${segment.charAt(index - 1)}" in segment "${segment}"`,
+        );
+      }
       continuation = (digit & VlqConstant.CONTINUATION_BIT) !== 0;
       const digitValue = digit & VlqConstant.BASE_MASK;
-      // Accumulate with multiplication: `<<` silently overflows past shift 30, but the
-      // spec allows 32-bit boundary values (tc39 valid-mapping-boundary-values).
-      result += digitValue * 2 ** shift;
+      result += shift < MAX_BITWISE_VLQ_SHIFT ? digitValue << shift : digitValue * 2 ** shift;
       shift += VlqConstant.BASE_SHIFT;
     }
     values.push(fromVlqSigned(result));
@@ -135,20 +163,31 @@ export function decodeVlqSegment(segment: string): number[] {
   return values;
 }
 
+/**
+ * Decode a single VLQ-encoded segment string into unsigned integers using an
+ * `Int8Array(128)` lookup table.
+ *
+ * @param segment - Raw Base64-VLQ segment without delimiters.
+ * @returns Decoded unsigned integer fields.
+ */
 export function decodeVlqSegmentUnsigned(segment: string): number[] {
   const values: number[] = [];
+  const len = segment.length;
   let index = 0;
-  while (index < segment.length) {
+  while (index < len) {
     let result = 0;
     let shift = 0;
     let continuation = true;
     while (continuation) {
-      const char = segment.charAt(index);
-      if (!char) throw new Error(`Unexpected end of VLQ segment: "${segment}"`);
+      if (index >= len) throw new Error(`Unexpected end of VLQ segment: "${segment}"`);
+      const code = segment.charCodeAt(index);
       index += 1;
-      const digit = BASE64_DECODE_MAP.get(char);
-      if (digit === undefined)
-        throw new Error(`Invalid VLQ base64 char "${char}" in segment "${segment}"`);
+      const digit = code < 128 ? (BASE64_DECODE_LUT[code] ?? -1) : -1;
+      if (digit < 0) {
+        throw new Error(
+          `Invalid VLQ base64 char "${segment.charAt(index - 1)}" in segment "${segment}"`,
+        );
+      }
       continuation = (digit & VlqConstant.CONTINUATION_BIT) !== 0;
       const digitValue = digit & VlqConstant.BASE_MASK;
       result += digitValue << shift;
@@ -159,66 +198,218 @@ export function decodeVlqSegmentUnsigned(segment: string): number[] {
   return values;
 }
 
+interface RunningMappingState {
+  source: number;
+  originalLine: number;
+  originalColumn: number;
+  name: number;
+}
+
+function mappingValidationError(
+  mappings: string,
+  segStart: number,
+  segEnd: number,
+  lineIndex: number,
+  reason: string,
+): Error {
+  return new Error(
+    `invalid mappings segment "${mappings.slice(segStart, segEnd)}" on generated line ${lineIndex + 1}: ${reason}`,
+  );
+}
+
+/**
+ * Decode one delimiter-terminated VLQ segment at `segStart` directly into the
+ * reusable `fields` scratch buffer with zero substring or array allocations.
+ */
+export function decodeSegmentAtCursor(
+  mappings: string,
+  segStart: number,
+  len: number,
+  fields: Float64Array,
+): { end: number; count: number } {
+  let pos = segStart;
+  let count = 0;
+  while (pos < len) {
+    const peek = mappings.charCodeAt(pos);
+    if (peek === CHAR_SEMICOLON || peek === CHAR_COMMA) break;
+
+    let result = 0;
+    let shift = 0;
+    let continuation = true;
+    while (continuation) {
+      if (pos >= len) {
+        throw new Error(`Unexpected end of VLQ segment: "${mappings.slice(segStart, pos)}"`);
+      }
+      const code = mappings.charCodeAt(pos);
+      if (code === CHAR_SEMICOLON || code === CHAR_COMMA) {
+        throw new Error(`Unexpected end of VLQ segment: "${mappings.slice(segStart, pos)}"`);
+      }
+      pos += 1;
+      const digit = code < 128 ? (BASE64_DECODE_LUT[code] ?? -1) : -1;
+      if (digit < 0) {
+        throw new Error(
+          `Invalid VLQ base64 char "${mappings.charAt(pos - 1)}" in segment "${extractSegmentForError(mappings, segStart)}"`,
+        );
+      }
+      continuation = (digit & VlqConstant.CONTINUATION_BIT) !== 0;
+      const digitValue = digit & VlqConstant.BASE_MASK;
+      result += shift < MAX_BITWISE_VLQ_SHIFT ? digitValue << shift : digitValue * 2 ** shift;
+      shift += VlqConstant.BASE_SHIFT;
+    }
+    if (count < 5) {
+      fields[count] = fromVlqSigned(result);
+    }
+    count += 1;
+  }
+  return { end: pos, count };
+}
+
 /**
  * ECMA-426 conformance (tc39/source-map-tests) validation for one decoded segment:
  * absolute positions must never go negative, segment field count must be 1/4/5, and
  * the running deltas are folded into `state`.
  */
-function buildValidatedMapping(
-  segment: string,
+function buildValidatedMappingFromFields(
+  mappings: string,
+  segStart: number,
+  segEnd: number,
   lineIndex: number,
   generatedColumn: number,
-  values: number[],
-  state: { source: number; originalLine: number; originalColumn: number; name: number },
+  fields: Float64Array,
+  fieldCount: number,
+  state: RunningMappingState,
 ): DecodedMapping {
-  const where = (reason: string): Error =>
-    new Error(
-      `invalid mappings segment "${segment}" on generated line ${lineIndex + 1}: ${reason}`,
+  if (generatedColumn < 0) {
+    throw mappingValidationError(
+      mappings,
+      segStart,
+      segEnd,
+      lineIndex,
+      `generated column ${generatedColumn} is negative`,
     );
-  if (generatedColumn < 0) throw where(`generated column ${generatedColumn} is negative`);
-  if (values.length === 2 || values.length === 3) {
-    throw where(`${values.length} fields (must be 1, 4, or 5)`);
   }
-  const mapping: DecodedMapping = { generatedLine: lineIndex + 1, generatedColumn };
-  if (values.length >= 4) {
-    state.source += values[1] ?? 0;
-    state.originalLine += values[2] ?? 0;
-    state.originalColumn += values[3] ?? 0;
-    if (state.source < 0 || state.originalLine < 0 || state.originalColumn < 0) {
-      throw where('negative source/line/column after delta decoding');
-    }
-    mapping.sourceIndex = state.source;
-    mapping.originalLine = state.originalLine + 1;
-    mapping.originalColumn = state.originalColumn;
-    if (values.length >= 5) {
-      state.name += values[4] ?? 0;
-      if (state.name < 0) throw where(`name index ${state.name} is negative`);
-      mapping.nameIndex = state.name;
-    }
+  if (fieldCount === 2 || fieldCount === 3) {
+    throw mappingValidationError(
+      mappings,
+      segStart,
+      segEnd,
+      lineIndex,
+      `${fieldCount} fields (must be 1, 4, or 5)`,
+    );
   }
-  return mapping;
+  const generatedLine = lineIndex + 1;
+  if (fieldCount < 4) {
+    return { generatedLine, generatedColumn };
+  }
+  state.source += fields[1]!;
+  state.originalLine += fields[2]!;
+  state.originalColumn += fields[3]!;
+  if (state.source < 0 || state.originalLine < 0 || state.originalColumn < 0) {
+    throw mappingValidationError(
+      mappings,
+      segStart,
+      segEnd,
+      lineIndex,
+      'negative source/line/column after delta decoding',
+    );
+  }
+  if (fieldCount >= 5) {
+    state.name += fields[4]!;
+    if (state.name < 0) {
+      throw mappingValidationError(
+        mappings,
+        segStart,
+        segEnd,
+        lineIndex,
+        `name index ${state.name} is negative`,
+      );
+    }
+    return {
+      generatedLine,
+      generatedColumn,
+      sourceIndex: state.source,
+      originalLine: state.originalLine + 1,
+      originalColumn: state.originalColumn,
+      nameIndex: state.name,
+    };
+  }
+  return {
+    generatedLine,
+    generatedColumn,
+    sourceIndex: state.source,
+    originalLine: state.originalLine + 1,
+    originalColumn: state.originalColumn,
+  };
 }
 
-export function decodeMappings(mappings: string): DecodedMapping[] {
-  if (!mappings) return [];
+/**
+ * Decode a SourceMap v3 `mappings` string in a single zero-split cursor pass
+ * and return both the decoded segments and the count of non-empty generated lines.
+ *
+ * @param mappings - Raw SourceMap v3 VLQ mappings string.
+ * @returns Decoded mapping list and distinct mapped generated-line count.
+ */
+export function decodeMappingsWithStats(mappings: string): {
+  mappings: DecodedMapping[];
+  mappingsCount: number;
+} {
+  if (!mappings) return { mappings: [], mappingsCount: 0 };
   const decoded: DecodedMapping[] = [];
-  const running = { source: 0, originalLine: 0, originalColumn: 0, name: 0 };
-  const lines = mappings.split(';');
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const line = lines[lineIndex] ?? '';
-    let generatedColumn = 0;
-    if (!line) continue;
-    const segments = line.split(',');
-    for (const segment of segments) {
-      if (!segment) continue;
-      const values = decodeVlqSegment(segment);
-      const generatedDelta = values[0];
-      if (generatedDelta === undefined) continue;
-      generatedColumn += generatedDelta;
-      decoded.push(buildValidatedMapping(segment, lineIndex, generatedColumn, values, running));
+  const running: RunningMappingState = { source: 0, originalLine: 0, originalColumn: 0, name: 0 };
+  const fields = new Float64Array(5);
+  const len = mappings.length;
+  let pos = 0;
+  let lineIndex = 0;
+  let generatedColumn = 0;
+  let lineHasSegment = false;
+  let mappingsCount = 0;
+
+  while (pos < len) {
+    const ch = mappings.charCodeAt(pos);
+    if (ch === CHAR_SEMICOLON) {
+      lineIndex += 1;
+      generatedColumn = 0;
+      lineHasSegment = false;
+      pos += 1;
+      continue;
+    }
+    if (ch === CHAR_COMMA) {
+      pos += 1;
+      continue;
+    }
+    const segStart = pos;
+    const { end, count } = decodeSegmentAtCursor(mappings, segStart, len, fields);
+    pos = end;
+    if (count === 0) continue;
+    generatedColumn += fields[0]!;
+    decoded.push(
+      buildValidatedMappingFromFields(
+        mappings,
+        segStart,
+        end,
+        lineIndex,
+        generatedColumn,
+        fields,
+        count,
+        running,
+      ),
+    );
+    if (!lineHasSegment) {
+      lineHasSegment = true;
+      mappingsCount += 1;
     }
   }
-  return decoded;
+  return { mappings: decoded, mappingsCount };
+}
+
+/**
+ * Decode a SourceMap v3 `mappings` string into validated `DecodedMapping` records.
+ *
+ * @param mappings - Raw SourceMap v3 VLQ mappings string.
+ * @returns Validated list of decoded mappings.
+ */
+export function decodeMappings(mappings: string): DecodedMapping[] {
+  return decodeMappingsWithStats(mappings).mappings;
 }
 
 export function countMappingsStats(mappings: string): {
@@ -230,17 +421,15 @@ export function countMappingsStats(mappings: string): {
   let segmentCount = 0;
   let inNonEmptyLine = false;
   for (let i = 0; i < mappings.length; i++) {
-    const ch = mappings[i];
-    if (ch === ';') {
+    const ch = mappings.charCodeAt(i);
+    if (ch === CHAR_SEMICOLON) {
       if (inNonEmptyLine) mappingsCount++;
       inNonEmptyLine = false;
-    } else if (ch === ',') {
+    } else if (ch === CHAR_COMMA) {
       segmentCount++;
-    } else {
-      if (!inNonEmptyLine) {
-        inNonEmptyLine = true;
-        segmentCount++;
-      }
+    } else if (!inNonEmptyLine) {
+      inNonEmptyLine = true;
+      segmentCount++;
     }
   }
   if (inNonEmptyLine) mappingsCount++;
