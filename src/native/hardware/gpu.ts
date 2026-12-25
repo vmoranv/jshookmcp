@@ -1,6 +1,6 @@
 import type { LibraryHandle } from 'koffi';
 import { requireKoffi } from '@native/koffi-loader';
-import type { GpuAdapter } from '@modules/hardware/types';
+import type { GpuAdapter } from './types';
 
 const IID_IDXGIFACTORY1 = '770aae78-f26f-4dba-a829-253c83d1b387';
 const DXGI_ADAPTER_FLAG_SOFTWARE = 2;
