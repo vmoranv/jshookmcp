@@ -18,6 +18,44 @@ function logTrackedProcessError(err: unknown): void {
 class ProcessRegistrySingleton {
   private processes = new Set<TrackedProcess>();
   private errorHandlers = new WeakSet<TrackedProcess>();
+  private namedPools = new Map<string, number>();
+
+  /**
+   * Record an instantiated named worker pool so shutdown can dispose only
+   * pools that were actually created without dynamically importing unloaded
+   * worker modules.
+   *
+   * @param name - Logical worker pool name (e.g. `webcrack`, `heap-parse`).
+   */
+  registerNamedPool(name: string): void {
+    if (!name) return;
+    this.namedPools.set(name, (this.namedPools.get(name) ?? 0) + 1);
+  }
+
+  /**
+   * Decrement the active count for a named worker pool upon disposal.
+   *
+   * @param name - Logical worker pool name to unregister.
+   */
+  unregisterNamedPool(name: string): void {
+    const count = this.namedPools.get(name);
+    if (!count) return;
+    if (count <= 1) {
+      this.namedPools.delete(name);
+    } else {
+      this.namedPools.set(name, count - 1);
+    }
+  }
+
+  /**
+   * Check whether at least one active worker pool with the given name exists.
+   *
+   * @param name - Logical worker pool name to query.
+   * @returns True when a pool with `name` is currently instantiated and open.
+   */
+  hasNamedPool(name: string): boolean {
+    return (this.namedPools.get(name) ?? 0) > 0;
+  }
 
   /**
    * Register a ChildProcess or Worker for automatic cleanup on shutdown,
