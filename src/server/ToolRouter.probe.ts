@@ -3,6 +3,7 @@
  */
 import type { Tool } from '@modelcontextprotocol/server';
 import type { MCPServerContext } from '@server/MCPServer.context';
+import { onRegistryInvalidate } from '@server/registry/state';
 import { allTools, getToolDomain } from '@server/registry/views';
 import { normalizeToolName } from '@server/MCPServer.search.validation';
 import { getLoadedSearchCatalog } from '@server/registry/SearchCatalog';
@@ -18,6 +19,10 @@ export interface RoutingState {
 // ── Lazy Tool Index ──
 
 let allToolsByNameCache: Map<string, Tool> | null = null;
+
+onRegistryInvalidate(() => {
+  allToolsByNameCache = null;
+});
 
 function getAllToolsByName(): Map<string, Tool> {
   const loadedCatalog = getLoadedSearchCatalog();
