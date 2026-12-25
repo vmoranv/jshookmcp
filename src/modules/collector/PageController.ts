@@ -22,7 +22,7 @@ import type { BrowserTargetInfo } from '@modules/browser/BrowserTargetSessionMan
 import {
   toChromeCompatibleWaitUntil,
   type PageNavigationWaitUntil,
-} from '@modules/browser/navigation-wait-until';
+} from '@modules/cdp/navigation-wait-until';
 import {
   PageStorageController,
   type CookieReadOptions,

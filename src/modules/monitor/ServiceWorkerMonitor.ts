@@ -9,12 +9,12 @@
  */
 
 import { ToolError } from '@errors/ToolError';
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import {
   attachToFlatTarget,
   detachFromFlatTarget,
   type FlatSessionParentLike,
-} from '@modules/browser/flat-target-session';
+} from '@modules/cdp/flat-target-session';
 
 /** Maximum entries retained per worker for console and network buffers. */
 export const SERVICE_WORKER_BUFFER_LIMIT = 500;

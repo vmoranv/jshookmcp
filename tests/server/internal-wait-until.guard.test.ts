@@ -5,6 +5,7 @@ import { relative } from 'node:path';
 
 const ALLOWED_NETWORKIDLE_LEGACY_FILES = new Set([
   'src/modules/browser/navigation-wait-until.ts',
+  'src/modules/cdp/navigation-wait-until.ts',
   'src/modules/collector/playwright-cdp-fallback.ts',
   'src/server/domains/browser/page-navigation-wait-until.ts',
 ]);

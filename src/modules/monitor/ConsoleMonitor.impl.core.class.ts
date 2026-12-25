@@ -1,5 +1,5 @@
 import type { CodeCollector } from '@modules/collector/CodeCollector';
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import { logger } from '@utils/logger';
 import { NetworkMonitor } from '@modules/monitor/NetworkMonitor';
 import { PlaywrightNetworkMonitor } from '@modules/monitor/PlaywrightNetworkMonitor';

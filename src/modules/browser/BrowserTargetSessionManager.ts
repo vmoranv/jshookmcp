@@ -1,5 +1,5 @@
 import type { Browser, CDPSession } from 'rebrowser-puppeteer-core';
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import {
   AUTO_MANAGED_TARGET_TYPES,
   CHILD_SESSION_LOOKUP_DELAY_MS,
@@ -8,6 +8,8 @@ import {
   DEFAULT_PRELOAD_TARGET_TYPES,
   type BrowserTargetInfo,
   type ManagedTargetSessionEntry,
+  type NetworkMonitorFactory,
+  type NetworkMonitorFactoryOptions,
   matchesManagedTargetTypes,
   matchesPersistentScriptTarget,
   matchesTargetFilters,
@@ -22,8 +24,7 @@ import {
   attachToFlatTarget,
   detachFromFlatTarget,
   type FlatSessionParentLike,
-} from '@modules/browser/flat-target-session';
-import { NetworkMonitor } from '@modules/monitor/NetworkMonitor';
+} from '@modules/cdp/flat-target-session';
 import type {
   NetworkActivity,
   NetworkExtraInfoRecord,
@@ -37,7 +38,7 @@ import type {
 import {
   buildFetchInterceptorCode,
   buildXHRInterceptorCode,
-} from '@modules/monitor/NetworkMonitor.interceptors';
+} from '@modules/cdp/network-interceptors';
 import { logger } from '@utils/logger';
 import { ManagedSessionRegistry } from '@modules/browser/BrowserTargetSessionManager.ManagedSessionRegistry';
 import {
@@ -75,8 +76,22 @@ export interface DumpTargetScriptsResult {
   scripts: DumpedTargetScript[];
 }
 
+export type { NetworkMonitorFactory, NetworkMonitorFactoryOptions };
+
+/** Optional dependency injection overrides for `BrowserTargetSessionManager`. */
+export interface BrowserTargetSessionManagerOptions {
+  /** Custom factory for creating per-target network monitors. */
+  networkMonitorFactory?: NetworkMonitorFactory;
+}
+
+const defaultNetworkMonitorFactory: NetworkMonitorFactory = async (session, options) => {
+  const { NetworkMonitor } = await import('@modules/monitor/NetworkMonitor');
+  return new NetworkMonitor(session, options);
+};
+
 export class BrowserTargetSessionManager implements NetworkMonitorLike {
   private readonly getBrowser: () => Browser | null;
+  private readonly networkMonitorFactory: NetworkMonitorFactory;
   private browserSession: CDPSession | null = null;
   /** Single-flight guard for createCDPSession() (concurrent callers share one). */
   private browserSessionPromise?: Promise<CDPSession>;
@@ -97,8 +112,9 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
     targetInfoChanged?: (payload: unknown) => void;
   } = {};
 
-  constructor(getBrowser: () => Browser | null) {
+  constructor(getBrowser: () => Browser | null, options: BrowserTargetSessionManagerOptions = {}) {
     this.getBrowser = getBrowser;
+    this.networkMonitorFactory = options.networkMonitorFactory ?? defaultNetworkMonitorFactory;
   }
 
   async listTargets(filters: TargetFilters = {}): Promise<BrowserTargetInfo[]> {
@@ -678,7 +694,7 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
   }
 
   /** True when this entry's monitor has any record (main or ExtraInfo) for the id. */
-  private entryOwnsRequest(monitor: NetworkMonitor, requestId: string): boolean {
+  private entryOwnsRequest(monitor: NetworkMonitorLike, requestId: string): boolean {
     const activity = monitor.getActivity(requestId);
     if (activity.request || activity.response) {
       return true;
@@ -1229,17 +1245,21 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       return;
     }
 
-    entry.networkMonitor = new NetworkMonitor(entry.session, {
+    const monitor = await this.networkMonitorFactory(entry.session, {
       sessionId: entry.sessionId,
       targetId: entry.targetInfo.targetId,
       targetType: entry.targetInfo.type,
       requestIdPrefix: entry.targetInfo.targetId,
     });
+    if (entry.networkMonitor || !this.aggregatedNetworkEnabled) {
+      return;
+    }
+    entry.networkMonitor = monitor;
     // Replay the opt-in before enable(): NetworkMonitor attaches the ExtraInfo
     // listeners during enable, so setting it afterwards would miss the events
     // fired in between.
     if (this.captureExtraInfoOptIn) {
-      entry.networkMonitor.setCaptureExtraInfo(true);
+      entry.networkMonitor.setCaptureExtraInfo?.(true);
     }
     await entry.networkMonitor.enable();
   }
