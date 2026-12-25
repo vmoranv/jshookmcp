@@ -551,5 +551,43 @@ describe('ToolCallContextGuard', () => {
         expect(guard.isRepeatLoop()).toBe(true);
       });
     });
+
+    it('treats exact ai_hook and hook_preset tools as context-sensitive and suggests valid alternatives', () => {
+      const guard = new ToolCallContextGuard(() => ({
+        getContextMeta: () => meta,
+      }));
+
+      expect(guard.isContextSensitive('ai_hook')).toBe(true);
+      expect(guard.isContextSensitive('hook_preset')).toBe(true);
+      expect(guard.isContextSensitive('ai_hook_nonexistent')).toBe(false);
+      expect(guard.isContextSensitive('hook_preset_nonexistent')).toBe(false);
+
+      guard.recordCall('ai_hook');
+      guard.recordCall('ai_hook');
+      guard.recordCall('ai_hook');
+      const aiHookEnriched = guard.enrichResponse('ai_hook', makeResponse('{"success":true}'));
+      const aiHookParsed = JSON.parse(getText(aiHookEnriched));
+
+      expect(aiHookParsed._tabContext).toEqual(meta);
+      expect(aiHookParsed.repeatWarning.suggestedTools).toEqual([
+        'manage_hooks',
+        'hook_preset',
+        'page_evaluate',
+      ]);
+      expect(aiHookParsed.repeatWarning.suggestedTools).not.toContain('ai_hook_inject');
+
+      guard.recordCall('hook_preset');
+      guard.recordCall('hook_preset');
+      guard.recordCall('hook_preset');
+      const presetEnriched = guard.enrichResponse('hook_preset', makeResponse('{"success":true}'));
+      const presetParsed = JSON.parse(getText(presetEnriched));
+
+      expect(presetParsed._tabContext).toEqual(meta);
+      expect(presetParsed.repeatWarning.suggestedTools).toEqual([
+        'ai_hook',
+        'manage_hooks',
+        'page_evaluate',
+      ]);
+    });
   });
 });
