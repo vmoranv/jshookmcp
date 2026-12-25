@@ -141,4 +141,26 @@ describe('memory manifest platform filtering', () => {
     // E5-A: +3, E5-B: +1, E5-C: +2, E5-D-heap: +3. CE parity: +2 (search_string, pointer_chain autoscan). Mono: +6 (Win32-only). Code injection: +4 (Win32-only). find_references +1. pointer_map +1. assemble +1. Minidump +1. Bookmark +2, antidetection +2 (antidetection + antidetection_check, cross-platform). read_typed +1 (cross-platform).
     expect(linuxManifest.registrations.length).toBe(58);
   });
+
+  it('does not eagerly load or instantiate UnifiedProcessManager when importing the manifest', async () => {
+    const nativeModuleLoaded = vi.fn();
+    const unifiedProcessManagerCtor = vi.fn();
+
+    vi.resetModules();
+    vi.doMock('@server/domains/shared/modules/native', () => {
+      nativeModuleLoaded();
+      return {
+        UnifiedProcessManager: unifiedProcessManagerCtor,
+      };
+    });
+
+    try {
+      const mod = await import('@server/domains/memory/manifest');
+      expect(mod.default.domain).toBe('memory');
+      expect(nativeModuleLoaded).not.toHaveBeenCalled();
+      expect(unifiedProcessManagerCtor).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('@server/domains/shared/modules/native');
+    }
+  });
 });
