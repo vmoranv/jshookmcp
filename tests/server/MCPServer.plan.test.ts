@@ -136,4 +136,59 @@ describe('handlePlan', () => {
     expect(body.replan).toBeNull();
     expect(body.steps.length).toBeGreaterThan(0);
   });
+
+  it('overlays registered extension tools into domain roster, schema lookup, and callCommand', async () => {
+    state.seeds = [{ name: 'plugin_decode_payload', score: 0.95, domain: 'custom-plugin' }];
+    const extCtx = {
+      extensionToolsByName: new Map([
+        [
+          'plugin_decode_payload',
+          {
+            domain: 'custom-plugin',
+            tool: {
+              name: 'plugin_decode_payload',
+              description: 'Decode a custom plugin payload',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  cipherHex: { type: 'string' },
+                },
+                required: ['cipherHex'],
+              },
+            },
+          },
+        ],
+        [
+          'plugin_decode_header',
+          {
+            domain: 'custom-plugin',
+            tool: {
+              name: 'plugin_decode_header',
+              description: 'Decode a custom plugin header',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  rawHeader: { type: 'string' },
+                },
+                required: ['rawHeader'],
+              },
+            },
+          },
+        ],
+      ]),
+    } as unknown as Parameters<typeof handlePlan>[0];
+
+    const body = readBody(await handlePlan(extCtx, { task: 'decode custom plugin payload' }));
+
+    expect(body.success).toBe(true);
+    expect(body.steps[0]!.tool).toBe('plugin_decode_payload');
+    expect(body.steps[0]!.callCommand).toContain('plugin_decode_payload');
+    expect(body.steps[0]!.callCommand).toContain('cipherHex');
+    // Same-domain extension sibling sharing the word "plugin"/"decode" enters the plan roster.
+    const plannedTools = body.steps.map((step) => step.tool);
+    expect(plannedTools).toContain('plugin_decode_header');
+    const siblingStep = body.steps.find((step) => step.tool === 'plugin_decode_header');
+    expect(siblingStep?.callCommand).toContain('rawHeader');
+    expect(body.budget.tokens).toBeGreaterThan(0);
+  });
 });
