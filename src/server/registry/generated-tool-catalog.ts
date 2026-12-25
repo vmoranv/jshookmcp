@@ -17308,6 +17308,10 @@ export const GENERATED_TOOL_CATALOG = [
       inputSchema: {
         type: 'object',
         properties: {
+          code: {
+            type: 'string',
+            description: 'JavaScript source code containing the obfuscated identifiers',
+          },
           identifiers: {
             type: 'array',
             items: {
