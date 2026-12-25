@@ -1,4 +1,5 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { access, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SkillFileEntry, SkillFiles } from '@modelcontextprotocol/server/ext/skills';
 import { nodeSkillFiles } from '@modelcontextprotocol/server/ext/skills/node';
@@ -18,33 +19,52 @@ import { logger } from '@utils/logger';
  * single catalog through this adapter).
  */
 export function multiRootSkillFiles(skillsDirs: string[]): SkillFiles {
-  // Lazily built: skill name -> owning directory (first root wins).
-  let ownerIndex: Map<string, number> | null = null;
+  // Lazily built once (single-flight): skill name -> owning directory (first root wins),
+  // alongside the set of roots that actually existed during the scan so list('')
+  // avoids redundant sync existsSync() checks.
+  let indexPromise: Promise<{ ownerIndex: Map<string, number>; existingDirs: Set<number> }> | null =
+    null;
 
-  const buildIndex = (): Map<string, number> => {
-    if (ownerIndex) return ownerIndex;
-    ownerIndex = new Map<string, number>();
-    for (const [index, dir] of skillsDirs.entries()) {
-      if (!existsSync(dir)) continue;
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const previous = ownerIndex.get(entry.name);
-        if (previous !== undefined) {
-          logger.warn(
-            `[skills] duplicate skill "${entry.name}" in ${dir} ignored — first definition from ${skillsDirs[previous]} wins`,
-          );
-          continue;
+  const getIndex = (): Promise<{ ownerIndex: Map<string, number>; existingDirs: Set<number> }> => {
+    if (indexPromise) return indexPromise;
+    indexPromise = (async () => {
+      const scanResults = await Promise.all(
+        skillsDirs.map(async (dir, index) => {
+          try {
+            const entries = await readdir(dir, { withFileTypes: true });
+            return { index, dir, entries };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const ownerIndex = new Map<string, number>();
+      const existingDirs = new Set<number>();
+      for (const result of scanResults) {
+        if (!result) continue;
+        existingDirs.add(result.index);
+        for (const entry of result.entries) {
+          if (!entry.isDirectory()) continue;
+          const previous = ownerIndex.get(entry.name);
+          if (previous !== undefined) {
+            logger.warn(
+              `[skills] duplicate skill "${entry.name}" in ${result.dir} ignored — first definition from ${skillsDirs[previous]} wins`,
+            );
+            continue;
+          }
+          ownerIndex.set(entry.name, result.index);
         }
-        ownerIndex.set(entry.name, index);
       }
-    }
-    return ownerIndex;
+      return { ownerIndex, existingDirs };
+    })();
+    return indexPromise;
   };
 
-  const ownerOf = (path: string): SkillFiles | null => {
+  const ownerOf = async (path: string): Promise<SkillFiles | null> => {
     const skillName = path.split('/', 1)[0];
     if (skillName === undefined || skillName === '') return null;
-    const index = buildIndex().get(skillName);
+    const { ownerIndex } = await getIndex();
+    const index = ownerIndex.get(skillName);
     if (index === undefined) return null;
     return nodeSkillFiles(skillsDirs[index]!);
   };
@@ -55,21 +75,24 @@ export function multiRootSkillFiles(skillsDirs: string[]): SkillFiles {
         // Aggregate the roots' native top-level entries (files included, so
         // behavior matches a single root), first root wins on name clashes.
         const seen = new Map<string, SkillFileEntry>();
-        buildIndex(); // fire duplicate-skill warnings first
-        for (const dirPath of skillsDirs) {
-          if (!existsSync(dirPath)) continue;
-          for (const entry of await nodeSkillFiles(dirPath).list('')) {
+        const { existingDirs } = await getIndex(); // fire duplicate-skill warnings first
+        const presentDirs = skillsDirs.filter((_, index) => existingDirs.has(index));
+        const listings = await Promise.all(
+          presentDirs.map((dirPath) => nodeSkillFiles(dirPath).list('')),
+        );
+        for (const entries of listings) {
+          for (const entry of entries) {
             if (!seen.has(entry.name)) seen.set(entry.name, entry);
           }
         }
         return [...seen.values()];
       }
-      const delegate = ownerOf(dir);
+      const delegate = await ownerOf(dir);
       if (!delegate) return [];
       return delegate.list(dir);
     },
     async read(path) {
-      const delegate = ownerOf(path);
+      const delegate = await ownerOf(path);
       if (!delegate) {
         throw new TypeError(`no skill owns path "${path}"`);
       }
@@ -96,4 +119,25 @@ export function resolvePluginRoots(): string[] {
  */
 export function collectPluginSkillDirs(pluginRoots: string[] = resolvePluginRoots()): string[] {
   return pluginRoots.map((root) => join(root, 'skills')).filter((dir) => existsSync(dir));
+}
+
+/**
+ * Async counterpart of {@link collectPluginSkillDirs} used on the server
+ * startup path so constructor-triggered skill loading performs zero sync FS I/O.
+ */
+export async function collectPluginSkillDirsAsync(
+  pluginRoots: string[] = resolvePluginRoots(),
+): Promise<string[]> {
+  const candidates = pluginRoots.map((root) => join(root, 'skills'));
+  const checks = await Promise.all(
+    candidates.map(async (dir) => {
+      try {
+        await access(dir);
+        return dir;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return checks.filter((dir): dir is string => dir !== null);
 }

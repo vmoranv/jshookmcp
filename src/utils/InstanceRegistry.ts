@@ -64,7 +64,9 @@ function registrationLockTimeoutMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 5_000;
 }
 
-async function withRegistrationLock<T>(callback: () => Promise<T>): Promise<T> {
+async function withRegistrationLock<T>(
+  callback: (lockAcquired: boolean) => Promise<T>,
+): Promise<T> {
   await mkdir(instancesDir(), { recursive: true });
   const deadline = Date.now() + registrationLockTimeoutMs();
 
@@ -86,7 +88,7 @@ async function withRegistrationLock<T>(callback: () => Promise<T>): Promise<T> {
             error instanceof Error ? error.message : String(error)
           }) — registering without it`,
         );
-        return await callback();
+        return await callback(false);
       }
 
       try {
@@ -126,14 +128,14 @@ async function withRegistrationLock<T>(callback: () => Promise<T>): Promise<T> {
         logger.warn(
           '[instances] timed out waiting for the instance registration lock — registering without it',
         );
-        return await callback();
+        return await callback(false);
       }
       await delay(25);
     }
   }
 
   try {
-    return await callback();
+    return await callback(true);
   } finally {
     // Best-effort release: on Windows a concurrent scanner can hold the dir
     // (EBUSY/EPERM). Swallowing this leaves the lock to the 30s stale
@@ -175,30 +177,35 @@ async function readRecord(filePath: string): Promise<InstanceRecord | null> {
 }
 
 export async function listLiveInstances(selfPid = process.pid): Promise<InstanceRecord[]> {
+  const dir = instancesDir();
   let names: string[];
   try {
-    names = await readdir(instancesDir());
+    names = await readdir(dir);
   } catch {
     return [];
   }
 
-  const live: InstanceRecord[] = [];
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue;
-    const filePath = resolve(instancesDir(), name);
-    const record = await readRecord(filePath);
-    if (!record) {
-      await unlink(filePath).catch(() => undefined);
-      continue;
-    }
-    if (record.pid === selfPid) continue;
-    if (!isProcessAlive(record.pid)) {
-      await unlink(filePath).catch(() => undefined);
-      continue;
-    }
-    live.push(record);
-  }
-  return live;
+  const jsonNames = names.filter((name) => name.endsWith('.json'));
+  if (jsonNames.length === 0) return [];
+
+  const records = await Promise.all(
+    jsonNames.map(async (name): Promise<InstanceRecord | null> => {
+      const filePath = resolve(dir, name);
+      const record = await readRecord(filePath);
+      if (!record) {
+        await unlink(filePath).catch(() => undefined);
+        return null;
+      }
+      if (record.pid === selfPid) return null;
+      if (!isProcessAlive(record.pid)) {
+        await unlink(filePath).catch(() => undefined);
+        return null;
+      }
+      return record;
+    }),
+  );
+
+  return records.filter((record): record is InstanceRecord => record !== null);
 }
 
 function formatRssMb(): string {
@@ -217,7 +224,7 @@ export async function registerServerInstance(options?: {
     profile: options?.profile ?? readEnvString('MCP_TOOL_PROFILE', 'search', { trim: true }),
     argv0: process.argv[1] ?? process.argv0 ?? 'jshook',
   };
-  return withRegistrationLock(async () => {
+  return withRegistrationLock(async (lockAcquired) => {
     const peers = await listLiveInstances(self.pid);
     const liveCount = peers.length + 1;
 
@@ -241,12 +248,13 @@ export async function registerServerInstance(options?: {
       );
     }
 
-    // Post-registration re-check: closes the check-then-act race window where
-    // concurrent registrations all pass the pre-check above and collectively
-    // exceed the cap. Roll our own record back when the cap is exceeded.
-    const postPeers = await listLiveInstances(self.pid);
+    // When the registration lock is held exclusively, no concurrent writer can
+    // slip in between the pre-check and writeFile, so skip the redundant second
+    // directory scan. Only re-check on the unlocked fail-open path to close the
+    // TOCTOU race window and roll back our record when the cap is exceeded.
+    const postPeers = lockAcquired ? peers : await listLiveInstances(self.pid);
     const postLiveCount = postPeers.length + 1;
-    if (JSHOOK_MAX_INSTANCES > 0 && postLiveCount > JSHOOK_MAX_INSTANCES) {
+    if (!lockAcquired && JSHOOK_MAX_INSTANCES > 0 && postLiveCount > JSHOOK_MAX_INSTANCES) {
       await unregisterServerInstance(self.pid).catch(() => undefined);
       const peerSummary = postPeers
         .map((peer) => `${peer.pid}(${peer.profile}/${peer.transport})`)
