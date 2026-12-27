@@ -1,6 +1,7 @@
 import type { ConsoleMonitor } from '@server/domains/shared/modules/collector';
 import type { DetailedDataManager } from '@utils/DetailedDataManager';
 import type { ConsoleMessage } from '@modules/monitor/ConsoleMonitor';
+import { PAGE_EVAL_MAX_SIZE_BYTES } from '@src/constants/browser';
 import { argString, argNumber, argBool, argStringArray } from '@server/domains/shared/parse-args';
 import { handleSafe } from '@server/domains/shared/ResponseBuilder';
 import type { ToolResponse } from '@server/domains/shared/ResponseBuilder';
@@ -137,7 +138,7 @@ export class ConsoleHandlers {
   async handleConsoleExecute(args: Record<string, unknown>): Promise<ToolResponse> {
     return handleSafe(async () => {
       const expression = argString(args, 'expression', '');
-      const maxSize = argNumber(args, 'maxSize', 10485760);
+      const maxSize = argNumber(args, 'maxSize', PAGE_EVAL_MAX_SIZE_BYTES);
       const stripBase64 = argBool(args, 'stripBase64', false);
 
       if (!expression.trim()) throw new Error('expression is required');

@@ -165,13 +165,6 @@ export const browserRuntimeTools: Tool[] = [
   tool('browser_list_cdp_targets', (t) =>
     t
       .desc('List CDP targets with optional type/URL/title filters.')
-      .string('browserURL', 'Browser URL')
-      .string('wsEndpoint', 'WebSocket endpoint')
-      .boolean('autoConnect', 'Auto-detect local Chrome debug WebSocket', { default: false })
-      .enum('channel', ['stable', 'beta', 'dev', 'canary'], 'Chrome channel', {
-        default: 'stable',
-      })
-      .string('userDataDir', 'Chrome profile directory')
       .string('type', 'Target type filter')
       .array('types', { type: 'string' }, 'Target types to include')
       .string('targetId', 'Exact targetId filter')

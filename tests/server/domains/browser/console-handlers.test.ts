@@ -103,4 +103,16 @@ describe('ConsoleHandlers', () => {
     expect(body.success).toBe(false);
     expect(body.message).toContain('execution failed');
   });
+
+  it('defaults console_execute maxSize to PAGE_EVAL_MAX_SIZE_BYTES (50KB) instead of 10MB', async () => {
+    const oversized = 'a'.repeat(60 * 1024);
+    consoleMonitor.execute.mockResolvedValue(oversized);
+
+    const body = parseJson<Record<string, unknown>>(
+      await handlers.handleConsoleExecute({ expression: 'bigString' }),
+    );
+
+    expect(body.success).toBe(true);
+    expect(detailedDataManager.smartHandle).toHaveBeenCalledWith(oversized, 51200);
+  });
 });

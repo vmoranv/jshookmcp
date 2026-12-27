@@ -210,6 +210,21 @@ describe('browser tool definitions', () => {
       expect(schema.properties).toHaveProperty('mainWorldEval');
     });
 
+    it('browser_list_cdp_targets omits unused connection parameters', async () => {
+      const tool = getToolByName(browserRuntimeTools, 'browser_list_cdp_targets');
+      const schema = getInputSchema(tool);
+      for (const removed of ['browserURL', 'wsEndpoint', 'autoConnect', 'channel', 'userDataDir']) {
+        expect(schema.properties).not.toHaveProperty(removed);
+      }
+      expect(schema.properties).toHaveProperty('type');
+      expect(schema.properties).toHaveProperty('types');
+      expect(schema.properties).toHaveProperty('targetId');
+      expect(schema.properties).toHaveProperty('urlPattern');
+      expect(schema.properties).toHaveProperty('titlePattern');
+      expect(schema.properties).toHaveProperty('attachedOnly');
+      expect(schema.properties).toHaveProperty('discoverOOPIF');
+    });
+
     it('browser_attach has browserURL and wsEndpoint properties', async () => {
       const tool = getToolByName(browserRuntimeTools, 'browser_attach');
       const schema = getInputSchema(tool);
@@ -360,6 +375,13 @@ describe('browser tool definitions', () => {
     it('page_wait_for_selector requires selector', async () => {
       const tool = getToolByName(browserPageCoreTools, 'page_wait_for_selector');
       expect(getInputSchema(tool).required).toContain('selector');
+    });
+
+    it('get_script_source defaults preview to true matching handler contract', async () => {
+      const tool = getToolByName(browserPageCoreTools, 'get_script_source');
+      const preview = getSchemaProperty<Record<string, unknown>>(tool, 'preview');
+      expect(preview.type).toBe('boolean');
+      expect(preview.default).toBe(true);
     });
   });
 

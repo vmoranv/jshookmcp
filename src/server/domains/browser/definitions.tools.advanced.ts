@@ -90,7 +90,7 @@ export const advancedBrowserToolDefinitions: Tool[] = [
       })
       .string(
         'urlPattern',
-        'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock.',
+        'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock. A non-empty pattern without an action adds a rule for compatibility.',
       )
       .string('reason', 'Reason for blocking (shown in results)')
       .openWorld(),
