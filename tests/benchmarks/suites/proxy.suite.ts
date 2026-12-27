@@ -39,7 +39,18 @@ const OWNER = 'bench-owner';
 
 /** Overwrite private handler fields (reflection) — mirrors the proxy unit tests. */
 function seed(handlers: ProxyHandlers, state: Record<string, unknown>): void {
-  Object.assign(handlers as unknown as Record<string, unknown>, state);
+  const { captureBuffer, ...rest } = state;
+  Object.assign(handlers as unknown as Record<string, unknown>, rest);
+  if (Array.isArray(captureBuffer)) {
+    const internal = handlers as unknown as {
+      clearCaptures: () => void;
+      appendCapture: (entry: Record<string, unknown>) => void;
+    };
+    internal.clearCaptures();
+    for (const entry of captureBuffer) {
+      internal.appendCapture(entry as Record<string, unknown>);
+    }
+  }
 }
 
 const CA_FIXTURE = `-----BEGIN CERTIFICATE-----\nYmpob29rbWNwLWJlbmNoLWNhLWZpeHR1cmU=\n-----END CERTIFICATE-----\n`;
