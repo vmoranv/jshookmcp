@@ -4172,29 +4172,6 @@ export const GENERATED_TOOL_CATALOG = [
       inputSchema: {
         type: 'object',
         properties: {
-          browserURL: {
-            type: 'string',
-            description: 'Browser URL',
-          },
-          wsEndpoint: {
-            type: 'string',
-            description: 'WebSocket endpoint',
-          },
-          autoConnect: {
-            type: 'boolean',
-            description: 'Auto-detect local Chrome debug WebSocket',
-            default: false,
-          },
-          channel: {
-            type: 'string',
-            enum: ['stable', 'beta', 'dev', 'canary'],
-            description: 'Chrome channel',
-            default: 'stable',
-          },
-          userDataDir: {
-            type: 'string',
-            description: 'Chrome profile directory',
-          },
           type: {
             type: 'string',
             description: 'Target type filter',
@@ -13848,7 +13825,7 @@ export const GENERATED_TOOL_CATALOG = [
           preview: {
             type: 'boolean',
             description: 'Preview only (first N lines + metadata)',
-            default: false,
+            default: true,
           },
           maxLines: {
             type: 'number',
@@ -25468,13 +25445,13 @@ export const GENERATED_TOOL_CATALOG = [
           action: {
             type: 'string',
             enum: ['add', 'block', 'remove', 'unblock', 'list', 'clear'],
-            description: 'Action',
-            default: 'list',
+            description:
+              'Defaults to list without a URL pattern, or add with a non-empty URL pattern.',
           },
           urlPattern: {
             type: 'string',
             description:
-              'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock.',
+              'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock. A non-empty pattern without an action adds a rule for compatibility.',
           },
           reason: {
             type: 'string',

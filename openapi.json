@@ -2369,21 +2369,6 @@
             "description": "Only attached targets",
             "type": "boolean"
           },
-          "autoConnect": {
-            "default": false,
-            "description": "Auto-detect local Chrome debug WebSocket",
-            "type": "boolean"
-          },
-          "browserURL": {
-            "description": "Browser URL",
-            "type": "string"
-          },
-          "channel": {
-            "default": "stable",
-            "description": "Chrome channel",
-            "enum": ["stable", "beta", "dev", "canary"],
-            "type": "string"
-          },
           "discoverOOPIF": {
             "default": true,
             "description": "Auto-discover cross-origin iframes",
@@ -2410,14 +2395,6 @@
           },
           "urlPattern": {
             "description": "URL substring filter",
-            "type": "string"
-          },
-          "userDataDir": {
-            "description": "Chrome profile directory",
-            "type": "string"
-          },
-          "wsEndpoint": {
-            "description": "WebSocket endpoint",
             "type": "string"
           }
         },
@@ -3133,7 +3110,7 @@
             "type": "number"
           },
           "preview": {
-            "default": false,
+            "default": true,
             "description": "Preview only (first N lines + metadata)",
             "type": "boolean"
           },
@@ -3378,8 +3355,7 @@
       "browser_page_block_script": {
         "properties": {
           "action": {
-            "default": "list",
-            "description": "Action",
+            "description": "Defaults to list without a URL pattern, or add with a non-empty URL pattern.",
             "enum": ["add", "block", "remove", "unblock", "list", "clear"],
             "type": "string"
           },
@@ -3388,7 +3364,7 @@
             "type": "string"
           },
           "urlPattern": {
-            "description": "URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock.",
+            "description": "URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock. A non-empty pattern without an action adds a rule for compatibility.",
             "type": "string"
           }
         },

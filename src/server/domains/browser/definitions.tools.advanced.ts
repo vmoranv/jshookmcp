@@ -85,12 +85,14 @@ export const advancedBrowserToolDefinitions: Tool[] = [
         'Manage script blocking rules by URL pattern. Blocked scripts are prevented from loading/executing. ' +
           'Actions: add/block (add a rule), remove/unblock (remove a rule), list (show all rules), clear (remove all).',
       )
-      .enum('action', ['add', 'block', 'remove', 'unblock', 'list', 'clear'], 'Action', {
-        default: 'list',
-      })
+      .enum(
+        'action',
+        ['add', 'block', 'remove', 'unblock', 'list', 'clear'],
+        'Defaults to list without a URL pattern, or add with a non-empty URL pattern.',
+      )
       .string(
         'urlPattern',
-        'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock.',
+        'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock. A non-empty pattern without an action adds a rule for compatibility.',
       )
       .string('reason', 'Reason for blocking (shown in results)')
       .openWorld(),
