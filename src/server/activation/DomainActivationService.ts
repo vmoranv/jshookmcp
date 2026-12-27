@@ -142,20 +142,20 @@ export function validateActivationDomain(ctx: MCPServerContext, domain: string):
 
 // Admission measures a context-wide budget before mutating the active set.
 // Serialize that interval only, never external list notifications or event listeners.
-const pendingMutations = new WeakMap<MCPServerContext, Promise<void>>();
+const pendingMutations = new WeakMap<MCPServerContext, Promise<undefined>>();
 
 async function withActivationMutation<T>(
   ctx: MCPServerContext,
   mutate: () => Promise<T>,
 ): Promise<T> {
   const previous = pendingMutations.get(ctx);
-  const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise, resolve } = Promise.withResolvers<undefined>();
   pendingMutations.set(ctx, promise);
   try {
     if (previous) await previous;
     return await mutate();
   } finally {
-    resolve();
+    resolve(undefined);
     if (pendingMutations.get(ctx) === promise) pendingMutations.delete(ctx);
   }
 }
