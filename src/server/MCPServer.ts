@@ -504,7 +504,7 @@ export class MCPServer implements MCPServerContext {
     this.circuitBreaker.onChange((event, toolName, sessionId) => {
       if (sessionId !== DEFAULT_CIRCUIT_BREAKER_SESSION) {
         logger.info(
-          `CircuitBreaker: session "${sessionId}" ${event} "${toolName}" (isolated; global handlers preserved)`,
+          `CircuitBreaker: isolated session ${event} "${toolName}" (global handlers preserved)`,
         );
         return;
       }
