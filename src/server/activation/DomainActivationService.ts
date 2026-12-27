@@ -140,6 +140,26 @@ export function validateActivationDomain(ctx: MCPServerContext, domain: string):
   return null;
 }
 
+// Admission measures a context-wide budget before mutating the active set.
+// Serialize that interval only, never external list notifications or event listeners.
+const pendingMutations = new WeakMap<MCPServerContext, Promise<void>>();
+
+async function withActivationMutation<T>(
+  ctx: MCPServerContext,
+  mutate: () => Promise<T>,
+): Promise<T> {
+  const previous = pendingMutations.get(ctx);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  pendingMutations.set(ctx, promise);
+  try {
+    if (previous) await previous;
+    return await mutate();
+  } finally {
+    resolve();
+    if (pendingMutations.get(ctx) === promise) pendingMutations.delete(ctx);
+  }
+}
+
 /**
  * Activate (register or warm) all tools in a domain, start TTL tracking, and
  * emit canonical EventBus activation events.
@@ -173,6 +193,19 @@ export async function activateDomain(
   const ttlMinutes =
     typeof request.ttlMinutes === 'number' ? request.ttlMinutes : ACTIVATION_TTL_MINUTES;
 
+  const { batch, result } = await withActivationMutation(ctx, () =>
+    applyDomainActivation(ctx, domain, ttlMinutes, cause),
+  );
+  await notifyDomainActivation(ctx, domain, ttlMinutes, cause, batch);
+  return result;
+}
+
+async function applyDomainActivation(
+  ctx: MCPServerContext,
+  domain: string,
+  ttlMinutes: number,
+  cause: ToolListMutationReason,
+): Promise<{ batch: DomainActivationBatch; result: DomainActivationCompletedResult }> {
   const domainTools = collectDomainTools(ctx, domain);
   const activeNames = getActiveToolNames(ctx);
   const mutation = decideToolListMutation(ctx);
@@ -195,9 +228,6 @@ export async function activateDomain(
   };
   const budget = await createActivationBudgetTracker(ctx);
 
-  // Real activation: the domain is now (or already was) enabled.
-  ctx.enabledDomains.add(domain);
-
   // Tools owned by this domain must survive LRU eviction while it activates.
   const protectedNames = new Set(domainTools.map((t) => t.name));
 
@@ -215,9 +245,10 @@ export async function activateDomain(
     );
   }
 
-  await finalizeDomainActivationSideEffects(ctx, domain, ttlMinutes, cause, batch);
+  if (alreadyCovered > 0 || batch.activated.length > 0) ctx.enabledDomains.add(domain);
+  trackDomainActivation(ctx, domain, ttlMinutes, batch);
 
-  return buildDomainActivationCompletedResult(
+  const result = buildDomainActivationCompletedResult(
     domain,
     ttlMinutes,
     domainTools,
@@ -226,6 +257,7 @@ export async function activateDomain(
     mutation,
     batch,
   );
+  return { batch, result };
 }
 
 interface DomainActivationBatch {
@@ -305,24 +337,36 @@ async function activateSingleDomainTool(
   batch.activated.push(toolDef.name);
 }
 
-async function finalizeDomainActivationSideEffects(
+function trackDomainActivation(
+  ctx: MCPServerContext,
+  domain: string,
+  ttlMinutes: number,
+  batch: DomainActivationBatch,
+): void {
+  const dispatchable = [...batch.registered, ...batch.warmed].filter(
+    (name) => ctx.activatedToolNames.has(name) || isWarmedTool(ctx, name),
+  );
+  if (dispatchable.length === 0) return;
+  wireDispatchHandlers(ctx, dispatchable);
+
+  // Replacing the timer must not orphan tools from a previous partial batch.
+  // Do not take ownership of permanent/base tools or revive retired entries.
+  const tracked = new Set(dispatchable);
+  for (const name of ctx.domainTtlEntries?.get(domain)?.toolNames ?? []) {
+    if (ctx.activatedToolNames.has(name) || isWarmedTool(ctx, name)) tracked.add(name);
+  }
+  const names = [...tracked];
+  startDomainTtl(ctx, domain, ttlMinutes, names);
+  getRuntimeState(ctx)?.setPendingDomainActivation(domain, ttlMinutes, names);
+}
+
+async function notifyDomainActivation(
   ctx: MCPServerContext,
   domain: string,
   ttlMinutes: number,
   cause: ToolListMutationReason,
   batch: DomainActivationBatch,
 ): Promise<void> {
-  // Everything that became dispatchable, whether exposed or only warmed.
-  const dispatchable = [...batch.registered, ...batch.warmed].filter(
-    (name) => ctx.activatedToolNames.has(name) || isWarmedTool(ctx, name),
-  );
-
-  if (dispatchable.length > 0) {
-    wireDispatchHandlers(ctx, dispatchable);
-    startDomainTtl(ctx, domain, ttlMinutes, dispatchable);
-    getRuntimeState(ctx)?.setPendingDomainActivation(domain, ttlMinutes, dispatchable);
-  }
-
   // Only a real registration changes `tools/list` (and the host prompt cache).
   if (batch.registered.length > 0) {
     try {
@@ -513,7 +557,8 @@ function wireDispatchHandlers(ctx: MCPServerContext, dispatchable: readonly stri
   }
   for (const name of dispatchable) {
     const record = ctx.extensionToolsByName.get(name);
-    if (record?.handler) {
+    // registerExtensionToolCore already wired registered extensions.
+    if (record?.handler && !ctx.activatedToolNames.has(name)) {
       ctx.router.addHandlers({
         [name]: record.handler as Parameters<typeof ctx.router.addHandlers>[0][string],
       });

@@ -26,7 +26,12 @@ export interface AutoPruneConfig {
 }
 
 /** Return value of an auto-prune callback: `false` suppresses `activation:domain_pruned`. */
-export type AutoPruneCallbackResult = boolean | number | void | Promise<boolean | void>;
+export type AutoPruneCallbackResult =
+  | boolean
+  | number
+  | undefined
+  | Promise<boolean | undefined>
+  | Promise<void>;
 
 export class AutoPruner {
   /** Per-domain last activity timestamp. */

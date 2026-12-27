@@ -420,6 +420,7 @@ describe('MCPServer.search.handlers.domain', () => {
       activated: 0,
       skipped: [{ tool: 'page_navigate', reason: 'budget' }],
     });
+    expect(ctx.enabledDomains.has('browser')).toBe(false);
     expect(response.nextAction).toContain('Nothing could be activated');
     expect(response.nextAction).toContain('call_tool');
     expect(ctx.registerSingleTool).not.toHaveBeenCalled();
@@ -490,6 +491,91 @@ describe('MCPServer.search.handlers.domain', () => {
         domain: 'browser',
       }),
     );
+  });
+
+  it('keeps previously timed tools when extending a partially activated domain', async () => {
+    const ctx = createCtx({
+      activatedToolNames: new Set(['page_navigate']),
+      domainTtlEntries: new Map([
+        ['browser', { toolNames: new Set(['page_navigate', 'removed_tool']) }],
+      ]),
+      extensionToolsByName: new Map([
+        [
+          'browser_custom',
+          {
+            name: 'browser_custom',
+            domain: 'browser',
+            tool: tool('browser_custom'),
+          },
+        ],
+      ]),
+    });
+    await handleActivateDomain(ctx, { domain: 'browser' });
+    const tracked = state.startDomainTtl.mock.calls[0]?.[3] as Iterable<string>;
+    expect(new Set(tracked)).toEqual(new Set(['page_navigate', 'browser_custom']));
+  });
+
+  it('registers and announces each tool once across overlapping requests', async () => {
+    const emit = vi.fn(async () => undefined);
+    const ctx = createCtx({ eventBus: { emit } });
+    const calls = await Promise.all([
+      handleActivateDomain(ctx, { domain: 'browser' }),
+      handleActivateDomain(ctx, { domain: 'browser' }),
+    ]);
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(1);
+    expect(ctx.server.sendToolListChanged).toHaveBeenCalledTimes(1);
+    expect(
+      calls
+        .map(parseResponse)
+        .map((result) => result.activated)
+        .toSorted(),
+    ).toEqual([0, 1]);
+    expect(calls.map(parseResponse).every((result) => result.status === 'full')).toBe(true);
+  });
+
+  it('releases the activation queue before notifying observers', async () => {
+    const ctx = createCtx();
+    const observed: number[] = [];
+    const observer = vi.fn(async () => {
+      const next = await handleActivateDomain(ctx, { domain: 'browser' });
+      observed.push(parseResponse(next).activated);
+    });
+    ctx.server.sendToolListChanged.mockImplementationOnce(observer);
+    await handleActivateDomain(ctx, { domain: 'browser' });
+    expect(observed).toEqual([0]);
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows the next activation to retry after registration throws', async () => {
+    const ctx = createCtx();
+    ctx.registerSingleTool.mockImplementationOnce(() => {
+      throw new Error('registration failed');
+    });
+    await expect(handleActivateDomain(ctx, { domain: 'browser' })).rejects.toThrow(
+      'registration failed',
+    );
+    const result = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(result).toMatchObject({ success: true, activated: 1 });
+  });
+
+  it('wires a registered extension handler only once', async () => {
+    const handler = vi.fn();
+    const ctx = createCtx({
+      extensionToolsByName: new Map([
+        [
+          'browser_custom',
+          {
+            name: 'browser_custom',
+            domain: 'browser',
+            tool: tool('browser_custom'),
+            handler,
+          },
+        ],
+      ]),
+    });
+    await handleActivateDomain(ctx, { domain: 'browser' });
+    const calls = ctx.router.addHandlers.mock.calls as [Record<string, unknown>][];
+    expect(calls.filter(([handlers]) => handlers.browser_custom === handler)).toHaveLength(1);
   });
 
   it('skips already-warmed tools on repeated warm-only activations', async () => {
