@@ -172,6 +172,18 @@ export function clearDomainTtl(ctx: MCPServerContext, domain: string): void {
   getRuntimeState(ctx)?.clearPendingDomainActivation(domain);
 }
 
+function hasReachableTool(ctx: MCPServerContext, domain: string): boolean {
+  const belongs = (name: string) =>
+    (getToolDomain(name) ?? ctx.extensionToolsByName.get(name)?.domain) === domain;
+  for (const name of ctx.activatedToolNames) {
+    if (belongs(name)) return true;
+  }
+  for (const name of ctx.warmedToolNames ?? []) {
+    if (belongs(name)) return true;
+  }
+  return ctx.selectedTools.some((tool) => belongs(tool.name));
+}
+
 /**
  * Deactivate all tools belonging to a domain on TTL expiry or auto-prune.
  * Removes tools from activated sets, SDK registrations, router handlers, and
@@ -238,33 +250,24 @@ export async function deactivateDomainOnExpiry(
     deactivatedTools.push(name);
   }
 
-  if (deactivatedTools.length > 0) {
-    // Re-evaluate enabled domains
+  // LRU eviction may already have removed the last entry before its timer
+  // fires. Reconcile reachability even when this expiry removed nothing.
+  if (hasReachableTool(ctx, domain)) {
+    ctx.enabledDomains.add(domain);
+  } else {
     ctx.enabledDomains.delete(domain);
-    // Re-add domain if any tool from it is still reachable (base profile, other
-    // activation, or a warm entry created after this TTL entry). Extension
-    // tools are not in the built-in ToolCatalog, so resolve them through the
-    // extension registry before concluding the domain is empty.
-    const resolveDomain = (toolName: string): string | null =>
-      getToolDomain(toolName) ?? ctx.extensionToolsByName.get(toolName)?.domain ?? null;
-    for (const activeName of ctx.activatedToolNames) {
-      if (resolveDomain(activeName) === domain) {
-        ctx.enabledDomains.add(domain);
-        break;
-      }
-    }
-    for (const selectedTool of ctx.selectedTools) {
-      const d = getToolDomain(selectedTool.name);
-      if (d === domain) {
-        ctx.enabledDomains.add(domain);
-        break;
-      }
-    }
-    for (const warmName of ctx.warmedToolNames ?? []) {
-      if (resolveDomain(warmName) === domain) {
-        ctx.enabledDomains.add(domain);
-        break;
-      }
+  }
+
+  if (deactivatedTools.length > 0) {
+    // A list callback can reactivate the same tool before returning.
+    const timestamp = new Date().toISOString();
+    emitBusEvent(ctx.eventBus, 'tool.activation.changed', {
+      action: 'deactivated',
+      toolNames: deactivatedTools,
+      timestamp,
+    });
+    for (const toolName of deactivatedTools) {
+      emitBusEvent(ctx.eventBus, 'tool:deactivated', { toolName, domain, timestamp });
     }
 
     // Only registered tools changed what the host sees; retiring warm handlers
@@ -275,16 +278,6 @@ export async function deactivateDomainOnExpiry(
       } catch (e) {
         logger.warn('sendToolListChanged failed after domain TTL expiry:', e);
       }
-    }
-
-    const timestamp = new Date().toISOString();
-    emitBusEvent(ctx.eventBus, 'tool.activation.changed', {
-      action: 'deactivated',
-      toolNames: deactivatedTools,
-      timestamp,
-    });
-    for (const toolName of deactivatedTools) {
-      emitBusEvent(ctx.eventBus, 'tool:deactivated', { toolName, domain, timestamp });
     }
 
     logger.info(

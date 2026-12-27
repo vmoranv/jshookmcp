@@ -666,6 +666,61 @@ describe('MCPServer.activation.ttl', () => {
       expect(ctx.enabledDomains.has('browser')).toBe(false);
     });
 
+    it('clears a stale domain after its only warm tool was evicted before expiry', async () => {
+      const emit = vi.fn();
+      const ctx = createMockCtx({ eventBus: { emit } as unknown as MCPServerContext['eventBus'] });
+      ctx.enabledDomains.add('browser');
+      noteWarmedTool(ctx, 'page_navigate');
+      startDomainTtl(ctx, 'browser', 10, ['page_navigate']);
+      noteWarmedTool(ctx, 'debugger_pause');
+      noteWarmedTool(ctx, 'debugger_resume');
+      expect(ctx.warmedToolNames?.has('page_navigate')).toBe(false);
+
+      const result = await deactivateDomainOnExpiry(ctx, 'browser');
+
+      expect(ctx.enabledDomains.has('browser')).toBe(false);
+      expect(result.deactivated).toBe(false);
+      expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('keeps a domain with a selected extension tool after a temporary tool expires', async () => {
+      const ctx = createMockCtx();
+      ctx.enabledDomains.add('sample');
+      ctx.selectedTools.push({ name: 'sample_base', inputSchema: { type: 'object' } });
+      ctx.extensionToolsByName.set('sample_base', { domain: 'sample' } as ExtensionToolRecord);
+      noteWarmedTool(ctx, 'sample_temporary');
+      startDomainTtl(ctx, 'sample', 10, ['sample_temporary']);
+
+      await deactivateDomainOnExpiry(ctx, 'sample');
+
+      expect(ctx.enabledDomains.has('sample')).toBe(true);
+    });
+
+    it('announces expiry before a list callback reactivates the same tool', async () => {
+      const emit = vi.fn();
+      const ctx = createMockCtx({ eventBus: { emit } as unknown as MCPServerContext['eventBus'] });
+      ctx.enabledDomains.add('browser');
+      ctx.activatedToolNames.add('page_navigate');
+      startDomainTtl(ctx, 'browser', 10, ['page_navigate']);
+      vi.mocked(ctx.server.sendToolListChanged).mockImplementationOnce(async () => {
+        ctx.activatedToolNames.add('page_navigate');
+        ctx.enabledDomains.add('browser');
+        startDomainTtl(ctx, 'browser', 20, ['page_navigate']);
+        emit('tool:activated', { toolName: 'page_navigate', domain: 'browser' });
+      });
+
+      await deactivateDomainOnExpiry(ctx, 'browser');
+
+      expect(ctx.enabledDomains.has('browser')).toBe(true);
+      expect(ctx.domainTtlEntries.get('browser')?.ttlMs).toBe(20 * 60_000);
+      expect(emit.mock.calls.map(([name]) => name)).toEqual([
+        'tool.activation.changed',
+        'tool:deactivated',
+        'tool:activated',
+      ]);
+    });
+
     it('emits canonical deactivation EventBus events and returns structured result', async () => {
       const emit = vi.fn(async () => undefined);
       const ctx = createMockCtx({ eventBus: { emit } as unknown as MCPServerContext['eventBus'] });
