@@ -1,5 +1,5 @@
 import type { Browser, CDPSession } from 'rebrowser-puppeteer-core';
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import {
   AUTO_MANAGED_TARGET_TYPES,
   CHILD_SESSION_LOOKUP_DELAY_MS,
@@ -8,6 +8,8 @@ import {
   DEFAULT_PRELOAD_TARGET_TYPES,
   type BrowserTargetInfo,
   type ManagedTargetSessionEntry,
+  type NetworkMonitorFactory,
+  type NetworkMonitorFactoryOptions,
   matchesManagedTargetTypes,
   matchesPersistentScriptTarget,
   matchesTargetFilters,
@@ -22,8 +24,7 @@ import {
   attachToFlatTarget,
   detachFromFlatTarget,
   type FlatSessionParentLike,
-} from '@modules/browser/flat-target-session';
-import { NetworkMonitor } from '@modules/monitor/NetworkMonitor';
+} from '@modules/cdp/flat-target-session';
 import type {
   NetworkActivity,
   NetworkExtraInfoRecord,
@@ -37,7 +38,7 @@ import type {
 import {
   buildFetchInterceptorCode,
   buildXHRInterceptorCode,
-} from '@modules/monitor/NetworkMonitor.interceptors';
+} from '@modules/cdp/network-interceptors';
 import { logger } from '@utils/logger';
 import { ManagedSessionRegistry } from '@modules/browser/BrowserTargetSessionManager.ManagedSessionRegistry';
 import {
@@ -75,8 +76,22 @@ export interface DumpTargetScriptsResult {
   scripts: DumpedTargetScript[];
 }
 
+export type { NetworkMonitorFactory, NetworkMonitorFactoryOptions };
+
+/** Optional dependency injection overrides for `BrowserTargetSessionManager`. */
+export interface BrowserTargetSessionManagerOptions {
+  /** Custom factory for creating per-target network monitors. */
+  networkMonitorFactory?: NetworkMonitorFactory;
+}
+
+const defaultNetworkMonitorFactory: NetworkMonitorFactory = async (session, options) => {
+  const { NetworkMonitor } = await import('@modules/monitor/NetworkMonitor');
+  return new NetworkMonitor(session, options);
+};
+
 export class BrowserTargetSessionManager implements NetworkMonitorLike {
   private readonly getBrowser: () => Browser | null;
+  private readonly networkMonitorFactory: NetworkMonitorFactory;
   private browserSession: CDPSession | null = null;
   /** Single-flight guard for createCDPSession() (concurrent callers share one). */
   private browserSessionPromise?: Promise<CDPSession>;
@@ -89,6 +104,7 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
   /** Remembered ExtraInfo opt-in — replayed onto monitors created later. */
   private captureExtraInfoOptIn = false;
   private readonly registry = new ManagedSessionRegistry();
+  private readonly monitorStarts = new WeakMap<ManagedTargetSessionEntry, Promise<void>>();
   private readonly persistentScripts = new Map<string, PersistentScriptEntry>();
   private persistentScriptCounter = 0;
   private browserSessionListeners: {
@@ -97,8 +113,9 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
     targetInfoChanged?: (payload: unknown) => void;
   } = {};
 
-  constructor(getBrowser: () => Browser | null) {
+  constructor(getBrowser: () => Browser | null, options: BrowserTargetSessionManagerOptions = {}) {
     this.getBrowser = getBrowser;
+    this.networkMonitorFactory = options.networkMonitorFactory ?? defaultNetworkMonitorFactory;
   }
 
   async listTargets(filters: TargetFilters = {}): Promise<BrowserTargetInfo[]> {
@@ -678,7 +695,7 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
   }
 
   /** True when this entry's monitor has any record (main or ExtraInfo) for the id. */
-  private entryOwnsRequest(monitor: NetworkMonitor, requestId: string): boolean {
+  private entryOwnsRequest(monitor: NetworkMonitorLike, requestId: string): boolean {
     const activity = monitor.getActivity(requestId);
     if (activity.request || activity.response) {
       return true;
@@ -1229,35 +1246,63 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       return;
     }
 
-    entry.networkMonitor = new NetworkMonitor(entry.session, {
-      sessionId: entry.sessionId,
-      targetId: entry.targetInfo.targetId,
-      targetType: entry.targetInfo.type,
-      requestIdPrefix: entry.targetInfo.targetId,
+    const pending = this.monitorStarts.get(entry);
+    if (pending) return pending;
+
+    // Keep the in-flight work separate so a failed or detached monitor is never published.
+    const start = Promise.resolve().then(async () => {
+      const ownsStart = () =>
+        this.monitorStarts.get(entry) === start &&
+        this.registry.get(entry.sessionId) === entry &&
+        this.aggregatedNetworkEnabled;
+      if (!ownsStart()) return;
+      const monitor = await this.networkMonitorFactory(entry.session, {
+        sessionId: entry.sessionId,
+        targetId: entry.targetInfo.targetId,
+        targetType: entry.targetInfo.type,
+        requestIdPrefix: entry.targetInfo.targetId,
+      });
+      try {
+        if (!ownsStart()) return;
+        const initialOptIn = this.captureExtraInfoOptIn;
+        if (initialOptIn) monitor.setCaptureExtraInfo?.(true);
+        await monitor.enable();
+        if (!ownsStart()) return;
+        if (initialOptIn !== this.captureExtraInfoOptIn) {
+          monitor.setCaptureExtraInfo?.(this.captureExtraInfoOptIn);
+        }
+        entry.networkMonitor = monitor;
+      } finally {
+        if (entry.networkMonitor !== monitor) await this.stopMonitor(entry, monitor);
+      }
     });
-    // Replay the opt-in before enable(): NetworkMonitor attaches the ExtraInfo
-    // listeners during enable, so setting it afterwards would miss the events
-    // fired in between.
-    if (this.captureExtraInfoOptIn) {
-      entry.networkMonitor.setCaptureExtraInfo(true);
+    this.monitorStarts.set(entry, start);
+    try {
+      await start;
+    } finally {
+      if (this.monitorStarts.get(entry) === start) this.monitorStarts.delete(entry);
     }
-    await entry.networkMonitor.enable();
   }
 
   private async disableEntryNetworkMonitor(entry: ManagedTargetSessionEntry): Promise<void> {
-    if (!entry.networkMonitor) {
-      return;
-    }
+    this.monitorStarts.delete(entry);
+    const monitor = entry.networkMonitor;
+    if (!monitor) return;
+    entry.networkMonitor = null;
+    await this.stopMonitor(entry, monitor);
+  }
 
+  private async stopMonitor(
+    entry: ManagedTargetSessionEntry,
+    monitor: NetworkMonitorLike,
+  ): Promise<void> {
     try {
-      await entry.networkMonitor.disable();
+      await monitor.disable();
     } catch (error) {
       logger.debug(
         `[BrowserTargetSessionManager] Failed to disable network monitor for ${entry.targetInfo.targetId}: ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
-    } finally {
-      entry.networkMonitor = null;
     }
   }
 
