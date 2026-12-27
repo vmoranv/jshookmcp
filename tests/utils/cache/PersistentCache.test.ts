@@ -251,6 +251,32 @@ describe('PersistentCache', () => {
   });
 
   describe('getStats', () => {
+    it('counts UTF-8 bytes when upgrading a cache created before valueBytes', async () => {
+      const { default: Database } = await import('better-sqlite3');
+      const legacy = new Database(testDbPath);
+      const value = JSON.stringify({ value: '文档' });
+      try {
+        legacy.exec(`CREATE TABLE cache_entries (
+          key TEXT PRIMARY KEY, value TEXT NOT NULL, expiresAt INTEGER NOT NULL,
+          createdAt INTEGER NOT NULL, accessCount INTEGER DEFAULT 0, lastAccessedAt INTEGER DEFAULT 0
+        )`);
+        legacy
+          .prepare(
+            'INSERT INTO cache_entries (key, value, expiresAt, createdAt) VALUES (?, ?, ?, ?)',
+          )
+          .run('legacy', value, Date.now() + 60000, Date.now());
+      } finally {
+        legacy.close();
+      }
+      const cache = new PersistentCache({ dbPath: testDbPath, name: 'legacy-bytes' });
+      await cache.init();
+      try {
+        expect((await cache.getStats()).size).toBe(Buffer.byteLength(value));
+      } finally {
+        await cache.close();
+      }
+    });
+
     it('should return statistics', async () => {
       const cache = new PersistentCache({ dbPath: testDbPath, name: 'stats-test' });
       await cache.init();

@@ -180,7 +180,7 @@ export class PersistentCache {
     if (!columns.some((col) => col.name === 'valueBytes')) {
       this.db.exec('ALTER TABLE cache_entries ADD COLUMN valueBytes INTEGER NOT NULL DEFAULT 0');
       this.db.exec(
-        'UPDATE cache_entries SET valueBytes = length(value) WHERE valueBytes = 0 AND length(value) > 0',
+        'UPDATE cache_entries SET valueBytes = length(CAST(value AS BLOB)) WHERE valueBytes = 0',
       );
     }
 
