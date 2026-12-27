@@ -19,10 +19,7 @@ export interface PrerequisiteEntry {
 }
 
 function buildPrerequisiteCheck(condition: string): PrerequisiteEntry['check'] | undefined {
-  if (
-    condition.includes('Browser must be launched') ||
-    condition.includes('Browser must be running')
-  ) {
+  if (condition.includes('Browser must be launched') || condition === 'Browser must be running') {
     return (state) => state.hasActivePage;
   }
 
@@ -80,22 +77,28 @@ onRegistryInvalidate(() => {
  */
 export function getEffectivePrerequisites(): Record<string, PrerequisiteEntry[]> {
   if (cachedPrerequisites) return cachedPrerequisites;
+  const manifests = getLoadedManifests();
+  // Match registry precedence even when the winning registration has no requirements.
+  const owners = new Map<string, (typeof manifests)[number]>();
+  for (const manifest of manifests) {
+    for (const { tool } of manifest.registrations) {
+      if (!owners.has(tool.name)) owners.set(tool.name, manifest);
+    }
+  }
+
   const merged = new Map<string, PrerequisiteEntry[]>();
-  const append = (name: string, entries: PrerequisiteEntry[]) => {
-    merged.set(name, [...(merged.get(name) ?? []), ...entries]);
-  };
-  for (const m of getLoadedManifests()) {
+  for (const m of manifests) {
     if (!m.prerequisites) continue;
     const wildcard = m.prerequisites['*']?.map((entry) => toPrerequisite(entry, true));
     if (wildcard?.length) {
-      for (const reg of m.registrations) append(reg.tool.name, wildcard);
+      for (const { tool } of m.registrations) {
+        if (owners.get(tool.name) === m) merged.set(tool.name, [...wildcard]);
+      }
     }
     for (const [name, entries] of Object.entries(m.prerequisites)) {
-      if (name === '*') continue;
-      append(
-        name,
-        entries.map((entry) => toPrerequisite(entry, false)),
-      );
+      if (name === '*' || (owners.has(name) && owners.get(name) !== m)) continue;
+      const explicit = entries.map((entry) => toPrerequisite(entry, false));
+      merged.set(name, [...(merged.get(name) ?? []), ...explicit]);
     }
   }
   cachedPrerequisites = Object.fromEntries(merged);
