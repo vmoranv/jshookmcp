@@ -47,6 +47,8 @@ export interface ServerCore {
   skillsSourcePromise?: Promise<
     import('@server/skills/skills-extension').LoadedJshookSkills | null
   >;
+  /** Synchronously readable once `skillsSourcePromise` settles (used by per-request `/mcp/v2` facades). */
+  resolvedSkillsSource?: import('@server/skills/skills-extension').LoadedJshookSkills | null;
   config: Config;
   server: McpServer;
   tokenBudget: TokenBudgetManager;
