@@ -149,7 +149,10 @@ export function createModernMcpServer(
         { ...record, registeredTool: undefined },
       ]),
     ),
-    domainTtlEntries: new Map(core.domainTtlEntries),
+    // The request owns its handler table and timers. Removing an activation
+    // must not delete a core route or cancel the process-wide TTL.
+    router: core.router?.fork(),
+    domainTtlEntries: new Map(),
     metaToolsByName: new Map(core.metaToolsByName),
     toolAutocompleteHandlers: new Map(core.toolAutocompleteHandlers),
     enabledDomains: new Set(core.enabledDomains),

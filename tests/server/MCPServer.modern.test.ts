@@ -1,3 +1,4 @@
+import { ToolExecutionRouter } from '@server/ToolExecutionRouter';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { MODERN_CACHE_HINTS, createModernMcpServer } from '@server/MCPServer.modern';
 import { CACHE_HINT_DEFAULTS } from '@server/mcp2/cache-defaults';
@@ -106,13 +107,16 @@ describe('createModernMcpServer', () => {
 
   it('registers core-activated tools on the modern server with fresh handles and isolates deactivate_tools from legacy handles', async () => {
     const legacyRemove = vi.fn();
+    const router = new ToolExecutionRouter({
+      ext_active_modern_tool: async () => ({ content: [] }),
+    });
     const extTool = {
       name: 'ext_active_modern_tool',
       description: 'Active extension tool',
       inputSchema: { type: 'object' as const, properties: {} },
     };
     const core = createCoreStub({
-      router: { has: vi.fn(() => true), removeHandler: vi.fn() },
+      router,
       eventBus: { emit: vi.fn(async () => undefined) },
       activatedToolNames: new Set(['ext_active_modern_tool']),
       activatedRegisteredTools: new Map([['ext_active_modern_tool', { remove: legacyRemove }]]),
@@ -120,7 +124,8 @@ describe('createModernMcpServer', () => {
         [
           'ext_active_modern_tool',
           {
-            pluginId: 'p1',
+            name: extTool.name,
+            source: 'test',
             domain: 'custom',
             tool: extTool,
             handler: vi.fn(),
@@ -164,6 +169,7 @@ describe('createModernMcpServer', () => {
     };
     expect(after.tools.some((t) => t.name === 'ext_active_modern_tool')).toBe(false);
     expect(legacyRemove).not.toHaveBeenCalled();
+    expect(router.has(extTool.name)).toBe(true);
     expect(
       (core as { activatedToolNames: Set<string> }).activatedToolNames.has(
         'ext_active_modern_tool',
@@ -174,9 +180,13 @@ describe('createModernMcpServer', () => {
   it('isolates warmedToolNames per modern request without mutating shared core state', async () => {
     const sharedWarmed = new Set(['pre_warmed_tool']);
     let observedWarmed: Set<string> | undefined;
+    const sharedTimers = new Map([['shared', { generation: 1 }]]);
+    let sawCoreTimer: boolean | undefined;
+    const router = new ToolExecutionRouter({ probe_warm_isolation: async () => ({ content: [] }) });
     const core = createCoreStub({
       warmedToolNames: sharedWarmed,
-      router: { has: vi.fn(() => true), execute: vi.fn() },
+      router,
+      domainTtlEntries: sharedTimers,
       selectedTools: [
         {
           name: 'probe_warm_isolation',
@@ -184,7 +194,13 @@ describe('createModernMcpServer', () => {
           inputSchema: { type: 'object' as const, properties: {} },
         },
       ],
-      async executeToolWithTracking(this: { warmedToolNames: Set<string> }) {
+      async executeToolWithTracking(this: {
+        warmedToolNames: Set<string>;
+        domainTtlEntries: Map<string, unknown>;
+        router: ToolExecutionRouter;
+      }) {
+        sawCoreTimer = this.domainTtlEntries.has('shared');
+        this.router.addHandlers({ temporary: async () => ({ content: [] }) });
         observedWarmed = this.warmedToolNames;
         this.warmedToolNames.add('request_only_warmed');
         return { content: [{ type: 'text' as const, text: '{"ok":true}' }] };
@@ -208,6 +224,8 @@ describe('createModernMcpServer', () => {
       },
     );
 
+    expect(sawCoreTimer).toBe(false);
+    expect(router.has('temporary')).toBe(false);
     expect(observedWarmed).toBeDefined();
     expect(observedWarmed).not.toBe(sharedWarmed);
     expect(observedWarmed!.has('pre_warmed_tool')).toBe(true);
