@@ -564,6 +564,22 @@ describe('runToolExecutionGate (shared meta-tool gate entry)', () => {
     expect(runToolExecutionGate(host, 'search_tools', {})).toBeNull();
   });
 
+  it('invalidates cached permissions after same-length edits', () => {
+    const config: { allowTools: string[]; rules: ToolPermissionRule[] } = {
+      allowTools: ['first'],
+      rules: [{ tool: 'sample', action: 'allow' }],
+    };
+    const first = getCompiledToolRules(config);
+    config.rules[0]!.action = 'deny';
+    const second = getCompiledToolRules(config);
+    expect(second.at(-1)?.action).toBe('deny');
+    expect(first.at(-1)?.action).toBe('allow');
+    config.allowTools[0] = 'second';
+    expect(getCompiledToolRules(config)[1]?.tool).toBe('second');
+    config.rules[0] = { tool: 'sample', action: 'deny', pattern: '*sensitive*' };
+    expect(getCompiledToolRules(config).at(-1)?.pattern).toBe('*sensitive*');
+  });
+
   it('caches compiled rules per toolExecution config and invalidates on updates', () => {
     expect(getCompiledToolRules(undefined)).toBe(getCompiledToolRules(undefined));
 

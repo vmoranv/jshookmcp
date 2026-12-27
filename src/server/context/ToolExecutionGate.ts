@@ -484,6 +484,31 @@ const EMPTY_COMPILED_ENTRY: CompiledRuleCacheEntry = {
 
 const compiledRuleCache = new WeakMap<ToolExecutionConfig, CompiledRuleCacheEntry>();
 
+// A reload can edit an existing array or rule in place. Compare against the
+// compiled snapshot before reusing its decisions or its argument-pattern flag.
+function matchesRuleSnapshot(entry: CompiledRuleCacheEntry): boolean {
+  const { allowTools, rules, compiled } = entry;
+  let offset = entry.allowToolsLength > 0 ? 1 : 0;
+  if (allowTools) {
+    for (const tool of allowTools) {
+      if (compiled[offset++]?.tool !== tool) return false;
+    }
+  }
+  if (rules) {
+    for (const rule of rules) {
+      const saved = compiled[offset++];
+      if (
+        !saved ||
+        saved.tool !== rule.tool ||
+        saved.action !== rule.action ||
+        saved.pattern !== rule.pattern
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
 function getCompiledRuleEntry(
   toolExecution: ToolExecutionConfig | undefined,
 ): CompiledRuleCacheEntry {
@@ -501,7 +526,8 @@ function getCompiledRuleEntry(
     cached.allowTools === allowTools &&
     cached.allowToolsLength === allowToolsLength &&
     cached.rules === rules &&
-    cached.rulesLength === rulesLength
+    cached.rulesLength === rulesLength &&
+    matchesRuleSnapshot(cached)
   ) {
     return cached;
   }
@@ -509,7 +535,9 @@ function getCompiledRuleEntry(
   const compiled =
     allowToolsLength === 0 && rulesLength === 0
       ? EMPTY_COMPILED_RULES
-      : Object.freeze(compileToolRules(allowTools ?? [], rules ?? []));
+      : Object.freeze(
+          compileToolRules(allowTools ?? [], rules ?? []).map((rule) => Object.freeze(rule)),
+        );
   const hasPatternRule = compiled.some((rule) => rule.pattern !== undefined);
   const entry: CompiledRuleCacheEntry = {
     allowTools,
@@ -526,7 +554,7 @@ function getCompiledRuleEntry(
 /**
  * Return the cached, frozen compiled rule list for a `toolExecution` config.
  * Invalidates automatically when the config object or its `allowTools`/`rules`
- * arrays are replaced or change length.
+ * arrays are replaced or edited in place.
  *
  * @param toolExecution - Server tool-execution permission config section.
  * @returns Frozen ordered list of compiled permission rules.
