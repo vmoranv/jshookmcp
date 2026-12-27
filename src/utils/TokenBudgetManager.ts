@@ -226,20 +226,14 @@ export class TokenBudgetManager {
     return value !== null && typeof value === 'object';
   }
 
-  private hasDetailedSummarySize(
-    value: unknown,
-  ): value is { detailId: unknown; summary: { size: number } } {
-    if (!this.isRecord(value) || !Object.hasOwn(value, 'detailId')) {
-      return false;
-    }
+  private getDetailedSummarySize(value: unknown): number | null {
+    if (!this.isRecord(value) || !Object.hasOwn(value, 'detailId')) return null;
 
     const summary = ownDataValue(value, 'summary');
-    if (!this.isRecord(summary)) {
-      return false;
-    }
+    if (!this.isRecord(summary)) return null;
 
     const size = ownDataValue(summary, 'size');
-    return typeof size === 'number' && Number.isFinite(size) && size > 0;
+    return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : null;
   }
 
   /**
@@ -294,8 +288,9 @@ export class TokenBudgetManager {
       }
 
       // Fast path 1: DetailedDataResponse with pre-computed size
-      if (this.hasDetailedSummarySize(data)) {
-        return Math.min(data.summary.size, this.MAX_ESTIMATION_BYTES);
+      const summarySize = this.getDetailedSummarySize(data);
+      if (summarySize !== null) {
+        return Math.min(summarySize, this.MAX_ESTIMATION_BYTES);
       }
 
       // Fast path 2: Direct pre-measured contentLength attribute
@@ -349,7 +344,9 @@ export class TokenBudgetManager {
       return bytes;
     }
     if (Buffer.isBuffer(value)) {
-      return 11 + countDecimalDigits(value.byteLength); // "[Buffer:N]"
+      // Use the typed array's intrinsic length even if the instance shadows it.
+      const byteLength = Reflect.get(Uint8Array.prototype, 'byteLength', value);
+      return 11 + countDecimalDigits(byteLength); // "[Buffer:N]"
     }
     return null;
   }

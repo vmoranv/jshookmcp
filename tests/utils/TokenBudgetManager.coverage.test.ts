@@ -143,59 +143,59 @@ describe('TokenBudgetManager – v8 ignore branch coverage', () => {
     expect((manager as any).calculateSize(exotic)).toBeGreaterThanOrEqual(2);
   });
 
-  // ── hasDetailedSummarySize ────────────────────────────────────────────────
+  // ── getDetailedSummarySize ────────────────────────────────────────────────
 
-  it('hasDetailedSummarySize returns false for null summary', () => {
-    const result = (manager as any).hasDetailedSummarySize({
+  it('getDetailedSummarySize returns null for null summary', () => {
+    const result = (manager as any).getDetailedSummarySize({
       detailId: 'x',
       summary: null,
     });
-    expect(result).toBe(false);
+    expect(result).toBeNull();
   });
 
-  it('hasDetailedSummarySize returns false for undefined summary', () => {
-    const result = (manager as any).hasDetailedSummarySize({ detailId: 'x' });
-    expect(result).toBe(false);
+  it('getDetailedSummarySize returns null for undefined summary', () => {
+    const result = (manager as any).getDetailedSummarySize({ detailId: 'x' });
+    expect(result).toBeNull();
   });
 
-  it('hasDetailedSummarySize returns false for non-object summary', () => {
-    const result = (manager as any).hasDetailedSummarySize({
+  it('getDetailedSummarySize returns null for non-object summary', () => {
+    const result = (manager as any).getDetailedSummarySize({
       detailId: 'x',
       summary: 'string',
     });
-    expect(result).toBe(false);
+    expect(result).toBeNull();
   });
 
-  it('hasDetailedSummarySize returns false for NaN size', () => {
-    const result = (manager as any).hasDetailedSummarySize({
+  it('getDetailedSummarySize returns null for NaN size', () => {
+    const result = (manager as any).getDetailedSummarySize({
       detailId: 'x',
       summary: { size: NaN },
     });
-    expect(result).toBe(false);
+    expect(result).toBeNull();
   });
 
-  it('hasDetailedSummarySize returns false for negative size', () => {
-    const result = (manager as any).hasDetailedSummarySize({
+  it('getDetailedSummarySize returns null for negative size', () => {
+    const result = (manager as any).getDetailedSummarySize({
       detailId: 'x',
       summary: { size: -1 },
     });
-    expect(result).toBe(false);
+    expect(result).toBeNull();
   });
 
-  it('hasDetailedSummarySize returns false for Infinity size', () => {
-    const result = (manager as any).hasDetailedSummarySize({
+  it('getDetailedSummarySize returns null for Infinity size', () => {
+    const result = (manager as any).getDetailedSummarySize({
       detailId: 'x',
       summary: { size: Infinity },
     });
-    expect(result).toBe(false);
+    expect(result).toBeNull();
   });
 
-  it('hasDetailedSummarySize returns true for valid detail summary with size > 0', () => {
-    const result = (manager as any).hasDetailedSummarySize({
+  it('getDetailedSummarySize returns the byte count for valid detail summary with size > 0', () => {
+    const result = (manager as any).getDetailedSummarySize({
       detailId: 'x',
       summary: { size: 12345 },
     });
-    expect(result).toBe(true);
+    expect(result).toBe(12345);
   });
 
   // ── tryEstimateMcpEnvelope ─────────────────────────────────────────────────

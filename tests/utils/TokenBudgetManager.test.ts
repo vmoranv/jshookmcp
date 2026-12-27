@@ -81,6 +81,39 @@ describe('TokenBudgetManager', () => {
     expect(manager.getStats().currentUsage).toBeGreaterThan(0);
   });
 
+  it('uses the validated summary size without reading a proxied property again', () => {
+    const manager = new TokenBudgetManager();
+    const get = vi.fn(() => {
+      throw new Error('summary is lazy');
+    });
+    const summary = { size: 512 };
+    const request = new Proxy({ detailId: 'sample', summary }, { get });
+    const response = { detailId: 'sample', summary: new Proxy(summary, { get }) };
+
+    manager.recordToolCall('sample', request, response);
+
+    expect(get.mock.calls.length).toBe(0);
+    expect(manager.getStats().recentCalls[0]).toMatchObject({
+      requestSize: 512,
+      responseSize: 512,
+    });
+  });
+
+  it('measures a buffer without reading a shadowed byteLength accessor', () => {
+    const manager = new TokenBudgetManager();
+    const get = vi.fn(() => {
+      throw new Error('byteLength is lazy');
+    });
+    const data = Object.defineProperty(Buffer.from('example'), 'byteLength', { get });
+
+    manager.recordToolCall('sample', { data }, { data: Buffer.from('example') });
+
+    const call = manager.getStats().recentCalls[0];
+    expect(get.mock.calls.length).toBe(0);
+    expect(call?.responseSize).toBeGreaterThan(0);
+    expect(call?.requestSize).toBe(call?.responseSize);
+  });
+
   it('ignores inherited size metadata when measuring an object', () => {
     const manager = new TokenBudgetManager();
     const request = Object.assign(Object.create({ contentLength: 5000 }), { text: 'ok' });
