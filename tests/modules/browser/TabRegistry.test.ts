@@ -340,4 +340,24 @@ describe('TabRegistry', () => {
       pageId,
     });
   });
+
+  it('exposes a monotonic revision and leaves it stable for identical metadata', () => {
+    const registry = new TabRegistry<object>();
+    const page = {};
+    const initialRevision = registry.getRevision();
+    const meta = { index: 0, url: TEST_URLS.root, title: 'Example' };
+    const pageId = registry.registerPage(page, meta);
+    const registeredRevision = registry.getRevision();
+
+    expect(registeredRevision).toBeGreaterThan(initialRevision);
+    registry.registerPage(page, meta);
+    expect(registry.getRevision()).toBe(registeredRevision);
+
+    registry.setCurrentPageId(pageId);
+    expect(registry.getRevision()).toBeGreaterThan(registeredRevision);
+    expect(registry.getCurrentTabInfo('chrome').revision).toBe(registry.getRevision());
+
+    registry.clear();
+    expect(registry.getRevision()).toBeGreaterThan(registeredRevision);
+  });
 });

@@ -14,6 +14,7 @@ import type { BrowserSessionCoordinator } from '@server/runtime/BrowserSessionCo
 import type { BrowserFleetRouter } from '@server/runtime/BrowserFleetRouter';
 import { readEnvBoolean } from '@src/config/environment';
 import { bootstrapRuntimeEnv } from '@src/config/env-bootstrap';
+import type { ElicitationBridge } from '@server/ElicitationBridge';
 
 const projectEnvPath = bootstrapRuntimeEnv().envPath;
 const CHROME_CHANNELS = new Set(['stable', 'beta', 'dev', 'canary'] as const);
@@ -53,6 +54,7 @@ interface BrowserControlHandlersDeps {
   }>;
   sessionCoordinator?: BrowserSessionCoordinator;
   fleetRouter?: BrowserFleetRouter;
+  elicitationBridge?: ElicitationBridge;
   eventBus?: EventBus<ServerEventMap>;
   onBrowserAttachStateChanged?: (snapshot: Partial<BrowserAttachRuntimeSnapshot>) => void;
 }
@@ -207,6 +209,13 @@ export class BrowserControlHandlers {
     }
   }
 
+  private getTabRevision(): number | null {
+    const registry = this.deps.getTabRegistry() as TabRegistry & {
+      getRevision?: () => number;
+    };
+    return typeof registry.getRevision === 'function' ? registry.getRevision() : null;
+  }
+
   /**
    * Announce that `browser_launch` established a browser session for this
    * session. `mode` is the resolved launch mode the handler actually used
@@ -337,6 +346,120 @@ export class BrowserControlHandlers {
       'Chrome 144+ autoConnect may prompt for manual approval. Switch to Chrome and click Allow for this client if ' +
       'prompted.'
     );
+  }
+
+  private isChromeApprovalError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /click Allow|remote debugging approval|manual approval|DevToolsActivePort/i.test(
+      message,
+    );
+  }
+
+  private serializeChromeConnectRequest(request: ChromeConnectRequest): string {
+    return JSON.stringify({
+      browserURL: request.browserURL ?? null,
+      wsEndpoint: request.wsEndpoint ?? null,
+      autoConnect: request.autoConnect === true,
+      channel: request.channel ?? null,
+      userDataDir: request.userDataDir ?? null,
+    });
+  }
+
+  /**
+   * Connect to an existing Chrome instance and, only when Chrome explicitly
+   * points at its own approval UI, return a resumable request for the connected
+   * MCP client to let the user complete that step. The server never attempts to
+   * click browser chrome and retries the CDP connection at most once.
+   */
+  private async connectChromeWithApproval(
+    request: ChromeConnectRequest,
+    args: Record<string, unknown>,
+  ): Promise<ToolResponse | null> {
+    const bridge = this.deps.elicitationBridge;
+    const approvalHint = this.getAutoConnectApprovalHint(request);
+    const resumeToken = argString(args, 'resumeToken');
+
+    if (resumeToken) {
+      if (!bridge) {
+        return R.fail(
+          'This client cannot resume the Chrome approval flow. Start a fresh browser_attach call.',
+        )
+          .set('approvalHint', approvalHint)
+          .json();
+      }
+      const decoded = bridge.resumeFromState<{
+        connectRequest?: ChromeConnectRequest;
+        sessionId?: string;
+      }>(resumeToken, 'chrome_connect_approval');
+      const currentSessionId = this.getCurrentSessionId() ?? 'default';
+      if (
+        !decoded ||
+        decoded.state.data.sessionId !== currentSessionId ||
+        !decoded.state.data.connectRequest ||
+        this.serializeChromeConnectRequest(decoded.state.data.connectRequest) !==
+          this.serializeChromeConnectRequest(request)
+      ) {
+        return R.fail(
+          'resumeToken is invalid, expired, bound to another session, or from a different Chrome approval flow. Retry the attach call.',
+        )
+          .set('approvalHint', approvalHint)
+          .json();
+      }
+
+      const responses = (args.resumeResponses ?? {}) as Record<string, unknown>;
+      if (responses.approved !== true) {
+        return R.fail('Chrome connection approval was not confirmed by the user.')
+          .set('inputResult', responses.approved === false ? 'declined' : 'incomplete')
+          .set('approvalHint', approvalHint)
+          .json();
+      }
+
+      try {
+        await this.deps.collector.connect(request);
+        return null;
+      } catch (error) {
+        return R.fail(error)
+          .set('approvalHint', approvalHint)
+          .set('manualApprovalRetried', true)
+          .json();
+      }
+    }
+
+    try {
+      await this.deps.collector.connect(request);
+      return null;
+    } catch (error) {
+      if (!bridge || !this.isAutoConnectRequest(request) || !this.isChromeApprovalError(error)) {
+        throw error;
+      }
+
+      const suspension = bridge.buildInputRequiredSuspension(
+        {
+          message:
+            'Chrome requires approval for this CDP connection. Switch to the Chrome window, click Allow for this client if shown, then confirm that the browser is ready.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              approved: {
+                type: 'boolean',
+                title: 'Chrome approval completed',
+                description: 'Confirm that the Chrome approval prompt was handled.',
+                default: false,
+              },
+            },
+            required: ['approved'],
+          },
+        },
+        { connectRequest: request, sessionId: this.getCurrentSessionId() ?? 'default' },
+        {
+          ttlMs: 10 * 60_000,
+          kind: 'chrome_connect_approval',
+          instruction:
+            'Re-call browser_attach or browser_launch(mode="connect") with resumeToken=<requestState> and resumeResponses={ approved: true } after clicking Allow.',
+        },
+      );
+      return bridge.suspensionToResponse(suspension);
+    }
   }
 
   private shouldAttemptLinuxHeadfulFallback(
@@ -571,6 +694,9 @@ export class BrowserControlHandlers {
             typeof this.deps.fleetRouter?.getStats === 'function'
               ? this.deps.fleetRouter.getStats()
               : undefined,
+          tabRevision: this.getTabRevision(),
+          scheduler: this.deps.sessionCoordinator?.getQueueStats(),
+          fleet: this.deps.fleetRouter?.getStats(),
         })
         .json();
     } catch (e) {
@@ -594,7 +720,8 @@ export class BrowserControlHandlers {
     const connectRequest = this.parseChromeConnectRequest(args);
     try {
       if (this.hasChromeConnectRequest(connectRequest)) {
-        await this.deps.collector.connect(connectRequest);
+        const approvalResponse = await this.connectChromeWithApproval(connectRequest, args);
+        if (approvalResponse) return approvalResponse;
       }
 
       const pages = await this.deps.collector.listPages();
@@ -636,9 +763,11 @@ export class BrowserControlHandlers {
           currentIndex: currentInfo.tabIndex,
           currentTab: this.getCurrentTabSnapshot(),
           stalePages,
+          tabRevision: this.getTabRevision(),
           autoConnect: this.isAutoConnectRequest(connectRequest),
           manualApprovalMayBeRequired: this.isAutoConnectRequest(connectRequest),
           approvalHint: this.getAutoConnectApprovalHint(connectRequest),
+          manualApprovalCompleted: Boolean(argString(args, 'resumeToken')),
           hint: 'Use browser_select_tab(index=N) to switch to a specific tab',
         })
         .json();
@@ -704,6 +833,7 @@ export class BrowserControlHandlers {
           .merge({
             selectedIndex: effectiveIndex,
             selectedPageId: tab?.pageId ?? null,
+            tabRevision: this.getTabRevision(),
             url: selected?.url,
             title: selected?.title,
             contextSwitched: true,
@@ -757,6 +887,7 @@ export class BrowserControlHandlers {
         .merge({
           selectedIndex: matchIndex,
           selectedPageId: tab?.pageId ?? null,
+          tabRevision: this.getTabRevision(),
           url: selected?.url,
           title: selected?.title,
           contextSwitched: true,
@@ -785,10 +916,11 @@ export class BrowserControlHandlers {
         ).json();
       }
 
-      const clearedTarget = await this.deps.clearAttachedTargetContext('browser_attach');
       const sessionId = this.getCurrentSessionId();
       const existingLease = this.deps.sessionCoordinator?.getBrowserLease(sessionId);
-      await this.deps.collector.connect(connectRequest);
+      const approvalResponse = await this.connectChromeWithApproval(connectRequest, args);
+      if (approvalResponse) return approvalResponse;
+      const clearedTarget = await this.deps.clearAttachedTargetContext('browser_attach');
 
       const { pageIndexProvided, requestedIndex } = parseAttachPageIndex(args);
       const { pages, isolatedTabCreated, selectedIndex } = await this.selectAttachPage(
@@ -858,6 +990,8 @@ export class BrowserControlHandlers {
           networkMonitoringEnabled: false,
           consoleMonitoringEnabled: false,
           takeoverReady: pageHandleReady,
+          tabRevision: this.getTabRevision(),
+          manualApprovalCompleted: Boolean(argString(args, 'resumeToken')),
           capabilities,
           note: pageHandleReady
             ? 'Monitoring will auto-rebind on the next console/network operation for the selected tab.'
@@ -926,7 +1060,25 @@ export class BrowserControlHandlers {
       ).json();
     }
 
-    await this.deps.collector.connect(connectRequest);
+    const approvalResponse = await this.connectChromeWithApproval(connectRequest, args);
+    if (approvalResponse) return approvalResponse;
+    const existingLease = this.deps.sessionCoordinator?.getBrowserLease(sessionId);
+    const clearedTarget = await this.deps.clearAttachedTargetContext('browser_launch_connect');
+    const { pages, isolatedTabCreated, selectedIndex } = await this.selectAttachPage(
+      false,
+      0,
+      existingLease,
+    );
+    const registry = this.deps.getTabRegistry();
+    const syncedPageId = await this.syncTabRegistryWithCollectorPages('browser_launch_connect');
+    const actualIndex = pages.length > 0 ? Math.min(selectedIndex, pages.length - 1) : 0;
+    const tab =
+      syncedPageId && typeof (registry as { getTabById?: unknown }).getTabById === 'function'
+        ? registry.getTabById(syncedPageId)
+        : pages.length > 0
+          ? registry.setCurrentByIndex(actualIndex)
+          : null;
+    const selected = pages[actualIndex];
     const claim = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
     const status = await this.deps.collector.getStatus();
 
@@ -943,6 +1095,17 @@ export class BrowserControlHandlers {
         manualApprovalMayBeRequired: this.isAutoConnectRequest(connectRequest),
         approvalHint: this.getAutoConnectApprovalHint(connectRequest),
         message: 'Connected to existing Chrome browser successfully',
+        selectedIndex: pages.length > 0 ? actualIndex : null,
+        selectedPageId: tab?.pageId ?? null,
+        currentUrl: selected?.url ?? null,
+        currentTitle: selected?.title ?? null,
+        totalPages: pages.length,
+        sessionIsolation: resolveSessionIsolation(isolatedTabCreated, false, existingLease),
+        contextSwitched: pages.length > 0,
+        detachedCdpTarget: clearedTarget.detached,
+        detachedCdpTargetId: clearedTarget.targetId,
+        tabRevision: this.getTabRevision(),
+        manualApprovalCompleted: Boolean(argString(args, 'resumeToken')),
         browserSessionOwners: claim?.totalOwners ?? 1,
         status,
       })

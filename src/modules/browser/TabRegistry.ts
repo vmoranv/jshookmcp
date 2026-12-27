@@ -33,6 +33,7 @@ export interface CurrentTabInfo {
   title: string | null;
   aliases: Array<{ alias: string; pageId: string; index: number | null; stale: boolean }>;
   staleAliases: string[];
+  revision?: number;
 }
 
 export interface PageMeta {
@@ -50,6 +51,7 @@ export class TabRegistry<PageLike = unknown> {
   private aliasToPageId = new Map<string, string>();
   private currentPageId: string | null = null;
   private sharedContext = new Map<string, unknown>();
+  private revision = 0;
 
   /**
    * Register or refresh a page while preserving its previous index when one exists.
@@ -80,11 +82,18 @@ export class TabRegistry<PageLike = unknown> {
     if (existingId) {
       const existing = this.tabsById.get(existingId);
       if (existing) {
+        const changed =
+          existing.meta.index !== meta.index ||
+          existing.meta.url !== meta.url ||
+          existing.meta.title !== meta.title ||
+          existing.stale;
         existing.meta = meta;
         existing.stale = false;
+        if (changed) this.revision += 1;
       } else {
         // WeakMap had reference but tabsById was cleared — re-create entry
         this.tabsById.set(existingId, { page, meta, stale: false });
+        this.revision += 1;
       }
       return existingId;
     }
@@ -93,6 +102,7 @@ export class TabRegistry<PageLike = unknown> {
     const pageId = `tab-${globalIdCounter}`;
     this.pageIdByHandle.set(handle, pageId);
     this.tabsById.set(pageId, { page, meta, stale: false });
+    this.revision += 1;
     logger.debug(`[TabRegistry] Registered page ${pageId} (index=${meta.index}, url=${meta.url})`);
     return pageId;
   }
@@ -125,12 +135,14 @@ export class TabRegistry<PageLike = unknown> {
           toDelete.push(pageId);
         } else {
           entry.stale = true;
+          this.revision += 1;
           logger.debug(`[TabRegistry] Page ${pageId} marked stale`);
         }
       }
     }
     for (const pageId of toDelete) {
       this.tabsById.delete(pageId);
+      this.revision += 1;
       // Pruned pageIds never come back (pageIdByHandle keeps the mapping), so
       // their alias bindings would otherwise report `stale` forever.
       for (const [alias, boundPageId] of this.aliasToPageId) {
@@ -145,6 +157,7 @@ export class TabRegistry<PageLike = unknown> {
     if (this.currentPageId && !activeIds.has(this.currentPageId)) {
       logger.debug(`[TabRegistry] Current page ${this.currentPageId} is stale, clearing`);
       this.currentPageId = null;
+      this.revision += 1;
     }
 
     return this.listTabs();
@@ -155,7 +168,10 @@ export class TabRegistry<PageLike = unknown> {
     if (!this.tabsById.has(pageId)) {
       return false;
     }
-    this.aliasToPageId.set(alias, pageId);
+    if (this.aliasToPageId.get(alias) !== pageId) {
+      this.aliasToPageId.set(alias, pageId);
+      this.revision += 1;
+    }
     return true;
   }
 
@@ -163,7 +179,10 @@ export class TabRegistry<PageLike = unknown> {
   bindAliasByIndex(alias: string, index: number): string | null {
     for (const [pageId, entry] of this.tabsById) {
       if (entry.meta.index === index && !entry.stale) {
-        this.aliasToPageId.set(alias, pageId);
+        if (this.aliasToPageId.get(alias) !== pageId) {
+          this.aliasToPageId.set(alias, pageId);
+          this.revision += 1;
+        }
         return pageId;
       }
     }
@@ -172,7 +191,9 @@ export class TabRegistry<PageLike = unknown> {
 
   /** Remove an alias binding. */
   unbindAlias(alias: string): boolean {
-    return this.aliasToPageId.delete(alias);
+    const deleted = this.aliasToPageId.delete(alias);
+    if (deleted) this.revision += 1;
+    return deleted;
   }
 
   /** Resolve an alias to its pageId. Returns null if alias not found or page is stale. */
@@ -231,7 +252,10 @@ export class TabRegistry<PageLike = unknown> {
     const entry = this.tabsById.get(pageId);
     // Reject stale pages to maintain state consistency
     if (!entry || entry.stale) return false;
-    this.currentPageId = pageId;
+    if (this.currentPageId !== pageId) {
+      this.currentPageId = pageId;
+      this.revision += 1;
+    }
     return true;
   }
 
@@ -239,7 +263,10 @@ export class TabRegistry<PageLike = unknown> {
   setCurrentByIndex(index: number): TabDescriptor<PageLike> | null {
     const tab = this.getTabByIndex(index);
     if (tab) {
-      this.currentPageId = tab.pageId;
+      if (this.currentPageId !== tab.pageId) {
+        this.currentPageId = tab.pageId;
+        this.revision += 1;
+      }
     }
     return tab;
   }
@@ -253,6 +280,11 @@ export class TabRegistry<PageLike = unknown> {
   getCurrentPage(): PageLike | null {
     if (!this.currentPageId) return null;
     return this.getPageById(this.currentPageId);
+  }
+
+  /** Monotonic state revision for observe-act-refresh workflows. */
+  getRevision(): number {
+    return this.revision;
   }
 
   /**
@@ -270,18 +302,16 @@ export class TabRegistry<PageLike = unknown> {
       url = page.url();
     } catch (error) {
       logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
-      entry.meta = { ...entry.meta, url: '', title: '' };
+      this.updatePageMeta(entry, { ...entry.meta, url: '', title: '' });
       return;
     }
     if (!url) {
-      if (entry.meta.url || entry.meta.title) {
-        entry.meta = { ...entry.meta, url: '', title: '' };
-      }
+      this.updatePageMeta(entry, { ...entry.meta, url: '', title: '' });
       return;
     }
 
     if (url !== entry.meta.url) {
-      entry.meta = { ...entry.meta, url, title: '' };
+      this.updatePageMeta(entry, { ...entry.meta, url, title: '' });
     }
     if (typeof page.title !== 'function') {
       return;
@@ -305,14 +335,14 @@ export class TabRegistry<PageLike = unknown> {
       currentUrl = page.url();
     } catch (error) {
       logger.debug('[TabRegistry] Failed to refresh current tab metadata', error);
-      entry.meta = { ...entry.meta, url: '', title: '' };
+      this.updatePageMeta(entry, { ...entry.meta, url: '', title: '' });
       return;
     }
     if (currentUrl !== url) {
-      entry.meta = { ...entry.meta, url: currentUrl, title: '' };
+      this.updatePageMeta(entry, { ...entry.meta, url: currentUrl, title: '' });
       return;
     }
-    entry.meta = { ...entry.meta, title };
+    this.updatePageMeta(entry, { ...entry.meta, title });
   }
 
   /**
@@ -381,6 +411,7 @@ export class TabRegistry<PageLike = unknown> {
       title: current?.meta.title ?? null,
       aliases: allAliases,
       staleAliases,
+      revision: this.revision,
     };
   }
 
@@ -467,6 +498,7 @@ export class TabRegistry<PageLike = unknown> {
     this.aliasToPageId.clear();
     this.sharedContext.clear();
     this.currentPageId = null;
+    this.revision += 1;
   }
 
   // ── Internal helpers ──
@@ -477,5 +509,14 @@ export class TabRegistry<PageLike = unknown> {
       if (pid === pageId) aliases.push(alias);
     }
     return aliases;
+  }
+
+  private updatePageMeta(entry: { meta: PageMeta }, meta: PageMeta): void {
+    const changed =
+      entry.meta.index !== meta.index ||
+      entry.meta.url !== meta.url ||
+      entry.meta.title !== meta.title;
+    entry.meta = meta;
+    if (changed) this.revision += 1;
   }
 }

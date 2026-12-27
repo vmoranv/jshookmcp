@@ -1883,6 +1883,20 @@
             "description": "Tab index to activate",
             "type": "number"
           },
+          "resumeResponses": {
+            "description": "Responses for a resumed Chrome approval flow",
+            "properties": {
+              "approved": {
+                "description": "Confirm that Chrome approval was completed",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "resumeToken": {
+            "description": "Encrypted token returned when Chrome approval requires a second call",
+            "type": "string"
+          },
           "userDataDir": {
             "description": "Chrome profile directory",
             "type": "string"
@@ -2344,6 +2358,20 @@
             "description": "Proxy URL (camoufox)",
             "type": "string"
           },
+          "resumeResponses": {
+            "description": "Responses for a resumed Chrome approval flow",
+            "properties": {
+              "approved": {
+                "description": "Confirm that Chrome approval was completed",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "resumeToken": {
+            "description": "Encrypted token returned when Chrome approval requires a second call",
+            "type": "string"
+          },
           "screen": {
             "description": "Screen resolution (camoufox)",
             "properties": {
@@ -2441,6 +2469,20 @@
             "default": "stable",
             "description": "Chrome channel",
             "enum": ["stable", "beta", "dev", "canary"],
+            "type": "string"
+          },
+          "resumeResponses": {
+            "description": "Responses for a resumed Chrome approval flow",
+            "properties": {
+              "approved": {
+                "description": "Confirm that Chrome approval was completed",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "resumeToken": {
+            "description": "Encrypted token returned when Chrome approval requires a second call",
             "type": "string"
           },
           "userDataDir": {

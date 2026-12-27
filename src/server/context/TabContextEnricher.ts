@@ -13,6 +13,7 @@ export interface TabContextProvider {
     title: string | null;
     tabIndex: number | null;
     pageId: string | null;
+    revision?: number;
   };
 }
 
@@ -260,6 +261,7 @@ export class TabContextEnricher {
       title: string | null;
       tabIndex: number | null;
       pageId: string | null;
+      revision?: number;
     },
   ): string {
     const tabContext = {
@@ -267,6 +269,7 @@ export class TabContextEnricher {
       title: meta.title,
       tabIndex: meta.tabIndex,
       pageId: meta.pageId,
+      ...(typeof meta.revision === 'number' ? { revision: meta.revision } : {}),
     };
 
     // Empty objects first: a pretty empty object (`{\n}`) also matches the

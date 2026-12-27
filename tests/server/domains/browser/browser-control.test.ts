@@ -124,6 +124,7 @@ function createMocks() {
         type: null,
       }),
     ),
+    elicitationBridge: undefined,
     onBrowserAttachStateChanged,
   };
 
@@ -1212,5 +1213,107 @@ describe('BrowserControlHandlers – target context clearing', () => {
     expect(body.success).toBe(true);
     expect(body.detachedCdpTarget).toBe(true);
     expect(body.detachedCdpTargetId).toBe('frame-1');
+  });
+});
+
+describe('BrowserControlHandlers – Chrome approval suspension', () => {
+  function createApprovalBridge() {
+    let savedState: Record<string, unknown> | null = null;
+    const bridge = {
+      buildInputRequiredSuspension: vi.fn(
+        (
+          formParams: Record<string, unknown>,
+          state: Record<string, unknown>,
+          opts: Record<string, unknown>,
+        ) => {
+          savedState = state;
+          return {
+            resultType: 'input_required',
+            inputRequests: [
+              {
+                type: 'form',
+                message: formParams.message,
+                requestedSchema: formParams.requestedSchema,
+              },
+            ],
+            requestState: 'chrome-approval-token',
+            instruction: opts.instruction,
+          };
+        },
+      ),
+      suspensionToResponse: vi.fn((suspension: Record<string, unknown>) => ({
+        content: [{ type: 'text', text: JSON.stringify(suspension) }],
+      })),
+      resumeFromState: vi.fn(() =>
+        savedState
+          ? {
+              formParams: {},
+              state: {
+                kind: 'chrome_connect_approval',
+                data: savedState,
+              },
+            }
+          : null,
+      ),
+    };
+    return bridge;
+  }
+
+  it('suspends before clearing the existing target when Chrome asks for Allow', async () => {
+    const m = createMocks();
+    const bridge = createApprovalBridge();
+    m.deps.elicitationBridge = bridge as any;
+    m.collector.connect.mockRejectedValueOnce(new Error('click Allow for this client'));
+
+    const handlers = new BrowserControlHandlers(m.deps);
+    const body = parseJson<any>(await handlers.handleBrowserAttach({ autoConnect: true }));
+
+    expect(body.resultType).toBe('input_required');
+    expect(m.collector.connect).toHaveBeenCalledOnce();
+    expect(m.deps.clearAttachedTargetContext).not.toHaveBeenCalled();
+    expect(bridge.buildInputRequiredSuspension).toHaveBeenCalledOnce();
+  });
+
+  it('resumes with the encrypted token and clears the target only after reconnecting', async () => {
+    const m = createMocks();
+    const bridge = createApprovalBridge();
+    m.deps.elicitationBridge = bridge as any;
+    m.collector.connect.mockRejectedValueOnce(new Error('remote debugging approval required'));
+
+    const handlers = new BrowserControlHandlers(m.deps);
+    const suspended = parseJson<any>(await handlers.handleBrowserAttach({ autoConnect: true }));
+    expect(suspended.resultType).toBe('input_required');
+
+    const resumed = parseJson<any>(
+      await handlers.handleBrowserAttach({
+        autoConnect: true,
+        resumeToken: suspended.requestState,
+        resumeResponses: { approved: true },
+      }),
+    );
+
+    expect(resumed.success).toBe(true);
+    expect(m.collector.connect).toHaveBeenCalledTimes(2);
+    expect(m.deps.clearAttachedTargetContext).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a token that cannot be resumed without retrying the connection', async () => {
+    const m = createMocks();
+    const bridge = createApprovalBridge();
+    bridge.resumeFromState.mockReturnValue(null);
+    m.deps.elicitationBridge = bridge as any;
+    const handlers = new BrowserControlHandlers(m.deps);
+
+    const body = parseJson<any>(
+      await handlers.handleBrowserAttach({
+        autoConnect: true,
+        resumeToken: 'expired-token',
+        resumeResponses: { approved: true },
+      }),
+    );
+
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('resumeToken');
+    expect(m.collector.connect).not.toHaveBeenCalled();
   });
 });
