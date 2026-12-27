@@ -14,10 +14,15 @@ export interface PrerequisiteEntry {
   condition: string;
   check: (state: RoutingState) => boolean;
   fix: string;
+  /** Unknown domain-wide guidance is displayed by the router, not enforced by preflight. */
+  advisoryOnly?: boolean;
 }
 
-function buildPrerequisiteCheck(condition: string): (state: RoutingState) => boolean {
-  if (condition.includes('Browser must be launched')) {
+function buildPrerequisiteCheck(condition: string): PrerequisiteEntry['check'] | undefined {
+  if (
+    condition.includes('Browser must be launched') ||
+    condition.includes('Browser must be running')
+  ) {
     return (state) => state.hasActivePage;
   }
 
@@ -41,8 +46,20 @@ function buildPrerequisiteCheck(condition: string): (state: RoutingState) => boo
     return (state) => state.hasActivePage;
   }
 
-  // Unknown condition — cannot be checked at runtime, assume not satisfied
-  return () => false;
+  return undefined;
+}
+
+function toPrerequisite(
+  entry: Pick<PrerequisiteEntry, 'condition' | 'fix'>,
+  wildcard: boolean,
+): PrerequisiteEntry {
+  const check = buildPrerequisiteCheck(entry.condition);
+  return {
+    condition: entry.condition,
+    fix: entry.fix,
+    check: check ?? (() => false),
+    advisoryOnly: wildcard && !check,
+  };
 }
 
 // ── Prerequisite Cache ──
@@ -63,18 +80,24 @@ onRegistryInvalidate(() => {
  */
 export function getEffectivePrerequisites(): Record<string, PrerequisiteEntry[]> {
   if (cachedPrerequisites) return cachedPrerequisites;
-  const merged: Record<string, PrerequisiteEntry[]> = {};
+  const merged = new Map<string, PrerequisiteEntry[]>();
+  const append = (name: string, entries: PrerequisiteEntry[]) => {
+    merged.set(name, [...(merged.get(name) ?? []), ...entries]);
+  };
   for (const m of getLoadedManifests()) {
-    if (m.prerequisites) {
-      for (const [toolName, entries] of Object.entries(m.prerequisites)) {
-        merged[toolName] = entries.map((e) => ({
-          condition: e.condition,
-          check: buildPrerequisiteCheck(e.condition),
-          fix: e.fix,
-        }));
-      }
+    if (!m.prerequisites) continue;
+    const wildcard = m.prerequisites['*']?.map((entry) => toPrerequisite(entry, true));
+    if (wildcard?.length) {
+      for (const reg of m.registrations) append(reg.tool.name, wildcard);
+    }
+    for (const [name, entries] of Object.entries(m.prerequisites)) {
+      if (name === '*') continue;
+      append(
+        name,
+        entries.map((entry) => toPrerequisite(entry, false)),
+      );
     }
   }
-  cachedPrerequisites = merged;
+  cachedPrerequisites = Object.fromEntries(merged);
   return cachedPrerequisites;
 }

@@ -25,6 +25,8 @@ vi.mock('@server/registry/state', () => ({
   onRegistryInvalidate: state.onRegistryInvalidate,
 }));
 
+vi.mock('@server/MCPServer.context', () => ({ getTypedDomain: vi.fn() }));
+import { collectUnsatisfiedPrerequisites } from '@server/workflows/WorkflowPreflight';
 import { getEffectivePrerequisites } from '@server/ToolRouter.prerequisites';
 
 function manifest(domain: string, toolName: string) {
@@ -61,5 +63,75 @@ describe('getEffectivePrerequisites — registry invalidation', () => {
 
     expect(getEffectivePrerequisites().second_tool).toBeDefined();
     expect(getEffectivePrerequisites().first_tool).toBeDefined();
+  });
+
+  it('expands wildcard (*) prerequisites onto every registered tool in the manifest and merges tool-specific entries', () => {
+    state.manifests.push({
+      kind: 'domain-manifest',
+      version: 1,
+      domain: 'wildcard-domain',
+      depKey: 'wildcardHandlers',
+      profiles: ['full'],
+      registrations: [
+        { tool: { name: 'wc_tool_a' }, domain: 'wildcard-domain' },
+        { tool: { name: 'wc_tool_b' }, domain: 'wildcard-domain' },
+      ],
+      ensure: () => ({}),
+      prerequisites: {
+        '*': [{ condition: 'Browser must be running', fix: 'Call browser_launch first' }],
+        wc_tool_b: [
+          { condition: 'Network monitoring must be enabled', fix: 'Call network_enable' },
+        ],
+      },
+    });
+    for (const listener of state.listeners) listener();
+
+    const effective = getEffectivePrerequisites();
+    expect(effective['*']).toBeUndefined();
+    expect(effective.wc_tool_a).toHaveLength(1);
+    expect(effective.wc_tool_a![0]!.condition).toBe('Browser must be running');
+    expect(
+      effective.wc_tool_a![0]!.check({
+        hasActivePage: true,
+        networkEnabled: false,
+        capturedRequestCount: 0,
+      }),
+    ).toBe(true);
+    expect(
+      effective.wc_tool_a![0]!.check({
+        hasActivePage: false,
+        networkEnabled: false,
+        capturedRequestCount: 0,
+      }),
+    ).toBe(false);
+
+    expect(effective.wc_tool_b).toHaveLength(2);
+    expect(effective.wc_tool_b!.map((e) => e.condition)).toEqual([
+      'Browser must be running',
+      'Network monitoring must be enabled',
+    ]);
+  });
+
+  it('keeps unverifiable wildcard hints without creating a permanent preflight failure', () => {
+    const external = { condition: 'Sample program must be installed', fix: 'See docs' };
+    const page = { condition: 'Page must be navigated', fix: 'Open a page' };
+    state.manifests.push({
+      domain: 'sample',
+      registrations: [{ tool: { name: 'sample_first' } }, { tool: { name: 'sample_second' } }],
+      prerequisites: { '*': [external, page], sample_second: [external] },
+    });
+    for (const listener of state.listeners) listener();
+
+    const entries = getEffectivePrerequisites().sample_first;
+    expect(entries?.map((e) => e.condition)).toEqual([external.condition, page.condition]);
+    const warnings = (toolName: string, hasActivePage: boolean) =>
+      collectUnsatisfiedPrerequisites(
+        { kind: 'tool', id: 'demo', toolName },
+        { hasActivePage, networkEnabled: false, capturedRequestCount: 0 },
+      ).map((w) => w.condition);
+    expect(warnings('sample_first', true)).toEqual([]);
+    expect(warnings('sample_first', false)).toEqual([page.condition]);
+    // Explicit tool-specific requirements still fail closed when unknown.
+    expect(warnings('sample_second', true)).toEqual([external.condition]);
   });
 });
