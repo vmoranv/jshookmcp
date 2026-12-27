@@ -50,32 +50,44 @@ function countDecimalDigits(value: number): number {
   return Math.floor(Math.log10(value)) + 1;
 }
 
+// JSON emits short escapes for these five controls and six-byte
+// Unicode escapes for the remaining controls and unpaired surrogates.
+function jsonControlBytes(code: number): number {
+  return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
+}
+
 /**
  * Measure UTF-8 byte length of at most `maxChars` UTF-16 code units without
  * allocating a sliced substring when the input exceeds `maxChars`.
  *
  * @param text - Input string to measure.
  * @param maxChars - Maximum UTF-16 prefix length to inspect.
+ * @param escaped - Account for JSON string escaping, without the enclosing quotes.
  * @returns UTF-8 byte length of the prefix.
  */
-function measureUtf8PrefixBytes(text: string, maxChars: number): number {
-  if (text.length <= maxChars) {
+function measureUtf8PrefixBytes(text: string, maxChars: number, escaped = false): number {
+  if (!escaped && text.length <= maxChars) {
     return Buffer.byteLength(text, 'utf8');
   }
   let bytes = 0;
-  for (let i = 0; i < maxChars; i++) {
+  const end = Math.min(maxChars, text.length);
+  for (let i = 0; i < end; i++) {
     const code = text.charCodeAt(i);
-    if (code < 0x80) {
+    if (escaped && code < 0x20) {
+      bytes += jsonControlBytes(code);
+    } else if (escaped && (code === 0x22 || code === 0x5c)) {
+      bytes += 2;
+    } else if (code < 0x80) {
       bytes += 1;
     } else if (code < 0x800) {
       bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < maxChars) {
-      const next = text.charCodeAt(i + 1);
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      const next = code <= 0xdbff && i + 1 < end ? text.charCodeAt(i + 1) : 0;
       if (next >= 0xdc00 && next <= 0xdfff) {
         bytes += 4;
         i += 1;
       } else {
-        bytes += 3;
+        bytes += escaped ? 6 : 3;
       }
     } else {
       bytes += 3;
@@ -265,15 +277,10 @@ export class TokenBudgetManager {
     return Math.min(totalBytes, this.MAX_ESTIMATION_BYTES);
   }
 
-  private estimateCappedStringBytes(text: string): number {
-    if (text.length <= this.MAX_ESTIMATION_STRING_LENGTH) {
-      return Buffer.byteLength(text, 'utf8');
-    }
-    return (
-      measureUtf8PrefixBytes(text, this.MAX_ESTIMATION_STRING_LENGTH) +
-      TRUNCATED_MARKER_FIXED_BYTES +
-      countDecimalDigits(text.length)
-    );
+  private estimateCappedStringBytes(text: string, escaped = false): number {
+    const bytes = measureUtf8PrefixBytes(text, this.MAX_ESTIMATION_STRING_LENGTH, escaped);
+    if (text.length <= this.MAX_ESTIMATION_STRING_LENGTH) return bytes;
+    return bytes + TRUNCATED_MARKER_FIXED_BYTES + countDecimalDigits(text.length);
   }
 
   private calculateSize(data: unknown): number {
@@ -319,7 +326,7 @@ export class TokenBudgetManager {
     if (value === false) return 5;
     if (valueType === 'number') return estimateNumberBytes(value as number);
     if (valueType === 'string') {
-      return 2 + this.estimateCappedStringBytes(value as string);
+      return 2 + this.estimateCappedStringBytes(value as string, true);
     }
     if (valueType === 'bigint') return 2 + (value as bigint).toString().length;
     if (valueType === 'symbol') return 2 + (value as symbol).toString().length;
@@ -330,11 +337,14 @@ export class TokenBudgetManager {
   private estimateSpecialObjectBytes(value: object): number | null {
     if (value instanceof Error) {
       // {"name":"...","message":"...","stack":"..."}
+      const name = ownDataValue(value, 'name');
+      const message = ownDataValue(value, 'message');
+      const stack = ownDataValue(value, 'stack');
       let bytes = 26;
-      bytes += this.estimateCappedStringBytes(value.name);
-      bytes += this.estimateCappedStringBytes(value.message);
-      if (typeof value.stack === 'string') {
-        bytes += 11 + measureUtf8PrefixBytes(value.stack, this.MAX_ESTIMATION_STRING_LENGTH);
+      bytes += this.estimateCappedStringBytes(typeof name === 'string' ? name : 'Error', true);
+      if (typeof message === 'string') bytes += this.estimateCappedStringBytes(message, true);
+      if (typeof stack === 'string') {
+        bytes += 11 + measureUtf8PrefixBytes(stack, this.MAX_ESTIMATION_STRING_LENGTH, true);
       }
       return bytes;
     }
@@ -398,7 +408,7 @@ export class TokenBudgetManager {
         continue;
       }
       if (total > 2) total += 1; // comma after at least one emitted property
-      total += 3 + Buffer.byteLength(key, 'utf8'); // '"key":'
+      total += 3 + measureUtf8PrefixBytes(key, budget - total, true); // '"key":'
       if (activeSeen === null && nestedValue !== null && typeof nestedValue === 'object') {
         activeSeen = new WeakSet<object>();
         activeSeen.add(obj);

@@ -89,6 +89,42 @@ describe('TokenBudgetManager', () => {
     expect(call?.requestSize).toBe(call?.responseSize);
   });
 
+  it('includes JSON escapes for nested string values and property names', () => {
+    const manager = new TokenBudgetManager();
+    const request = {
+      'key"\\': ['"quoted"\n'.repeat(150), '\b\f\r\t\u0000\u001f', '中文😀', '\ud800', '\udfff'],
+    };
+    const response = { text: '\n'.repeat(1800) };
+    manager.recordToolCall('sample', request, response);
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(Buffer.byteLength(JSON.stringify(request)));
+    expect(call?.responseSize).toBe(Buffer.byteLength(JSON.stringify(response)));
+  });
+
+  it('keeps raw text and MCP text content on the unescaped byte path', () => {
+    const manager = new TokenBudgetManager();
+    const text = '"quoted"\n';
+    manager.recordToolCall('sample', text, { content: [{ type: 'text', text }] });
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(Buffer.byteLength(text));
+    expect(call?.responseSize).toBe(42 + Buffer.byteLength(text));
+  });
+
+  it('skips lazy Error fields and preserves the rest of the request', () => {
+    const get = vi.fn(() => {
+      throw new Error('lazy field');
+    });
+    const error = Object.defineProperties(new Error('sample'), {
+      name: { get },
+      message: { get },
+      stack: { get },
+    });
+    const manager = new TokenBudgetManager();
+    manager.recordToolCall('sample', { text: 'a'.repeat(100), error }, 'ok');
+    expect(get).not.toHaveBeenCalled();
+    expect(manager.getStats().recentCalls[0]?.requestSize).toBeGreaterThan(100);
+  });
+
   it('counts repeated sibling values as data rather than cycles', () => {
     const manager = new TokenBudgetManager();
     const shared = { text: 'a'.repeat(100) };
