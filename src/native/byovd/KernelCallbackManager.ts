@@ -1171,7 +1171,11 @@ export class KernelCallbackManager {
  */
 const PTE_PRESENT = 1n << 0n;
 const PTE_PS = 1n << 7n; // large page (2MB at PD level, 1GB at PDPT level)
-const PTE_PFN_MASK = 0x0000fffffffff000n; // bits 51:12
+const PTE_PFN_MASK = 0x000ffffffffff000n; // 4KB page frame bits 51:12
+const PTE_PFN_MASK_2MB = 0x000fffffffe00000n; // 2MB large page frame bits 51:21 (excludes PAT bit 12)
+const PTE_PFN_MASK_1GB = 0x000fffffc0000000n; // 1GB large page frame bits 51:30 (excludes PAT bit 12)
+const PAGE_OFFSET_2MB_MASK = 0x1fffffn;
+const PAGE_OFFSET_1GB_MASK = 0x3fffffffn;
 
 /** PML4 self-reference entry index on Windows 8+ x64. */
 const PML4_SELF_REF_INDEX = 0x1ed;
@@ -1186,8 +1190,10 @@ const PML4_SCAN_MAX = 16 * 1024 * 1024;
  * by walking the x64 4-level page table. The kernel PML4 (DirectoryTableBase)
  * is resolved once on first translation via a self-reference-entry scan of
  * low physical memory.
+ *
+ * @internal Exported for direct page-table translation unit testing.
  */
-function createByovdKernelInterface(
+export function createByovdKernelInterface(
   byovdManager: import('./ByovdManager').ByovdManager,
 ): KernelMemoryInterface {
   let kernelBaseCache: bigint | null = null;
@@ -1273,9 +1279,9 @@ function createByovdKernelInterface(
       throw new Error(`PDPTE[${pdptIndex}] not present for VA 0x${va.toString(16)}`);
     }
 
-    // Check for 1GB large page
+    // Check for 1GB large page (bits 51:30 physical base + bits 29:0 intra-page offset)
     if ((pdpte & PTE_PS) !== 0n) {
-      return (pdpte & PTE_PFN_MASK) + offset;
+      return (pdpte & PTE_PFN_MASK_1GB) + (va & PAGE_OFFSET_1GB_MASK);
     }
 
     // Read PD entry
@@ -1290,9 +1296,9 @@ function createByovdKernelInterface(
       throw new Error(`PDE[${pdIndex}] not present for VA 0x${va.toString(16)}`);
     }
 
-    // Check for 2MB large page
+    // Check for 2MB large page (bits 51:21 physical base + bits 20:0 intra-page offset)
     if ((pde & PTE_PS) !== 0n) {
-      return (pde & PTE_PFN_MASK) + (va & 0x1fffffn);
+      return (pde & PTE_PFN_MASK_2MB) + (va & PAGE_OFFSET_2MB_MASK);
     }
 
     // Read PT entry
