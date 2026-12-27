@@ -724,10 +724,10 @@ function sliceUtf8Buffer(raw: Buffer, maxBytes: number): Buffer {
   }
   let end = maxBytes;
   const minEnd = Math.max(0, maxBytes - 3);
-  while (end > minEnd && (raw[end]! & 0xc0) === 0x80) {
+  while (end > minEnd && (raw.readUInt8(end) & 0xc0) === 0x80) {
     end -= 1;
   }
-  if ((raw[end]! & 0xc0) === 0x80) {
+  if ((raw.readUInt8(end) & 0xc0) === 0x80) {
     end = maxBytes;
   }
   return raw.subarray(0, end);

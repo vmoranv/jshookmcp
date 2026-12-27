@@ -129,6 +129,26 @@ describe('WsHandlers', () => {
     expect(result.frames[0].payloadLength).toBe(big.length);
   });
 
+  it('keeps the byte budget when a multi-byte character straddles the cut', async () => {
+    await handlers.handleWsMonitorEnable({ maxFrames: 2 });
+    emit(env.session.listeners, 'Network.webSocketCreated', {
+      requestId: 'a',
+      url: 'wss://host/a',
+    });
+    const prefix = 'x'.repeat(WS_PAYLOAD_MAX_BYTES - 1);
+    emit(env.session.listeners, 'Network.webSocketFrameReceived', {
+      requestId: 'a',
+      response: { opcode: 1, payloadData: prefix + '中文' },
+      timestamp: 1,
+    });
+    const frame = env.state.wsFramesByRequest.get('a')?.peek();
+    expect(frame?.payloadTruncated).toBe(true);
+    expect(Buffer.byteLength(frame?.payload ?? '', 'utf8')).toBeLessThanOrEqual(
+      WS_PAYLOAD_MAX_BYTES,
+    );
+    expect(frame?.payload === prefix).toBe(true);
+  });
+
   it('keeps small frame payloads untruncated', async () => {
     await handlers.handleWsMonitorEnable({ maxFrames: 2 });
     emit(env.session.listeners, 'Network.webSocketCreated', {

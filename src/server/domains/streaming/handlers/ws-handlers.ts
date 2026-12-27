@@ -74,7 +74,10 @@ function truncateUtf8ToBytes(text: string, maxBytes: number): string {
   const prefix = text.length > maxBytes ? text.slice(0, maxBytes) : text;
   const raw = Buffer.from(prefix, 'utf8');
   if (raw.length <= maxBytes) return prefix;
-  return raw.subarray(0, maxBytes).toString('utf8');
+  // Avoid creating a replacement character that would exceed the byte budget.
+  let end = maxBytes;
+  while (end > 0 && (raw.readUInt8(end) & 0xc0) === 0x80) end -= 1;
+  return raw.toString('utf8', 0, end);
 }
 
 /**
