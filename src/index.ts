@@ -1,75 +1,31 @@
 #!/usr/bin/env node
 
+import { bootstrapRuntimeEnv } from '@src/config/env-bootstrap';
+import { MCPServer } from '@server/MCPServer';
+import { getConfig, validateConfig } from '@utils/config';
+import { logger } from '@utils/logger';
+import { initRegistry } from '@server/registry/index';
+import { createServerEventBus } from '@server/EventBus';
 import { resolveCliFastPath } from '@utils/cliFastPath';
+import { registerServerInstance, unregisterServerInstance } from '@utils/InstanceRegistry';
+import {
+  cleanupArtifacts,
+  getArtifactRetentionConfig,
+  startArtifactRetentionScheduler,
+} from '@utils/artifactRetention';
+import {
+  SHUTDOWN_TIMEOUT_MS,
+  RUNTIME_ERROR_WINDOW_MS,
+  RUNTIME_ERROR_THRESHOLD,
+} from '@src/constants';
+import { readEnvString } from '@src/config/environment';
+
+bootstrapRuntimeEnv();
 
 interface RuntimeRecoveryState {
   windowStart: number;
   errorCount: number;
   degradedMode: boolean;
-}
-
-interface RuntimeModules {
-  MCPServer: typeof import('@server/MCPServer').MCPServer;
-  getConfig: typeof import('@utils/config').getConfig;
-  validateConfig: typeof import('@utils/config').validateConfig;
-  logger: typeof import('@utils/logger').logger;
-  initRegistry: typeof import('@server/registry/index').initRegistry;
-  createServerEventBus: typeof import('@server/EventBus').createServerEventBus;
-  registerServerInstance: typeof import('@utils/InstanceRegistry').registerServerInstance;
-  unregisterServerInstance: typeof import('@utils/InstanceRegistry').unregisterServerInstance;
-  cleanupArtifacts: typeof import('@utils/artifactRetention').cleanupArtifacts;
-  getArtifactRetentionConfig: typeof import('@utils/artifactRetention').getArtifactRetentionConfig;
-  startArtifactRetentionScheduler: typeof import('@utils/artifactRetention').startArtifactRetentionScheduler;
-  SHUTDOWN_TIMEOUT_MS: number;
-  RUNTIME_ERROR_WINDOW_MS: number;
-  RUNTIME_ERROR_THRESHOLD: number;
-  readEnvString: typeof import('@src/config/environment').readEnvString;
-}
-
-async function loadRuntimeModules(): Promise<RuntimeModules> {
-  // Load env-bootstrap FIRST so import-time constants observe values from `.env`.
-  const { bootstrapRuntimeEnv } = await import('@src/config/env-bootstrap');
-  bootstrapRuntimeEnv();
-
-  const [
-    { MCPServer },
-    { getConfig, validateConfig },
-    { logger },
-    { initRegistry },
-    { createServerEventBus },
-    { registerServerInstance, unregisterServerInstance },
-    { cleanupArtifacts, getArtifactRetentionConfig, startArtifactRetentionScheduler },
-    { SHUTDOWN_TIMEOUT_MS, RUNTIME_ERROR_WINDOW_MS, RUNTIME_ERROR_THRESHOLD },
-    { readEnvString },
-  ] = await Promise.all([
-    import('@server/MCPServer'),
-    import('@utils/config'),
-    import('@utils/logger'),
-    import('@server/registry/index'),
-    import('@server/EventBus'),
-    import('@utils/InstanceRegistry'),
-    import('@utils/artifactRetention'),
-    import('@src/constants'),
-    import('@src/config/environment'),
-  ]);
-
-  return {
-    MCPServer,
-    getConfig,
-    validateConfig,
-    logger,
-    initRegistry,
-    createServerEventBus,
-    registerServerInstance,
-    unregisterServerInstance,
-    cleanupArtifacts,
-    getArtifactRetentionConfig,
-    startArtifactRetentionScheduler,
-    SHUTDOWN_TIMEOUT_MS,
-    RUNTIME_ERROR_WINDOW_MS,
-    RUNTIME_ERROR_THRESHOLD,
-    readEnvString,
-  };
 }
 
 /** Error codes that indicate unrecoverable system-level failures — process must exit. */
@@ -121,51 +77,24 @@ function formatUnknownError(input: unknown): string {
 
 // Instance cleanup is best-effort: `unregisterServerInstance` can be absent
 // or non-promise in trimmed/test wiring, so normalize it before chaining.
-async function safeUnregister(
-  context: string,
-  unregisterFn?: () => Promise<void> | void,
-  logError: (message: string, error: unknown) => void = console.error,
-): Promise<void> {
-  if (!unregisterFn) return;
+async function safeUnregister(context: string): Promise<void> {
   try {
-    await Promise.resolve(unregisterFn());
+    await Promise.resolve(unregisterServerInstance());
   } catch (error) {
-    logError(`unregister failed during ${context}:`, error);
+    logger.error(`unregister failed during ${context}:`, error);
   }
 }
 
 export async function main(): Promise<void> {
-  // Fast-path CLI flags (--version / --help) BEFORE importing MCPServer or
-  // triggering dotenv/config/registry evaluation.
-  const cliFastPath = resolveCliFastPath(process.argv.slice(2), import.meta.url);
-  if (cliFastPath.handled) {
-    if (cliFastPath.output) {
-      process.stdout.write(cliFastPath.output);
-    }
-    process.exit(cliFastPath.exitCode);
-    return;
-  }
-
-  let runtime: RuntimeModules | undefined;
   try {
-    runtime = await loadRuntimeModules();
-    const {
-      MCPServer,
-      getConfig,
-      validateConfig,
-      logger,
-      initRegistry,
-      createServerEventBus,
-      registerServerInstance,
-      unregisterServerInstance,
-      cleanupArtifacts,
-      getArtifactRetentionConfig,
-      startArtifactRetentionScheduler,
-      SHUTDOWN_TIMEOUT_MS,
-      RUNTIME_ERROR_WINDOW_MS,
-      RUNTIME_ERROR_THRESHOLD,
-      readEnvString,
-    } = runtime;
+    const cliFastPath = resolveCliFastPath(process.argv.slice(2), import.meta.url);
+    if (cliFastPath.handled) {
+      if (cliFastPath.output) {
+        process.stdout.write(cliFastPath.output);
+      }
+      process.exit(cliFastPath.exitCode);
+      return;
+    }
 
     const config = getConfig();
     const transportMode =
@@ -234,9 +163,7 @@ export async function main(): Promise<void> {
         logger.error(
           `[${kind}] FATAL unrecoverable error — forcing exit: ${formatUnknownError(reason)}`,
         );
-        void safeUnregister('fatal exit', unregisterServerInstance, (message, error) =>
-          logger.error(message, error),
-        ).finally(() => process.exit(1));
+        void safeUnregister('fatal exit').finally(() => process.exit(1));
         return;
       }
 
@@ -284,9 +211,7 @@ export async function main(): Promise<void> {
       } catch (error) {
         logger.error(`Error during ${reason} shutdown:`, error);
       } finally {
-        await safeUnregister('shutdown', unregisterServerInstance, (message, error) =>
-          logger.error(message, error),
-        );
+        await safeUnregister('shutdown');
       }
       clearTimeout(forceExitTimer);
       process.exit(exitCode);
@@ -318,27 +243,24 @@ export async function main(): Promise<void> {
 
     logger.info('MCP server is running. Press Ctrl+C to stop.');
   } catch (error) {
-    const logError = runtime
-      ? (message: string, ...args: unknown[]) => runtime!.logger.error(message, ...args)
-      : (message: string, ...args: unknown[]) => console.error(message, ...args);
-    await safeUnregister('startup failure', runtime?.unregisterServerInstance, logError);
-    logError('Failed to start MCP server:');
+    await safeUnregister('startup failure');
+    logger.error('Failed to start MCP server:');
 
     if (error instanceof Error) {
-      logError('Error name:', error.name);
-      logError('Error message:', error.message);
-      logError('Error stack:', error.stack);
+      logger.error('Error name:', error.name);
+      logger.error('Error message:', error.message);
+      logger.error('Error stack:', error.stack);
     }
-    logError('Full error object:', JSON.stringify(error, null, 2));
+    logger.error('Full error object:', JSON.stringify(error, null, 2));
 
     const code = (error as Record<string, unknown>)?.['code'];
     const message = error instanceof Error ? error.message : String(error);
 
     if (code === 'EADDRINUSE') {
-      logError('Port is already in use. Please check if another instance is running.');
+      logger.error('Port is already in use. Please check if another instance is running.');
     }
     if (message?.includes('credentials')) {
-      logError('Authentication failed. Please check your API keys or credentials.');
+      logger.error('Authentication failed. Please check your API keys or credentials.');
     }
 
     process.exit(1);

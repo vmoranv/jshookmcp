@@ -543,11 +543,11 @@ function makeMemoryReader(memCtrl: MemoryController): MemoryReaderFn {
  * research/memory.md #3.
  */
 function makeDisassemblerAdapter(): DisassemblerFn {
-  let disasmInstance: import('@modules/disasm/CapstoneDisassembler').Disassembler | null = null;
+  let disasmInstance: import('@server/domains/exploit-dev/utils/disasm').Disassembler | null = null;
 
   return async (instructionBytes, instructionAddress) => {
     if (!disasmInstance) {
-      const { Disassembler } = await import('@modules/disasm/CapstoneDisassembler');
+      const { Disassembler } = await import('@server/domains/exploit-dev/utils/disasm');
       disasmInstance = new Disassembler();
     }
 

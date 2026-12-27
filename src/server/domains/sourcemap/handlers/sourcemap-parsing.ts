@@ -11,7 +11,6 @@ import type {
 } from './shared';
 import {
   decodeMappings,
-  decodeMappingsWithStats,
   countMappingsStats,
   hasProtocol,
   asRecord,
@@ -92,12 +91,11 @@ export function parseSourceMap(
   collector: CodeCollector,
 ): Promise<ParsedSourceMapResult> {
   return loadSourceMap(sourceMapUrl, scriptUrl, collector).then((loaded) => {
-    const { mappings, mappingsCount } = decodeMappingsWithStats(loaded.map.mappings);
+    const mappings = decodeMappings(loaded.map.mappings);
     // ECMA-426 conformance (tc39/source-map-tests): segment indices must be in range.
     const sourcesLength = Array.isArray(loaded.map.sources) ? loaded.map.sources.length : 0;
     const namesLength = Array.isArray(loaded.map.names) ? loaded.map.names.length : 0;
-    for (let i = 0; i < mappings.length; i += 1) {
-      const m = mappings[i]!;
+    for (const m of mappings) {
       if (typeof m.sourceIndex === 'number' && m.sourceIndex >= sourcesLength) {
         throw new Error(
           `invalid mappings: source index ${m.sourceIndex} out of range (${sourcesLength} sources)`,
@@ -109,11 +107,12 @@ export function parseSourceMap(
         );
       }
     }
+    const generatedLines = new Set<number>(mappings.map((item) => item.generatedLine));
     return {
       resolvedUrl: loaded.resolvedUrl,
       map: loaded.map,
       mappings,
-      mappingsCount,
+      mappingsCount: generatedLines.size,
       segmentCount: mappings.length,
     };
   });
@@ -288,8 +287,6 @@ export function flattenIndexedSourceMap(indexed: IndexedSourceMap): SourceMapV3 
   const sources: string[] = [];
   const names: string[] = [];
   const sourcesContent: Array<string | null> = [];
-  const sourceIndexMap = new Map<string, number>();
-  const nameIndexMap = new Map<string, number>();
 
   // Per-line builders. Each entry holds the emitted segment strings plus the
   // running v3 "previous" deltas (column/source/name) required to encode new
@@ -303,32 +300,28 @@ export function flattenIndexedSourceMap(indexed: IndexedSourceMap): SourceMapV3 
     const subNames = sub.names.length > 0 ? sub.names : [];
     const subContent = sub.sourcesContent ?? [];
 
-    // Build O(1) deduplicated remap tables for this section.
-    const sourceRemap = new Int32Array(subSources.length);
+    // Build remap tables for this section.
+    const sourceRemap: number[] = Array.from({ length: subSources.length }, () => 0);
     for (let i = 0; i < subSources.length; i += 1) {
       const source = subSources[i] ?? '';
-      const existing = sourceIndexMap.get(source);
-      if (existing !== undefined) {
+      const existing = sources.indexOf(source);
+      if (existing >= 0) {
         sourceRemap[i] = existing;
       } else {
-        const nextIdx = sources.length;
-        sourceIndexMap.set(source, nextIdx);
-        sourceRemap[i] = nextIdx;
+        sourceRemap[i] = sources.length;
         sources.push(source);
         sourcesContent.push(typeof subContent[i] === 'string' ? (subContent[i] as string) : null);
       }
     }
 
-    const nameRemap = new Int32Array(subNames.length);
+    const nameRemap: number[] = Array.from({ length: subNames.length }, () => 0);
     for (let i = 0; i < subNames.length; i += 1) {
       const name = subNames[i] ?? '';
-      const existing = nameIndexMap.get(name);
-      if (existing !== undefined) {
+      const existing = names.indexOf(name);
+      if (existing >= 0) {
         nameRemap[i] = existing;
       } else {
-        const nextIdx = names.length;
-        nameIndexMap.set(name, nextIdx);
-        nameRemap[i] = nextIdx;
+        nameRemap[i] = names.length;
         names.push(name);
       }
     }
@@ -397,7 +390,7 @@ function emitMapping(
   state.column = generatedColumn;
 
   if (sourceIndex === undefined) {
-    line.segments.push(encodeVlqValue(colDelta));
+    line.segments.push(encodeVlqSegment([colDelta]));
     return;
   }
 
@@ -405,33 +398,38 @@ function emitMapping(
   state.source = sourceIndex;
   // Original line/col are not recoverable from a flattened context without the
   // original positions; we carry the source index only and leave originalLine/
-  // originalColumn deltas at 0 ('AA') so downstream decodeMappings reports them as 1/0.
-  const baseSegment = `${encodeVlqValue(colDelta)}${encodeVlqValue(srcDelta)}AA`;
+  // originalColumn deltas at 0 so downstream decodeMappings reports them as 1/0.
+  const origLineDelta = 0;
+  const origColDelta = 0;
 
   if (nameIndex === undefined) {
-    line.segments.push(baseSegment);
+    line.segments.push(encodeVlqSegment([colDelta, srcDelta, origLineDelta, origColDelta]));
     return;
   }
   const nameDelta = nameIndex - state.name;
   state.name = nameIndex;
-  line.segments.push(`${baseSegment}${encodeVlqValue(nameDelta)}`);
+  line.segments.push(
+    encodeVlqSegment([colDelta, srcDelta, origLineDelta, origColDelta, nameDelta]),
+  );
 }
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
-function encodeVlqValue(raw: number): string {
-  let value = toVlqSigned(raw);
+function encodeVlqSegment(values: number[]): string {
   let out = '';
-  let continuation = true;
-  while (continuation) {
-    const digit = value & 0x1f;
-    value >>>= 5;
-    if (value > 0) {
-      continuation = true;
-      out += BASE64_ALPHABET[digit | 0x20];
-    } else {
-      continuation = false;
-      out += BASE64_ALPHABET[digit];
+  for (const raw of values) {
+    let value = toVlqSigned(raw);
+    let continuation = true;
+    while (continuation) {
+      const digit = value & 0x1f;
+      value >>= 5;
+      if (value > 0) {
+        continuation = true;
+        out += BASE64_ALPHABET[digit | 0x20];
+      } else {
+        continuation = false;
+        out += BASE64_ALPHABET[digit];
+      }
     }
   }
   return out;

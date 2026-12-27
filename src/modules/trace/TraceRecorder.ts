@@ -689,10 +689,6 @@ export class TraceRecorder {
   }
 
   private limitStructuredRuntimeField(value: string): string {
-    // Fast-path: each UTF-16 code unit expands to at most 3 UTF-8 bytes (or 4 for surrogate pairs).
-    if (value.length * 4 <= MAX_STRUCTURED_RUNTIME_FIELD_BYTES) {
-      return value;
-    }
     if (Buffer.byteLength(value, 'utf8') <= MAX_STRUCTURED_RUNTIME_FIELD_BYTES) {
       return value;
     }
@@ -803,14 +799,10 @@ export class TraceRecorder {
     }
 
     const timestamp = Date.now();
-    const batch: TraceSample[] = [];
     for (const [nodeId, timing] of aggregates) {
       const node = nodeById.get(nodeId);
       if (!node) continue;
-      batch.push(this.nodeToSample(node, timing, timestamp));
-    }
-    if (batch.length > 0) {
-      this.db.insertSamples(batch);
+      this.db.insertSample(this.nodeToSample(node, timing, timestamp));
     }
   }
 

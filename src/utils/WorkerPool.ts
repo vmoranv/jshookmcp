@@ -110,7 +110,6 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
       throw this.toError('maxStartupFailures must be an integer >= 1');
     }
 
-    ProcessRegistry.registerNamedPool?.(this.name);
     this.ensureMinWorkers();
   }
 
@@ -163,7 +162,6 @@ export class WorkerPool<TPayload extends Record<string, unknown>, TResult> {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    ProcessRegistry.unregisterNamedPool?.(this.name);
 
     const closeError = this.toError('pool is closed');
     while (this.queuedJobs.length > 0) {

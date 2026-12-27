@@ -4,7 +4,7 @@
 
 import type { MCPServerContext } from '@server/MCPServer.context';
 import type { WorkflowRouteMetadata } from '@server/workflows/WorkflowContract';
-import { getLoadedManifests, onRegistryInvalidate } from '@server/registry/state';
+import { getLoadedManifests } from '@server/registry/state';
 import { getToolDomain } from '@server/registry/views';
 
 // ── Workflow Detection Types ──
@@ -46,11 +46,6 @@ let cachedWorkflowRules: WorkflowRule[] | null = null;
 // LRU cache for detectWorkflowIntent results (queries repeat frequently)
 const intentCache = new Map<string, WorkflowRule | null>();
 const INTENT_CACHE_MAX = 64;
-
-onRegistryInvalidate(() => {
-  cachedWorkflowRules = null;
-  intentCache.clear();
-});
 
 /**
  * Aggregate workflow rules declared by domain manifests.

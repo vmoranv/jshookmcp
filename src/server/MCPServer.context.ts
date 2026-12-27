@@ -279,7 +279,6 @@ export interface ServerMethods {
   reloadExtensions(): Promise<ExtensionReloadResult>;
   listExtensions(): ExtensionListResult;
   executeToolWithTracking(name: string, args: ToolArgs): Promise<ToolResponse>;
-  ensureDomainLoaded?(domainName: string): Promise<unknown>;
 }
 
 // ── Composed context ──

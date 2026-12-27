@@ -8,13 +8,7 @@ export interface CircuitBreakerState {
   state: 'closed' | 'open' | 'half-open';
 }
 
-export const DEFAULT_CIRCUIT_BREAKER_SESSION = 'default';
-
-export type CircuitBreakerEventHandler = (
-  event: 'opened' | 'recovered',
-  toolName: string,
-  sessionId: string,
-) => void;
+export type CircuitBreakerEventHandler = (event: 'opened' | 'recovered', toolName: string) => void;
 
 const FAILURE_THRESHOLD = 3;
 const RECOVERY_MS = 30_000;
@@ -46,22 +40,19 @@ export class ToolCircuitBreaker {
   private readonly halfOpenStartedAt = new Map<string, number>();
   private readonly listeners = new Set<CircuitBreakerEventHandler>();
 
-  private currentSessionId(): string {
-    return getToolRequestContext()?.sessionId ?? DEFAULT_CIRCUIT_BREAKER_SESSION;
-  }
-
   private stateKey(toolName: string): string {
-    return `${this.currentSessionId()}\u0000${toolName}`;
+    const sessionId = getToolRequestContext()?.sessionId ?? 'default';
+    return `${sessionId}\u0000${toolName}`;
   }
 
   onChange(handler: CircuitBreakerEventHandler): void {
     this.listeners.add(handler);
   }
 
-  private emit(event: 'opened' | 'recovered', toolName: string, sessionId: string): void {
+  private emit(event: 'opened' | 'recovered', toolName: string): void {
     for (const handler of this.listeners) {
       try {
-        handler(event, toolName, sessionId);
+        handler(event, toolName);
       } catch {
         // listener errors must not break the breaker
       }
@@ -113,8 +104,7 @@ export class ToolCircuitBreaker {
   }
 
   recordSuccess(toolName: string): void {
-    const sessionId = this.currentSessionId();
-    const key = `${sessionId}\u0000${toolName}`;
+    const key = this.stateKey(toolName);
     const entry = this.states.get(key);
     if (!entry) return;
 
@@ -124,7 +114,7 @@ export class ToolCircuitBreaker {
       this.halfOpenCalls.delete(key);
       this.halfOpenStartedAt.delete(key);
       logger.info(`[CircuitBreaker] ${toolName}: half-open → closed`);
-      this.emit('recovered', toolName, sessionId);
+      this.emit('recovered', toolName);
       return;
     }
 
@@ -161,8 +151,7 @@ export class ToolCircuitBreaker {
   }
 
   recordFailure(toolName: string): void {
-    const sessionId = this.currentSessionId();
-    const key = `${sessionId}\u0000${toolName}`;
+    const key = this.stateKey(toolName);
     let entry = this.states.get(key);
     if (!entry) {
       entry = {
@@ -183,7 +172,7 @@ export class ToolCircuitBreaker {
       this.halfOpenCalls.delete(key);
       this.halfOpenStartedAt.delete(key);
       logger.warn(`[CircuitBreaker] ${toolName}: half-open → open (probe failed)`);
-      this.emit('opened', toolName, sessionId);
+      this.emit('opened', toolName);
       return;
     }
 
@@ -192,7 +181,7 @@ export class ToolCircuitBreaker {
       logger.warn(
         `[CircuitBreaker] ${toolName}: closed → open (${entry.failureCount} consecutive failures)`,
       );
-      this.emit('opened', toolName, sessionId);
+      this.emit('opened', toolName);
     }
   }
 
@@ -204,7 +193,6 @@ export class ToolCircuitBreaker {
     const key = this.stateKey(toolName);
     this.states.delete(key);
     this.halfOpenCalls.delete(key);
-    this.halfOpenStartedAt.delete(key);
   }
 
   getRecoveryMs(): number {

@@ -9,7 +9,7 @@ import type { DomainManifest } from '@server/registry/contracts';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import { memoryScanToolDefinitions } from './definitions';
 import type { MemoryScanHandlers } from './handlers.impl';
-import type { UnifiedProcessManager } from '@server/domains/shared/modules/native';
+import { UnifiedProcessManager } from '@server/domains/shared/modules/native';
 import { readEnvString } from '@src/config/environment';
 import { getRuntimeCore } from '@server/domains/shared/runtime-core';
 
@@ -53,7 +53,6 @@ async function ensure(ctx: MCPServerContext): Promise<H> {
     memoryController,
     platformFactory,
     heapAnalyzerMod,
-    nativeProcessMod,
   ] = await Promise.all([
     import('@native/MemoryScanner'),
     import('@native/NativeMemoryManager.impl'),
@@ -64,7 +63,6 @@ async function ensure(ctx: MCPServerContext): Promise<H> {
     import('@native/MemoryController'),
     import('@native/platform/factory'),
     import('@native/HeapAnalyzer'),
-    import('@server/domains/shared/modules/native'),
   ]);
   // Compose one provider for the core memory path. Compatibility singletons
   // remain exported from their legacy modules, but domain handlers receive
@@ -74,7 +72,7 @@ async function ensure(ctx: MCPServerContext): Promise<H> {
   const domainMemoryScanner = new memoryScanner.MemoryScanner(domainMemoryManager, provider);
   const domainMemoryController = new memoryController.MemoryController(provider);
   if (!globalProcessManager) {
-    globalProcessManager = new nativeProcessMod.UnifiedProcessManager();
+    globalProcessManager = new UnifiedProcessManager();
   }
 
   if (IS_WIN32) {

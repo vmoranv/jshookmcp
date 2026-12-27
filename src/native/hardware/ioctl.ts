@@ -1,4 +1,4 @@
-import type { DeviceIoctlResult } from './types';
+import type { DeviceIoctlResult } from '@modules/hardware/types';
 import {
   closeHandle,
   createFileW,
