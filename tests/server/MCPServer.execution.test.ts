@@ -183,6 +183,21 @@ describe('executeToolWithTracking — tool-execution permission gate', () => {
     expect(ctx.contextGuard.recordDoomLoopCall).not.toHaveBeenCalled();
   });
 
+  it('applies a rule edited in place to the next domain call', async () => {
+    const routerExecute = vi.fn(async () => R.ok().json());
+    const rule = { tool: 'page_navigate', action: 'allow' };
+    const ctx = withToolExecutionConfig(createMockCtx(routerExecute), {
+      allowTools: [],
+      rules: [rule],
+    });
+
+    await executeToolWithTracking(ctx, 'page_navigate', {});
+    rule.action = 'deny';
+    const response = await executeToolWithTracking(ctx, 'page_navigate', {});
+    expect(response).toMatchObject({ isError: true });
+    expect(routerExecute).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks unlisted tools when the allowTools whitelist is non-empty', async () => {
     const ctx = withToolExecutionConfig(createMockCtx(vi.fn()), {
       allowTools: ['page_navigate'],

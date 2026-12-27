@@ -605,6 +605,21 @@ describe('runToolExecutionGate (shared meta-tool gate entry)', () => {
     expect(fourth.at(-1)).toEqual({ tool: 'page_navigate', action: 'allow', source: 'rules' });
   });
 
+  it('does not read arguments for a pattern on a different tool when loop tracking is off', () => {
+    const host: ToolExecutionGateHost = {
+      config: {
+        toolExecution: {
+          allowTools: [],
+          rules: [{ tool: 'other/*', pattern: '*sample*', action: 'deny' }],
+        },
+      },
+    };
+    const read = vi.fn(() => 'sample');
+    const args = Object.defineProperty({}, 'query', { enumerable: true, get: read });
+    expect(runToolExecutionGate(host, 'search_tools', args, { recordDoomLoop: false })).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('skips JSON.stringify when recordDoomLoop is false and no pattern rule exists', () => {
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     const host: ToolExecutionGateHost = {

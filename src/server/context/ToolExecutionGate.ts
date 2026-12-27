@@ -403,19 +403,6 @@ export function buildIsomorphicLoopErrorResponse(
  * the same ToolRequestContext sessionId key as repeat detection.
  */
 
-/* ================================================================== */
-/*  Shared gate entry for the meta-tool paths                          */
-/*                                                                     */
-/*  The domain-tool path composes its gate inline in                   */
-/*  MCPServer.execution.ts (checkToolExecutionGate). The meta tools     */
-/*  (search_tools, activate_tools, ..., call_tool) bypass that path    */
-/*  twice: once at their direct registration wrapper and once when     */
-/*  call_tool dispatches them. Both entry points call the single       */
-/*  runToolExecutionGate below, which composes the SAME single-source  */
-/*  pieces (compileToolRules / evaluateToolRules / recordDoomLoopCall  */
-/*  / response builders) so rule evaluation is never duplicated.       */
-/* ================================================================== */
-
 /** Minimal structural surface of MCPServerContext that the gate needs. */
 export interface ToolExecutionGateHost {
   /**
@@ -491,12 +478,12 @@ function matchesRuleSnapshot(entry: CompiledRuleCacheEntry): boolean {
   let offset = entry.allowToolsLength > 0 ? 1 : 0;
   if (allowTools) {
     for (const tool of allowTools) {
-      if (compiled[offset++]?.tool !== tool) return false;
+      if (compiled.at(offset++)?.tool !== tool) return false;
     }
   }
   if (rules) {
     for (const rule of rules) {
-      const saved = compiled[offset++];
+      const saved = compiled.at(offset++);
       if (
         !saved ||
         saved.tool !== rule.tool ||
@@ -566,7 +553,7 @@ export function getCompiledToolRules(
 }
 
 /**
- * Tool-execution permission gate shared by the meta-tool entry points:
+ * Tool-execution permission gate shared by domain and meta-tool entry points:
  * ordered rules from config.toolExecution (legacy allowTools whitelist
  * compiled as leading allow rules, last matching rule wins) followed by the
  * doom-loop circuit breaker. Deny/doom telemetry mirrors the domain path.
@@ -586,7 +573,12 @@ export function runToolExecutionGate(
     options.recordDoomLoop !== false &&
     MCP_DOOM_LOOP_THRESHOLD > 0 &&
     host.contextGuard !== undefined;
-  const needsArgsJson = hasPatternRule || shouldRecordDoomLoop;
+  const needsArgsJson =
+    shouldRecordDoomLoop ||
+    (hasPatternRule &&
+      compiledRules.some(
+        (rule) => rule.pattern !== undefined && ruleMatchesTool(rule.tool, toolName),
+      ));
   const argsJson = needsArgsJson ? stableSerializeArgs(args) : '';
 
   if (compiledRules.length > 0) {

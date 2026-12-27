@@ -42,6 +42,37 @@ describe('TokenBudgetManager', () => {
     expect(stats.currentUsage).toBe(0);
   });
 
+  it('does not subtract usage for invalid negative content lengths', () => {
+    const manager = new TokenBudgetManager();
+    manager.recordToolCall('sample', { contentLength: -500 }, 'ok');
+    const stats = manager.getStats();
+    expect(stats.currentUsage).toBeGreaterThan(0);
+    expect(stats.recentCalls[0]?.requestSize).toBeGreaterThan(0);
+  });
+
+  it('counts repeated sibling values as data rather than cycles', () => {
+    const manager = new TokenBudgetManager();
+    const shared = { text: 'a'.repeat(100) };
+    manager.recordToolCall('sample', { a: shared, b: shared }, { a: shared, b: { ...shared } });
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(call?.responseSize);
+  });
+
+  it('records cumulative usage after the previous window expires', () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new TokenBudgetManager();
+      manager.recordToolCall('sample', 'previous', 'window');
+      vi.advanceTimersByTime(6 * 60 * 1000);
+      manager.recordToolCall('sample', 'current', 'window');
+      const stats = manager.getStats();
+      expect(stats.recentCalls).toHaveLength(1);
+      expect(stats.recentCalls[0]?.cumulativeTokens).toBe(stats.currentUsage);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('handles circular structures without throwing', () => {
     const manager = TokenBudgetManager.getInstance();
     const circular: Record<string, unknown> = { name: 'root' };

@@ -169,6 +169,11 @@ export class TokenBudgetManager {
       const totalSize = requestSize + responseSize;
       const estimatedTokens = this.estimateTokens(totalSize);
 
+      // Bound the history: drop over-age records, then make room at the hard
+      // cap (RingBuffer would otherwise silently overwrite the oldest record
+      // and drift the running token total).
+      this.pruneStaleHistory();
+      this.evictForCap();
       this.currentUsage += estimatedTokens;
 
       const record: ToolCallRecord = {
@@ -179,11 +184,6 @@ export class TokenBudgetManager {
         estimatedTokens,
         cumulativeTokens: this.currentUsage,
       };
-      // Bound the history: drop over-age records, then make room at the hard
-      // cap (RingBuffer would otherwise silently overwrite the oldest record
-      // and drift the running token total).
-      this.pruneStaleHistory();
-      this.evictForCap();
       this.toolCallHistory.push(record);
       if (this.headTimestamp === null) {
         this.headTimestamp = record.timestamp;
@@ -289,7 +289,8 @@ export class TokenBudgetManager {
       if (
         this.isRecord(data) &&
         typeof data['contentLength'] === 'number' &&
-        Number.isFinite(data['contentLength'])
+        Number.isSafeInteger(data['contentLength']) &&
+        data['contentLength'] >= 0
       ) {
         return Math.min(data['contentLength'] as number, this.MAX_ESTIMATION_BYTES);
       }
@@ -312,7 +313,8 @@ export class TokenBudgetManager {
     if (value === undefined) return 0;
 
     const valueType = typeof value;
-    if (valueType === 'boolean') return value ? 4 : 5;
+    if (value === true) return 4;
+    if (value === false) return 5;
     if (valueType === 'number') return estimateNumberBytes(value as number);
     if (valueType === 'string') {
       return 2 + this.estimateCappedStringBytes(value as string);
@@ -347,19 +349,19 @@ export class TokenBudgetManager {
     seen: WeakSet<object> | null,
   ): number {
     let total = 2; // "[]"
+    let activeSeen = seen;
     const limit = Math.min(items.length, this.MAX_ESTIMATION_ARRAY_ITEMS);
     for (let i = 0; i < limit; i++) {
       if (i > 0) total += 1; // ","
-      const item = items[i];
+      const item = items.at(i);
       if (item === undefined) {
         total += 4; // JSON serializes undefined array elements as null
       } else {
-        let childSeen = seen;
-        if (childSeen === null && item !== null && typeof item === 'object') {
-          childSeen = new WeakSet<object>();
-          childSeen.add(items);
+        if (activeSeen === null && item !== null && typeof item === 'object') {
+          activeSeen = new WeakSet<object>();
+          activeSeen.add(items);
         }
-        total += this.estimateValueBytes(item, depth + 1, budget - total, childSeen);
+        total += this.estimateValueBytes(item, depth + 1, budget - total, activeSeen);
       }
       if (total >= budget) {
         return budget;
@@ -377,13 +379,6 @@ export class TokenBudgetManager {
     budget: number,
     seen: WeakSet<object> | null,
   ): number {
-    if (seen !== null) {
-      if (seen.has(obj)) {
-        return 12; // "[Circular]"
-      }
-      seen.add(obj);
-    }
-
     let total = 2; // "{}"
     let count = 0;
     let activeSeen = seen;
@@ -441,11 +436,15 @@ export class TokenBudgetManager {
       return Math.min(markerBytes, budget);
     }
 
-    if (Array.isArray(obj)) {
-      return this.estimateArrayBytes(obj, depth, budget, seen);
-    }
-
-    return this.estimateObjectBytes(obj as Record<string, unknown>, depth, budget, seen);
+    // Track only the current path. Sibling properties can legitimately
+    // reference the same value, which is serialized once per occurrence.
+    if (seen?.has(obj)) return Math.min(12, budget);
+    seen?.add(obj);
+    const size = Array.isArray(obj)
+      ? this.estimateArrayBytes(obj, depth, budget, seen)
+      : this.estimateObjectBytes(obj as Record<string, unknown>, depth, budget, seen);
+    seen?.delete(obj);
+    return size;
   }
 
   private estimateTokens(bytes: number): number {
