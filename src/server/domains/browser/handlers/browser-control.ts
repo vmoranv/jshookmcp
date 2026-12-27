@@ -455,7 +455,7 @@ export class BrowserControlHandlers {
           ttlMs: 10 * 60_000,
           kind: 'chrome_connect_approval',
           instruction:
-            'Re-call browser_attach or browser_launch(mode="connect") with resumeToken=<requestState> and resumeResponses={ approved: true } after clicking Allow.',
+            'After clicking Allow in Chrome, repeat the same call with the returned requestState as resumeToken and set resumeResponses.approved to true.',
         },
       );
       return bridge.suspensionToResponse(suspension);

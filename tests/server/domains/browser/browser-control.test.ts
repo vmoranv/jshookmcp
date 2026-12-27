@@ -1271,6 +1271,8 @@ describe('BrowserControlHandlers – Chrome approval suspension', () => {
     expect(body.resultType).toBe('input_required');
     expect(m.collector.connect).toHaveBeenCalledOnce();
     expect(m.deps.clearAttachedTargetContext).not.toHaveBeenCalled();
+    expect(body.instruction).toContain('requestState');
+    expect(body.instruction).not.toMatch(/[<>]/);
     expect(bridge.buildInputRequiredSuspension).toHaveBeenCalledOnce();
   });
 

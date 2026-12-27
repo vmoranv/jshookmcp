@@ -87,12 +87,14 @@ export class TabRegistry<PageLike = unknown> {
           existing.meta.url !== meta.url ||
           existing.meta.title !== meta.title ||
           existing.stale;
-        existing.meta = meta;
-        existing.stale = false;
-        if (changed) this.revision += 1;
+        if (changed) {
+          existing.meta = { ...meta };
+          existing.stale = false;
+          this.revision += 1;
+        }
       } else {
         // WeakMap had reference but tabsById was cleared — re-create entry
-        this.tabsById.set(existingId, { page, meta, stale: false });
+        this.tabsById.set(existingId, { page, meta: { ...meta }, stale: false });
         this.revision += 1;
       }
       return existingId;
@@ -101,7 +103,7 @@ export class TabRegistry<PageLike = unknown> {
     globalIdCounter += 1;
     const pageId = `tab-${globalIdCounter}`;
     this.pageIdByHandle.set(handle, pageId);
-    this.tabsById.set(pageId, { page, meta, stale: false });
+    this.tabsById.set(pageId, { page, meta: { ...meta }, stale: false });
     this.revision += 1;
     logger.debug(`[TabRegistry] Registered page ${pageId} (index=${meta.index}, url=${meta.url})`);
     return pageId;
@@ -120,7 +122,7 @@ export class TabRegistry<PageLike = unknown> {
     for (let i = 0; i < pages.length; i++) {
       const page = pages[i]!;
       const meta = metaList[i] ?? { index: i, url: '', title: '' };
-      const pageId = this.registerPage(page, { ...meta, index: i });
+      const pageId = this.registerPage(page, meta.index === i ? meta : { ...meta, index: i });
       activeIds.add(pageId);
     }
 

@@ -10,6 +10,7 @@ vi.mock('@src/utils/logger', () => ({
   },
 }));
 
+import { TabRegistry } from '@modules/browser/TabRegistry';
 import { ToolCallContextGuard } from '@server/ToolCallContextGuard';
 import { META_TOOL_NAMES } from '@server/MCPServer.search';
 import { runWithToolRequestContext } from '@server/runtime/ToolRequestContext';
@@ -50,6 +51,30 @@ describe('ToolCallContextGuard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  it('includes the active registry revision in the enriched response', () => {
+    const registry = new TabRegistry<object>();
+    const page = {};
+    const id = registry.registerPage(page, { index: 0, url: meta.url, title: meta.title });
+    registry.setCurrentPageId(id);
+    const guard = new ToolCallContextGuard(() => registry);
+    const readContext = () =>
+      JSON.parse(getText(guard.enrichResponse('page_navigate', makeResponse('{}'))))._tabContext;
+
+    expect(readContext()).toMatchObject({ pageId: id, revision: registry.getRevision() });
+    registry.bindAlias('active', id);
+    expect(readContext().revision).toBe(registry.getRevision());
+  });
+
+  it.each(['{}', '{"ok":true}', '{\n  "ok": true\n}'])(
+    'preserves literal dollar sequences in tab metadata for %s',
+    (raw) => {
+      const context = { ...meta, title: 'Cost $$ and $&', revision: 7 };
+      const guard = new ToolCallContextGuard(() => ({ getContextMeta: () => context }));
+      const result = guard.enrichResponse('page_navigate', makeResponse(raw));
+      expect(JSON.parse(getText(result))).toEqual({ ...JSON.parse(raw), _tabContext: context });
+    },
+  );
 
   it('injects tab context into compact JSON responses for context-sensitive tools', () => {
     const guard = new ToolCallContextGuard(() => ({

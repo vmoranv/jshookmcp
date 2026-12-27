@@ -341,6 +341,22 @@ describe('TabRegistry', () => {
     });
   });
 
+  it('snapshots caller metadata when first registering and updating a tab', () => {
+    const registry = new TabRegistry<object>();
+    const page = {};
+    const meta = { index: 0, url: TEST_URLS.root, title: 'First' };
+    const id = registry.registerPage(page, meta);
+    for (const title of ['Second', 'Third']) {
+      const revision = registry.getRevision();
+      const previous = meta.title;
+      meta.title = title;
+      expect(registry.getTabById(id)?.title).toBe(previous);
+      registry.registerPage(page, meta);
+      expect(registry.getTabById(id)?.title).toBe(title);
+      expect(registry.getRevision()).toBeGreaterThan(revision);
+    }
+  });
+
   it('exposes a monotonic revision and leaves it stable for identical metadata', () => {
     const registry = new TabRegistry<object>();
     const page = {};

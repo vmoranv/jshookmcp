@@ -8,6 +8,7 @@ import { logger } from '@utils/logger';
 import { META_TOOL_NAMES } from '@server/MCPServer.search.meta-names';
 
 export interface TabContextProvider {
+  getRevision?(): number;
   getContextMeta(): {
     url: string | null;
     title: string | null;
@@ -238,7 +239,8 @@ export class TabContextEnricher {
         if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
           // Guard: skip if _tabContext was already injected (prevents double-injection)
           if ('_tabContext' in parsed) return response;
-          firstText.text = this.spliceTabContext(raw, meta);
+          const revision = meta.revision ?? provider.getRevision?.();
+          firstText.text = this.spliceTabContext(raw, meta, revision);
           return response;
         }
       } catch {
@@ -261,15 +263,15 @@ export class TabContextEnricher {
       title: string | null;
       tabIndex: number | null;
       pageId: string | null;
-      revision?: number;
     },
+    revision?: number,
   ): string {
     const tabContext = {
       url: meta.url,
       title: meta.title,
       tabIndex: meta.tabIndex,
       pageId: meta.pageId,
-      ...(typeof meta.revision === 'number' ? { revision: meta.revision } : {}),
+      ...(typeof revision === 'number' ? { revision } : {}),
     };
 
     // Empty objects first: a pretty empty object (`{\n}`) also matches the
@@ -278,17 +280,17 @@ export class TabContextEnricher {
     const compactJson = JSON.stringify(tabContext);
     // eslint-disable-next-line security/detect-unsafe-regex
     if (/^\s*\{\s*\}\s*$/.test(raw)) {
-      return raw.replace(/\{\s*\}\s*$/, `{"_tabContext":${compactJson}}`);
+      return raw.replace(/\{\s*\}\s*$/, () => `{"_tabContext":${compactJson}}`);
     }
 
     // Detect pretty-print: if the closing brace is on its own line, match style
     // eslint-disable-next-line security/detect-unsafe-regex
     if (/\n\}\s*$/.test(raw)) {
       const prettyJson = JSON.stringify(tabContext, null, 2).replace(/\n/g, '\n  ');
-      return raw.replace(/\n\}\s*$/, `,\n  "_tabContext": ${prettyJson}\n}`);
+      return raw.replace(/\n\}\s*$/, () => `,\n  "_tabContext": ${prettyJson}\n}`);
     }
 
-    return raw.replace(/\}\s*$/, `,"_tabContext":${compactJson}}`);
+    return raw.replace(/\}\s*$/, () => `,"_tabContext":${compactJson}}`);
   }
 
   /**
