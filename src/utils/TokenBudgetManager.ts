@@ -28,6 +28,12 @@ export type ExternalCleanupFn = () => void;
 const TRUNCATED_MARKER_FIXED_BYTES = 15; // "...[truncated:]"
 const OBJECT_TRUNCATED_KEYS_ESTIMATE_BYTES = 24; // ',"__truncatedKeys":999'
 
+// Size accounting must not invoke user-defined getters or treat inherited
+// properties as response metadata. Read only the individual fields inspected.
+function ownDataValue(obj: object, key: string | number): unknown {
+  return Object.getOwnPropertyDescriptor(obj, key)?.value;
+}
+
 /**
  * Count decimal digits of a non-negative integer without string allocation.
  *
@@ -211,16 +217,16 @@ export class TokenBudgetManager {
   private hasDetailedSummarySize(
     value: unknown,
   ): value is { detailId: unknown; summary: { size: number } } {
-    if (!this.isRecord(value) || !('detailId' in value)) {
+    if (!this.isRecord(value) || !Object.hasOwn(value, 'detailId')) {
       return false;
     }
 
-    const summary = value.summary;
+    const summary = ownDataValue(value, 'summary');
     if (!this.isRecord(summary)) {
       return false;
     }
 
-    const { size } = summary;
+    const size = ownDataValue(summary, 'size');
     return typeof size === 'number' && Number.isFinite(size) && size > 0;
   }
 
@@ -236,18 +242,18 @@ export class TokenBudgetManager {
    */
   private tryEstimateMcpEnvelope(data: unknown): number | null {
     if (!this.isRecord(data)) return null;
-    const content = data['content'];
+    const content = ownDataValue(data, 'content');
     if (!Array.isArray(content) || content.length === 0) return null;
 
-    const baseOverheadBytes = 14 + (data['isError'] === true ? 14 : 0);
+    const baseOverheadBytes = 14 + (ownDataValue(data, 'isError') === true ? 14 : 0);
     const perItemOverheadBytes = 28;
     let totalBytes = baseOverheadBytes;
 
-    for (const item of content) {
-      if (!this.isRecord(item)) return null;
-      if (item['type'] !== 'text' || typeof item['text'] !== 'string') return null;
-
-      const text = item['text'] as string;
+    for (let index = 0; index < content.length; index++) {
+      const item = ownDataValue(content, index);
+      if (!this.isRecord(item) || ownDataValue(item, 'type') !== 'text') return null;
+      const text = ownDataValue(item, 'text');
+      if (typeof text !== 'string') return null;
       const textBytes = this.estimateCappedStringBytes(text);
 
       totalBytes += perItemOverheadBytes + textBytes;
@@ -286,13 +292,9 @@ export class TokenBudgetManager {
       }
 
       // Fast path 2: Direct pre-measured contentLength attribute
-      if (
-        this.isRecord(data) &&
-        typeof data['contentLength'] === 'number' &&
-        Number.isSafeInteger(data['contentLength']) &&
-        data['contentLength'] >= 0
-      ) {
-        return Math.min(data['contentLength'] as number, this.MAX_ESTIMATION_BYTES);
+      const length = this.isRecord(data) ? ownDataValue(data, 'contentLength') : undefined;
+      if (typeof length === 'number' && Number.isSafeInteger(length) && length >= 0) {
+        return Math.min(length, this.MAX_ESTIMATION_BYTES);
       }
 
       // Fast path 3: Common MCP envelope — skip general traversal
@@ -353,7 +355,7 @@ export class TokenBudgetManager {
     const limit = Math.min(items.length, this.MAX_ESTIMATION_ARRAY_ITEMS);
     for (let i = 0; i < limit; i++) {
       if (i > 0) total += 1; // ","
-      const item = items.at(i);
+      const item = ownDataValue(items, i);
       if (item === undefined) {
         total += 4; // JSON serializes undefined array elements as null
       } else {
@@ -390,12 +392,12 @@ export class TokenBudgetManager {
         total += OBJECT_TRUNCATED_KEYS_ESTIMATE_BYTES;
         break;
       }
-      const nestedValue = obj[key];
+      const nestedValue = ownDataValue(obj, key);
       if (nestedValue === undefined) {
         count++;
         continue;
       }
-      if (count > 0) total += 1; // ","
+      if (total > 2) total += 1; // comma after at least one emitted property
       total += 3 + Buffer.byteLength(key, 'utf8'); // '"key":'
       if (activeSeen === null && nestedValue !== null && typeof nestedValue === 'object') {
         activeSeen = new WeakSet<object>();

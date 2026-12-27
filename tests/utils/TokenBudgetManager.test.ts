@@ -50,6 +50,45 @@ describe('TokenBudgetManager', () => {
     expect(stats.recentCalls[0]?.requestSize).toBeGreaterThan(0);
   });
 
+  it('keeps estimating ordinary data without calling enumerable getters', () => {
+    const manager = new TokenBudgetManager();
+    const read = vi.fn(() => {
+      throw new Error('a size estimate must not evaluate computed properties');
+    });
+    const details = Object.defineProperty({ text: 'some data' }, 'derived', {
+      enumerable: true,
+      get: read,
+    });
+    const request = Object.defineProperty({ details }, 'contentLength', {
+      enumerable: true,
+      get: read,
+    });
+    const response = Object.defineProperty({ details }, 'content', { enumerable: true, get: read });
+    manager.recordToolCall('sample', request, response);
+    const call = manager.getStats().recentCalls[0];
+    expect(read).not.toHaveBeenCalled();
+    expect(call?.requestSize).toBeGreaterThan(10);
+    expect(call?.responseSize).toBe(call?.requestSize);
+  });
+
+  it('does not invoke array or envelope accessors while estimating size', () => {
+    const manager = new TokenBudgetManager();
+    const read = vi.fn(() => 'value');
+    const items = Object.defineProperty(['safe', 'data'], '1', { enumerable: true, get: read });
+    const item = Object.defineProperty({ type: 'text' }, 'text', { enumerable: true, get: read });
+    manager.recordToolCall('sample', items, { content: [item] });
+    expect(read).not.toHaveBeenCalled();
+    expect(manager.getStats().currentUsage).toBeGreaterThan(0);
+  });
+
+  it('ignores inherited size metadata when measuring an object', () => {
+    const manager = new TokenBudgetManager();
+    const request = Object.assign(Object.create({ contentLength: 5000 }), { text: 'ok' });
+    manager.recordToolCall('sample', request, { text: 'ok' });
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(call?.responseSize);
+  });
+
   it('counts repeated sibling values as data rather than cycles', () => {
     const manager = new TokenBudgetManager();
     const shared = { text: 'a'.repeat(100) };
