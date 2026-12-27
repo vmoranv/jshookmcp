@@ -58,7 +58,7 @@ export class PersistentCache {
   private initPromise: Promise<void> | null = null;
   private stats = { hits: 0, misses: 0, sets: 0, deletes: 0 };
   /** Pending read-hit access stats flushed periodically and on close(). */
-  private pendingAccess = new Map<string, PendingAccessStat>();
+  private readonly pendingAccess = new Map<string, PendingAccessStat>();
   private accessFlushTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: PersistentCacheOptions = {}) {
@@ -226,10 +226,13 @@ export class PersistentCache {
       existing.delta += 1;
       existing.lastAccessedAt = now;
     } else {
+      // A previous transaction may have failed. Keep the retry batch bounded
+      // without attempting another blocking write on each subsequent read.
+      if (this.pendingAccess.size >= ACCESS_FLUSH_MAX_BATCH) return;
       this.pendingAccess.set(key, { delta: 1, lastAccessedAt: now });
     }
 
-    if (this.pendingAccess.size >= ACCESS_FLUSH_MAX_BATCH) {
+    if (!existing && this.pendingAccess.size >= ACCESS_FLUSH_MAX_BATCH) {
       this.flushAccessStats();
     } else if (this.accessFlushTimer === null) {
       this.accessFlushTimer = setInterval(() => {
@@ -249,10 +252,10 @@ export class PersistentCache {
       return;
     }
 
-    const batch = this.pendingAccess;
-    this.pendingAccess = new Map<string, PendingAccessStat>();
     try {
-      this.statements.flushAccessTx(batch);
+      // better-sqlite3 commits synchronously. Retain the batch on rollback for the next tick.
+      this.statements.flushAccessTx(this.pendingAccess);
+      this.pendingAccess.clear();
     } catch (error) {
       logger.debug(`PersistentCache[${this.options.name}] access-stats flush error:`, error);
     }
@@ -343,8 +346,8 @@ export class PersistentCache {
             `${error instanceof Error ? error.message : String(error)}`,
         );
         try {
-          this.pendingAccess.delete(key);
           this.statements.deleteByKey.run(key);
+          this.pendingAccess.delete(key);
         } catch {
           // Deletion failing is not worth surfacing — the next read will retry.
         }
@@ -358,8 +361,8 @@ export class PersistentCache {
         logger.warn(
           `PersistentCache[${this.options.name}] discarding entry with unexpected format for key "${key}"`,
         );
-        this.pendingAccess.delete(key);
         this.statements.deleteByKey.run(key);
+        this.pendingAccess.delete(key);
         return miss();
       }
 
@@ -401,8 +404,8 @@ export class PersistentCache {
       const serialized = JSON.stringify(wrappedValue);
       const valueBytes = Buffer.byteLength(serialized, 'utf8');
 
-      this.pendingAccess.delete(key);
       this.statements.set.run(key, serialized, valueBytes, expiresAt, now, now);
+      this.pendingAccess.delete(key);
       this.stats.sets++;
 
       return true;
@@ -422,8 +425,8 @@ export class PersistentCache {
     }
 
     try {
-      this.pendingAccess.delete(key);
       const result = this.statements.deleteByKey.run(key);
+      this.pendingAccess.delete(key);
 
       if (result.changes > 0) {
         this.stats.deletes++;
@@ -446,8 +449,8 @@ export class PersistentCache {
     }
 
     try {
-      this.pendingAccess.clear();
       this.db.exec('DELETE FROM cache_entries');
+      this.pendingAccess.clear();
     } catch (error) {
       logger.error(`PersistentCache[${this.options.name}] clear error:`, error);
     }
@@ -521,6 +524,7 @@ export class PersistentCache {
     try {
       this.flushAccessStats();
       this.db.close();
+      this.pendingAccess.clear();
       this.statements = null;
       this.db = null;
       this.initialized = false;

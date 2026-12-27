@@ -398,6 +398,32 @@ describe('PersistentCache', () => {
   });
 
   describe('prepared statement caching and batched access stats', () => {
+    it.each(['flush', 'set', 'delete', 'clear'])(
+      'keeps pending hits when %s fails temporarily',
+      async (operation) => {
+        const cache = new PersistentCache({ dbPath: testDbPath, name: 'retry' });
+        await cache.init();
+        const db = (cache as unknown as { db: import('better-sqlite3').Database }).db;
+        try {
+          await cache.set('key', 'before');
+          expect(await cache.get('key')).toBe('before');
+          db.pragma('query_only = ON');
+          if (operation === 'flush') cache.flushAccessStats();
+          if (operation === 'set') expect(await cache.set('key', 'after')).toBe(false);
+          if (operation === 'delete') expect(await cache.delete('key')).toBe(false);
+          if (operation === 'clear') await cache.clear();
+          db.pragma('query_only = OFF');
+          cache.flushAccessStats();
+          cache.flushAccessStats();
+          expect(
+            db.prepare('SELECT accessCount FROM cache_entries WHERE key = ?').get('key'),
+          ).toEqual({ accessCount: 1 });
+        } finally {
+          await cache.close();
+        }
+      },
+    );
+
     it('sets busy_timeout, reuses cached prepared statements, and batches read-hit access stats', async () => {
       const cache = new PersistentCache({ dbPath: testDbPath, name: 'perf-test' });
       await cache.init();
