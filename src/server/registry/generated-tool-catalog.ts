@@ -5044,7 +5044,12 @@ export const GENERATED_TOOL_CATALOG = [
       description: 'Detect Canvas/WebGL game engines in the page.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          canvasId: {
+            type: 'string',
+            description: 'Canvas element ID or index to target',
+          },
+        },
       },
       annotations: {
         readOnlyHint: true,
@@ -27479,6 +27484,10 @@ export const GENERATED_TOOL_CATALOG = [
             },
             description: 'Hex payload samples',
           },
+          name: {
+            type: 'string',
+            description: 'Optional custom name for the auto-detected protocol pattern',
+          },
         },
         required: ['hexPayloads'],
       },
@@ -27726,6 +27735,11 @@ export const GENERATED_TOOL_CATALOG = [
               required: ['direction', 'timestamp', 'fields', 'raw'],
             },
             description: 'Captured protocol messages',
+          },
+          simplify: {
+            type: 'boolean',
+            description: 'Simplify the inferred state machine by merging equivalent states',
+            default: false,
           },
         },
         required: ['messages'],
@@ -29105,7 +29119,12 @@ export const GENERATED_TOOL_CATALOG = [
       description: 'Detect the active Skia renderer backend from the current page context.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          canvasId: {
+            type: 'string',
+            description: 'Optional canvas element ID to target for renderer detection.',
+          },
+        },
         required: [],
       },
     },
@@ -29122,6 +29141,11 @@ export const GENERATED_TOOL_CATALOG = [
           canvasId: {
             type: 'string',
             description: 'Optional canvas element ID to target for extraction.',
+          },
+          includeDrawCommands: {
+            type: 'boolean',
+            default: true,
+            description: 'Include captured draw commands in the extracted scene tree.',
           },
         },
         required: [],
