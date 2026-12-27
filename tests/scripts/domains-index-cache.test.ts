@@ -65,6 +65,21 @@ describe('OPT-07 domains-index codegen cache', () => {
     await rm(rootDir, { recursive: true, force: true });
   });
 
+  it('invalidates the catalog when an imported default outside the domains changes', async () => {
+    const opts = { scriptPath, domainsDir, registryDir, rootDir };
+    const constants = join(rootDir, 'src', 'constants');
+    await mkdir(constants, { recursive: true });
+    const dependency = join(constants, 'browser.ts');
+    await writeFile(dependency, 'export const LIMIT = 1;');
+    await writeFile(
+      join(domainsDir, 'alpha', 'definitions.ts'),
+      "import { LIMIT } from '@src/constants/browser'; export const config = { default: LIMIT };",
+    );
+    const before = await computeDomainsIndexInputHash(opts);
+    await writeFile(dependency, 'export const LIMIT = 2;');
+    expect(await computeDomainsIndexInputHash(opts)).not.toBe(before);
+  });
+
   it('produces a deterministic input hash and invalidates when manifest or script changes', async () => {
     const opts = { scriptPath, domainsDir, registryDir, rootDir };
     const hash1 = await computeDomainsIndexInputHash(opts);

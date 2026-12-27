@@ -31,7 +31,8 @@ async function collectHashableFiles(rootDir, excludeBasenames = null) {
     let entries;
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
       return;
     }
     const subdirs = [];
@@ -67,7 +68,7 @@ async function hashFileOrNull(filePath) {
 
 /**
  * Compute a deterministic SHA-256 fingerprint across the generator script,
- * non-generated registry sources, and all domain manifest/tool source files.
+ * source inputs (including imported defaults), and dependency metadata.
  */
 export async function computeDomainsIndexInputHash(options = {}) {
   const scriptPath = options.scriptPath ?? SCRIPT_PATH;
@@ -75,26 +76,38 @@ export async function computeDomainsIndexInputHash(options = {}) {
   const registryDir = options.registryDir ?? REGISTRY_DIR;
   const rootDir = options.rootDir ?? path.resolve('.');
 
-  const [domainFiles, registryFiles] = await Promise.all([
-    collectHashableFiles(domainsDir),
-    collectHashableFiles(registryDir, GENERATED_BASENAMES),
-  ]);
-
-  const allFiles = [scriptPath, ...registryFiles, ...domainFiles]
+  // A definition can import defaults from constants, modules, or the SDK.
+  // Hash the source trees conservatively, but never hash our own outputs.
+  const sourceRoot = path.resolve(rootDir, 'src');
+  const roots = [sourceRoot, path.resolve(rootDir, 'packages/extension-sdk/src')];
+  for (const dir of [domainsDir, registryDir]) {
+    if (path.relative(sourceRoot, dir).startsWith('..')) roots.push(dir);
+  }
+  const inputs = await Promise.all(
+    roots.map((dir) => collectHashableFiles(dir, GENERATED_BASENAMES)),
+  );
+  const metadata = ['package.json', 'pnpm-lock.yaml', 'tsconfig.json']
+    .map((file) => path.resolve(rootDir, file))
+    .filter((file) => existsSync(file));
+  const allFiles = [scriptPath, ...inputs.flat(), ...metadata]
     .map((filePath) => ({
       filePath,
       relKey: path.relative(rootDir, filePath).replace(/\\/g, '/'),
     }))
     .toSorted((a, b) => (a.relKey < b.relKey ? -1 : a.relKey > b.relKey ? 1 : 0));
 
-  const buffers = await Promise.all(allFiles.map((item) => fs.readFile(item.filePath)));
+  const batchSize = 64;
   const hash = createHash('sha256');
   hash.update(`v${CACHE_SCHEMA_VERSION}\0`);
-  for (let i = 0; i < allFiles.length; i++) {
-    hash.update(allFiles[i].relKey);
-    hash.update('\0');
-    hash.update(buffers[i]);
-    hash.update('\0');
+  for (let i = 0; i < allFiles.length; i += batchSize) {
+    const batch = allFiles.slice(i, i + batchSize);
+    const buffers = await Promise.all(batch.map((item) => fs.readFile(item.filePath)));
+    for (const [index, item] of batch.entries()) {
+      hash.update(item.relKey);
+      hash.update('\0');
+      hash.update(buffers[index]);
+      hash.update('\0');
+    }
   }
   return hash.digest('hex');
 }
