@@ -43,15 +43,7 @@ import {
 import { renderToolArgsAttrs } from '@server/observability/toolArgsPolicy';
 import { launchSignalAttrs } from '@server/observability/launchSignals';
 import { failureSpanAttrs } from '@server/observability/failureFingerprint';
-import {
-  buildDoomLoopErrorResponse,
-  buildToolGateDenyResponse,
-  compileToolRules,
-  evaluateToolRules,
-  stableSerializeArgs,
-  type ToolPermissionRule,
-} from '@server/ToolCallContextGuard';
-import type { ToolExecutionConfig } from '@internal-types/config';
+import { runToolExecutionGate } from '@server/ToolCallContextGuard';
 import { getTypedDomain, type MCPServerContext } from '@server/MCPServer.context';
 import type { ToolArgs, ToolResponse } from '@server/types';
 import {
@@ -63,7 +55,6 @@ import {
   COST_HINT_SECURITY,
   COST_HINT_WORKFLOW,
   DEFAULT_RETRY_AFTER_SEC,
-  MCP_DOOM_LOOP_THRESHOLD,
   TOOL_EXEC_HANG_WATCHDOG_MS,
 } from '@src/constants';
 import {
@@ -218,35 +209,6 @@ export function estimateBrowserSessionToolCostMs(toolName: string, args: ToolArg
 }
 
 /**
- * Compiled rule lists keyed on the `toolExecution` config object identity.
- *
- * WHY: the gate runs 2-3x per physical `call_tool`, and `compileToolRules`
- * allocates three arrays plus a spread from STATIC, process-lifetime config on
- * every pass. A WeakMap keeps the compile off the hot path while still
- * invalidating automatically if a caller swaps the config object (tests do).
- * The array references are re-checked so reassigning `allowTools`/`rules` on
- * the SAME object also invalidates; nothing in this repo mutates them in place.
- * The list is frozen so a consumer cannot mutate the shared copy.
- */
-const compiledRuleCache = new WeakMap<
-  object,
-  { allowTools: unknown; rules: unknown; compiled: readonly ToolPermissionRule[] }
->();
-
-function getCompiledToolRules(
-  toolExecution: ToolExecutionConfig | undefined,
-): readonly ToolPermissionRule[] {
-  if (toolExecution === undefined) return compileToolRules([], []);
-  const allowTools = toolExecution.allowTools ?? [];
-  const rules = toolExecution.rules ?? [];
-  const cached = compiledRuleCache.get(toolExecution);
-  if (cached && cached.allowTools === allowTools && cached.rules === rules) return cached.compiled;
-  const compiled = Object.freeze(compileToolRules(allowTools, rules));
-  compiledRuleCache.set(toolExecution, { allowTools, rules, compiled });
-  return compiled;
-}
-
-/**
  * Tool-execution permission gate: ordered rules from ctx.config.toolExecution
  * (legacy allowTools whitelist compiled as leading allow rules, last matching
  * rule wins) followed by the doom-loop circuit breaker. Runs BEFORE any
@@ -267,52 +229,7 @@ function checkToolExecutionGate(
     return buildDangerousCapabilityDenyResponse(name, dangerousCapability);
   }
 
-  const toolExecution = ctx.config?.toolExecution;
-  const compiledRules = getCompiledToolRules(toolExecution);
-  // WHY the serialization is conditional: `stableSerializeArgs` is a full
-  // JSON.stringify of every argument and this gate runs 2-3x per physical
-  // call. Its only consumers are (a) rule `pattern` matching and (b) the
-  // doom-loop key. With an empty compiled list `evaluateToolRules` cannot
-  // match anything, and with the breaker disabled (`MCP_DOOM_LOOP_THRESHOLD=0`)
-  // `recordDoomLoopCall` returns before reading the key — so in that case no
-  // consumer can observe the value and computing it is pure waste.
-  const doomLoopEnabled = MCP_DOOM_LOOP_THRESHOLD > 0;
-  const needsArgsJson = compiledRules.length > 0 || doomLoopEnabled;
-  const argsJson = needsArgsJson ? stableSerializeArgs(args) : '';
-  const decision = evaluateToolRules(compiledRules, name, argsJson);
-  if (!decision.allowed && decision.matchedRule) {
-    // Metadata-only deny telemetry (rule is static config, never runtime args).
-    emitBusEvent(ctx.eventBus, 'tool.gate.denied', {
-      toolName: name,
-      source: decision.matchedRule.source ?? 'rules',
-      rule: {
-        tool: decision.matchedRule.tool,
-        ...(decision.matchedRule.pattern !== undefined
-          ? { pattern: decision.matchedRule.pattern }
-          : {}),
-        action: decision.matchedRule.action,
-      },
-      sessionId: resolveCallSessionId(args),
-      timestamp: new Date().toISOString(),
-    });
-    return buildToolGateDenyResponse(name, decision.matchedRule, compiledRules);
-  }
-  const trip = doomLoopEnabled
-    ? ctx.contextGuard.recordDoomLoopCall(name, argsJson, MCP_DOOM_LOOP_THRESHOLD)
-    : null;
-  if (trip) {
-    emitBusEvent(ctx.eventBus, 'tool.gate.denied', {
-      toolName: name,
-      source: 'doom-loop',
-      rule: null,
-      consecutiveCount: trip.count,
-      threshold: trip.threshold,
-      sessionId: resolveCallSessionId(args),
-      timestamp: new Date().toISOString(),
-    });
-    return buildDoomLoopErrorResponse(name, argsJson, trip);
-  }
-  return null;
+  return runToolExecutionGate(ctx, name, args);
 }
 
 /**
