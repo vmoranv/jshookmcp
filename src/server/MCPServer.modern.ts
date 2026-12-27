@@ -52,9 +52,12 @@ function installCompletionHandler(
       const argName = request.params.argument.name;
       const argValue = request.params.argument.value;
       const toolHandlers = toolAutocompleteHandlers.get(refName);
-      if (!toolHandlers) return { completion: { values: [], total: 0, hasMore: false } };
+      if (!toolHandlers || !Object.hasOwn(toolHandlers, argName)) {
+        return { completion: { values: [], total: 0, hasMore: false } };
+      }
       const handler = toolHandlers[argName];
-      if (!handler) return { completion: { values: [], total: 0, hasMore: false } };
+      if (typeof handler !== 'function')
+        return { completion: { values: [], total: 0, hasMore: false } };
 
       const results = await handler(argValue);
       return {

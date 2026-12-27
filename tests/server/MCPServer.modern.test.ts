@@ -56,6 +56,27 @@ describe('createModernMcpServer', () => {
     expect(first).not.toBe((core as { server?: unknown }).server);
   });
 
+  it('ignores inherited properties when resolving autocomplete callbacks', async () => {
+    const inherited = vi.fn(() => ['unexpected']);
+    const handlers = Object.create({ inherited }) as Record<string, () => string[]>;
+    const modern = createModernMcpServer(
+      createCoreStub({
+        toolAutocompleteHandlers: new Map([['sample_tool', handlers]]),
+      }),
+      { era: 'modern' },
+    );
+    const complete = getRequestHandlers(modern)?.get('completion/complete');
+    const result = await complete?.({
+      method: 'completion/complete',
+      params: {
+        ref: { type: 'ref/prompt', name: 'sample_tool' },
+        argument: { name: 'inherited', value: '' },
+      },
+    });
+    expect(inherited).not.toHaveBeenCalled();
+    expect(result).toEqual({ completion: { values: [], total: 0, hasMore: false } });
+  });
+
   it('installs completion/complete handler backing the advertised completions capability', async () => {
     const core = createCoreStub({
       toolAutocompleteHandlers: new Map([
