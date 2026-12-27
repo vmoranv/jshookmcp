@@ -63,7 +63,7 @@ export interface DomainActivationCompletedResult {
   mutatedToolList: boolean;
   cacheCold: boolean;
   mutationPolicy: ToolListMutationPolicy;
-  skipped: Array<{ tool: string; reason: 'budget' }>;
+  skipped: Array<{ tool: string; reason: 'budget' | 'warm-capacity' }>;
   evicted: string[];
   budget: ActivationBudgetSummary;
   totalDomainTools: number;
@@ -193,11 +193,12 @@ export async function activateDomain(
   const ttlMinutes =
     typeof request.ttlMinutes === 'number' ? request.ttlMinutes : ACTIVATION_TTL_MINUTES;
 
-  const { batch, result } = await withActivationMutation(ctx, () =>
+  const outcome = await withActivationMutation(ctx, () =>
     applyDomainActivation(ctx, domain, ttlMinutes, cause),
   );
-  await notifyDomainActivation(ctx, domain, ttlMinutes, cause, batch);
-  return result;
+  await notifyDomainActivation(ctx, domain, ttlMinutes, cause, outcome.batch);
+  if ('error' in outcome) throw outcome.error;
+  return outcome.result;
 }
 
 async function applyDomainActivation(
@@ -205,19 +206,14 @@ async function applyDomainActivation(
   domain: string,
   ttlMinutes: number,
   cause: ToolListMutationReason,
-): Promise<{ batch: DomainActivationBatch; result: DomainActivationCompletedResult }> {
+): Promise<
+  | { batch: DomainActivationBatch; result: DomainActivationCompletedResult }
+  | { batch: DomainActivationBatch; error: unknown }
+> {
   const domainTools = collectDomainTools(ctx, domain);
   const activeNames = getActiveToolNames(ctx);
   const mutation = decideToolListMutation(ctx);
   const preWarmedNames = new Set(ctx.warmedToolNames ?? []);
-
-  // Snapshot pre-existing coverage before mutating active/warmed sets.
-  const alreadyCovered = countPreExistingDomainCoverage(
-    domainTools,
-    activeNames,
-    preWarmedNames,
-    mutation.allowRegistration,
-  );
 
   const batch: DomainActivationBatch = {
     activated: [],
@@ -231,28 +227,50 @@ async function applyDomainActivation(
   // Tools owned by this domain must survive LRU eviction while it activates.
   const protectedNames = new Set(domainTools.map((t) => t.name));
 
-  for (const toolDef of domainTools) {
-    await activateSingleDomainTool(
-      ctx,
-      toolDef,
-      activeNames,
-      preWarmedNames,
-      protectedNames,
-      budget,
-      mutation.allowRegistration,
-      cause,
-      batch,
-    );
+  let failure: { error: unknown } | undefined;
+  try {
+    for (const toolDef of domainTools) {
+      await activateSingleDomainTool(
+        ctx,
+        toolDef,
+        activeNames,
+        preWarmedNames,
+        protectedNames,
+        budget,
+        mutation.allowRegistration,
+        cause,
+        batch,
+      );
+    }
+  } catch (error) {
+    // Earlier SDK registrations have committed. Finish their routing, TTL and
+    // notifications before propagating the original registration error.
+    if (!batch.registered.length && !batch.warmed.length && !batch.evicted.length) throw error;
+    failure = { error };
   }
 
-  if (alreadyCovered > 0 || batch.activated.length > 0) ctx.enabledDomains.add(domain);
+  // A warm batch can evict its own entries, including pre-existing ones.
+  // Only the final warm set is reachable and may be announced or counted.
+  if (!mutation.allowRegistration) {
+    batch.warmed = batch.warmed.filter((name) => isWarmedTool(ctx, name));
+  }
+  batch.activated = [...batch.registered, ...batch.warmed];
+  const covered = new Set(
+    domainTools
+      .map(({ name }) => name)
+      .filter(
+        (name) => activeNames.has(name) || (!mutation.allowRegistration && isWarmedTool(ctx, name)),
+      ),
+  );
+  if (covered.size > 0) ctx.enabledDomains.add(domain);
   trackDomainActivation(ctx, domain, ttlMinutes, batch);
+  if (failure) return { batch, error: failure.error };
 
   const result = buildDomainActivationCompletedResult(
     domain,
     ttlMinutes,
     domainTools,
-    alreadyCovered,
+    covered,
     budget,
     mutation,
     batch,
@@ -268,28 +286,11 @@ interface DomainActivationBatch {
   warmed: string[];
 }
 
-function countPreExistingDomainCoverage(
-  domainTools: readonly Tool[],
-  activeNames: ReadonlySet<string>,
-  preWarmedNames: ReadonlySet<string>,
-  allowRegistration: boolean,
-): number {
-  let count = 0;
-  for (const toolDef of domainTools) {
-    if (activeNames.has(toolDef.name)) {
-      count += 1;
-    } else if (!allowRegistration && preWarmedNames.has(toolDef.name)) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
 async function activateSingleDomainTool(
   ctx: MCPServerContext,
   toolDef: Tool,
   activeNames: Set<string>,
-  preWarmedNames: Set<string>,
+  preWarmedNames: ReadonlySet<string>,
   protectedNames: ReadonlySet<string>,
   budget: Awaited<ReturnType<typeof createActivationBudgetTracker>>,
   allowRegistration: boolean,
@@ -303,9 +304,7 @@ async function activateSingleDomainTool(
   if (!allowRegistration) {
     if (preWarmedNames.has(toolDef.name)) return;
     noteWarmedTool(ctx, toolDef.name);
-    preWarmedNames.add(toolDef.name);
     batch.warmed.push(toolDef.name);
-    batch.activated.push(toolDef.name);
     return;
   }
 
@@ -334,7 +333,6 @@ async function activateSingleDomainTool(
   clearWarmedTool(ctx, toolDef.name);
   activeNames.add(toolDef.name);
   batch.registered.push(toolDef.name);
-  batch.activated.push(toolDef.name);
 }
 
 function trackDomainActivation(
@@ -343,7 +341,7 @@ function trackDomainActivation(
   ttlMinutes: number,
   batch: DomainActivationBatch,
 ): void {
-  const dispatchable = [...batch.registered, ...batch.warmed].filter(
+  const dispatchable = batch.activated.filter(
     (name) => ctx.activatedToolNames.has(name) || isWarmedTool(ctx, name),
   );
   if (dispatchable.length === 0) return;
@@ -367,16 +365,15 @@ async function notifyDomainActivation(
   cause: ToolListMutationReason,
   batch: DomainActivationBatch,
 ): Promise<void> {
-  // Only a real registration changes `tools/list` (and the host prompt cache).
-  if (batch.registered.length > 0) {
+  // A reentrant list notification may evict these tools immediately.
+  emitDomainActivationEvents(ctx, domain, batch);
+  if (batch.registered.length > 0 || batch.evicted.length > 0) {
     try {
       await withToolListCause(ctx, cause, () => ctx.server.sendToolListChanged());
     } catch (e) {
       logger.warn('sendToolListChanged failed:', e);
     }
   }
-
-  emitDomainActivationEvents(ctx, domain, batch);
 
   logger.info(
     `activate_domain: domain="${domain}", activated ${batch.activated.length} tools, ` +
@@ -419,28 +416,32 @@ function buildDomainActivationCompletedResult(
   domain: string,
   ttlMinutes: number,
   domainTools: readonly Tool[],
-  alreadyCovered: number,
+  coveredNames: ReadonlySet<string>,
   budget: Awaited<ReturnType<typeof createActivationBudgetTracker>>,
   mutation: ReturnType<typeof decideToolListMutation>,
   batch: DomainActivationBatch,
 ): DomainActivationCompletedResult {
   const budgetSummary = summarizeActivationBudget(budget);
   const totalDomainTools = domainTools.length;
-  const covered = Math.min(totalDomainTools, alreadyCovered + batch.activated.length);
+  const covered = coveredNames.size;
   const activationRatio =
     totalDomainTools === 0 ? 1 : Math.round((covered / totalDomainTools) * 10_000) / 10_000;
   const status: DomainActivationStatus =
-    activationRatio >= 1 ? 'full' : covered > 0 ? 'partial' : 'rejected';
-  const skipped: Array<{ tool: string; reason: 'budget' }> = batch.budgetExceeded.map((tool) => ({
-    tool,
-    reason: 'budget',
-  }));
+    covered === totalDomainTools ? 'full' : covered > 0 ? 'partial' : 'rejected';
+  const skipped: DomainActivationCompletedResult['skipped'] = domainTools
+    .filter(({ name }) => !coveredNames.has(name))
+    .map(({ name }) => ({
+      tool: name,
+      reason: mutation.allowRegistration ? 'budget' : 'warm-capacity',
+    }));
   const ok = status !== 'rejected';
   const gapDetails =
     status === 'full'
       ? {}
       : {
-          recommendedSubset: recommendBudgetSubset(domainTools, budgetSummary),
+          recommendedSubset: mutation.allowRegistration
+            ? recommendBudgetSubset(domainTools, budgetSummary)
+            : [...coveredNames],
           nextAction: describeActivationGap(status, skipped, budgetSummary, totalDomainTools),
         };
 
@@ -510,10 +511,16 @@ function recommendBudgetSubset(
  */
 function describeActivationGap(
   status: DomainActivationStatus,
-  skipped: ReadonlyArray<{ tool: string; reason: 'budget' }>,
+  skipped: DomainActivationCompletedResult['skipped'],
   budget: ReturnType<typeof summarizeActivationBudget>,
   totalDomainTools: number,
 ): string {
+  if (skipped[0]?.reason === 'warm-capacity') {
+    return (
+      'The warm cache cannot hold this domain. Call the skipped tools directly with call_tool ' +
+      'or increase SEARCH_WARM_SET_CAPACITY.'
+    );
+  }
   if (status === 'rejected') {
     return (
       `Nothing could be activated: the budget is already full ` +

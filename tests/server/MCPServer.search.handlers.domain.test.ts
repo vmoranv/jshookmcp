@@ -86,6 +86,7 @@ vi.mock('@server/MCPServer.activation.ttl', () => ({
 vi.mock('@src/constants', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@src/constants')>()),
   ACTIVATION_TTL_MINUTES: 45,
+  SEARCH_WARM_SET_CAPACITY: 1,
   // These suites assert the idle-only contract. Pin the policy so a developer's
   // ambient MCP_TOOL_LIST_MUTATION_POLICY cannot change the verdicts.
   MCP_TOOL_LIST_MUTATION_POLICY: 'idle-only',
@@ -108,6 +109,7 @@ function createCtx(overrides: Record<string, unknown> = {}) {
     activatedRegisteredTools: new Map<string, unknown>(),
     router: {
       addHandlers: vi.fn(),
+      removeHandler: vi.fn(),
     },
     handlerDeps: {},
     registerSingleTool: vi.fn((toolDef: { name: string }) => ({
@@ -557,6 +559,115 @@ describe('MCPServer.search.handlers.domain', () => {
     const result = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
     expect(result).toMatchObject({ success: true, activated: 1 });
   });
+
+  it('tracks and announces completed registrations before a later failure is rethrown', async () => {
+    const tools = [tool('sample_a'), tool('sample_b')];
+    state.getToolsByDomains.mockReturnValueOnce(tools).mockReturnValueOnce(tools);
+    const error = new Error('second registration failed');
+    const emit = vi.fn();
+    const ctx = createCtx({ eventBus: { emit }, domainTtlEntries: new Map() });
+    ctx.registerSingleTool.mockReturnValueOnce({ remove: vi.fn() }).mockImplementationOnce(() => {
+      throw error;
+    });
+    state.startDomainTtl.mockImplementationOnce((context, domain, _ttl, names) => {
+      context.domainTtlEntries.set(domain, { toolNames: new Set(names) });
+    });
+
+    await expect(handleActivateDomain(ctx, { domain: 'browser' })).rejects.toBe(error);
+    expect(ctx.activatedToolNames).toEqual(new Set(['sample_a']));
+    expect(ctx.router.addHandlers).toHaveBeenCalledWith({ sample_a: expect.any(Function) });
+    expect(state.startDomainTtl).toHaveBeenCalledWith(ctx, 'browser', 45, ['sample_a']);
+    expect(ctx.server.sendToolListChanged).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'tool:activated',
+      expect.objectContaining({ toolName: 'sample_a' }),
+    );
+
+    const retry = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(retry).toMatchObject({ status: 'full', registered: ['sample_b'] });
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(3);
+    expect(new Set(state.startDomainTtl.mock.calls.at(-1)?.[3])).toEqual(
+      new Set(['sample_a', 'sample_b']),
+    );
+  });
+
+  it('notifies observers about an eviction even if the replacement registration fails', async () => {
+    const ctx = createCtx({
+      baseTier: 'search',
+      config: { mcp: { toolActivationBudgetTokens: 1_000_000, toolActivationMaxTools: 1 } },
+      activatedToolNames: new Set(['page_navigate']),
+    });
+    const error = new Error('replacement registration failed');
+    ctx.registerSingleTool.mockImplementationOnce(() => {
+      throw error;
+    });
+
+    await expect(handleActivateDomain(ctx, { domain: 'network' })).rejects.toBe(error);
+    expect(ctx.activatedToolNames.size).toBe(0);
+    expect(ctx.server.sendToolListChanged).toHaveBeenCalledTimes(1);
+    expect(state.startDomainTtl).not.toHaveBeenCalled();
+  });
+
+  it('publishes activation before a reentrant notification can evict the same tool', async () => {
+    const emit = vi.fn();
+    const ctx = createCtx({
+      baseTier: 'search',
+      config: { mcp: { toolActivationBudgetTokens: 1_000_000, toolActivationMaxTools: 1 } },
+      eventBus: { emit },
+    });
+    ctx.server.sendToolListChanged.mockImplementationOnce(async () => {
+      await handleActivateDomain(ctx, { domain: 'network' });
+    });
+    state.searchCatalog.entryByName.set('page_navigate', { domain: 'browser' });
+    try {
+      await handleActivateDomain(ctx, { domain: 'browser' });
+    } finally {
+      state.searchCatalog.entryByName.delete('page_navigate');
+    }
+
+    expect(ctx.activatedToolNames).toEqual(new Set(['network_get_requests']));
+    const events = emit.mock.calls.filter(([, payload]) => payload.toolName === 'page_navigate');
+    expect(events.map(([event]) => event)).toEqual(['tool:activated', 'tool:deactivated']);
+  });
+
+  it.each([false, true])(
+    'reports only retained warm entries after overflow (prewarmed: %s)',
+    async (prewarmed) => {
+      const emit = vi.fn();
+      const ctx = createCtx({ cacheColdAtRequestStart: false, eventBus: { emit } });
+      if (prewarmed) {
+        await handleActivateDomain(ctx, { domain: 'browser' });
+        vi.clearAllMocks();
+      }
+      state.getToolsByDomains.mockReturnValueOnce([tool('page_navigate'), tool('sample_b')]);
+
+      const result = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+
+      expect(result).toMatchObject({
+        status: 'partial',
+        activationRatio: 0.5,
+        activated: 1,
+        activatedTools: ['sample_b'],
+        warmed: ['sample_b'],
+        skipped: [{ tool: 'page_navigate', reason: 'warm-capacity' }],
+        recommendedSubset: ['sample_b'],
+      });
+      expect(result.nextAction).toContain('warm');
+      expect(ctx.warmedToolNames).toEqual(new Set(['sample_b']));
+      expect(ctx.router.addHandlers).toHaveBeenCalledWith({ sample_b: expect.any(Function) });
+      expect(state.startDomainTtl).toHaveBeenCalledWith(ctx, 'browser', 45, ['sample_b']);
+      expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+      expect(emit).toHaveBeenCalledTimes(2);
+      expect(emit).toHaveBeenCalledWith(
+        'tool.activation.changed',
+        expect.objectContaining({ action: 'activated', toolNames: ['sample_b'] }),
+      );
+      expect(emit).toHaveBeenCalledWith(
+        'tool:activated',
+        expect.objectContaining({ toolName: 'sample_b' }),
+      );
+    },
+  );
 
   it('wires a registered extension handler only once', async () => {
     const handler = vi.fn();
