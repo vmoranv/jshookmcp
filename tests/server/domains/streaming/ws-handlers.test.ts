@@ -165,6 +165,30 @@ describe('WsHandlers', () => {
     expect(frame.payload).toBe('small-frame');
   });
 
+  it('restores the retained frame count when an evicted connection returns', async () => {
+    await handlers.handleWsMonitorEnable({ maxFrames: 2 });
+    const frame = (requestId: string) =>
+      emit(env.session.listeners, 'Network.webSocketFrameReceived', {
+        requestId,
+        response: { opcode: 1, payloadData: 'sample' },
+        timestamp: 1,
+      });
+    frame('first');
+    for (let i = 0; i < MAX_WS_CONNECTIONS; i++) {
+      emit(env.session.listeners, 'Network.webSocketCreated', {
+        requestId: 'other-' + i,
+        url: 'wss://host/other',
+      });
+    }
+    expect(env.state.wsConnections.has('first')).toBe(false);
+    expect(env.state.wsFramesByRequest.get('first')).toHaveLength(1);
+    frame('first');
+    expect(env.state.wsConnections.get('first')?.framesCount).toBe(2);
+    frame('last');
+    expect(env.state.wsConnections.get('first')?.framesCount).toBe(1);
+    expect(env.state.wsFramesByRequest.get('first')).toHaveLength(1);
+  });
+
   it('bounds wsConnections at MAX_WS_CONNECTIONS, evicting closed connections before open ones', async () => {
     await handlers.handleWsMonitorEnable({ maxFrames: 10 });
 

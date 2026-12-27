@@ -227,6 +227,8 @@ export class WsHandlers {
     if (!this.s.wsConnections.has(requestId)) {
       this.pruneWsConnectionsIfFull();
     }
+    // Connection metadata can be evicted while its frames are still retained.
+    record.framesCount = this.s.wsFramesByRequest.get(requestId)?.length ?? 0;
     this.s.wsConnections.set(requestId, record);
   }
 
@@ -312,7 +314,7 @@ export class WsHandlers {
       }
     }
     const connection = this.s.wsConnections.get(entry.requestId);
-    if (connection) connection.framesCount = Math.max(0, connection.framesCount - 1);
+    if (connection) connection.framesCount = bucket?.length ?? 0;
   }
 
   private appendWsFrame(requestId: string, frame: WsFrameRecord): void {
@@ -335,7 +337,7 @@ export class WsHandlers {
 
     const connection = this.s.wsConnections.get(requestId);
     if (connection) {
-      connection.framesCount += 1;
+      connection.framesCount = bucket.length;
       if (connection.status === 'connecting') connection.status = 'open';
     }
 
