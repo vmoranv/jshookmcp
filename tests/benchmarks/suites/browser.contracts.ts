@@ -481,7 +481,7 @@ const ARGUMENT_CASES: readonly CaseSpec[] = [
     name: 'page_block_script/requires-urlPattern',
     tool: 'page_block_script',
     note: 'blocking a script needs the URL pattern to match',
-    run: () => call(() => handlers.handlePageBlockScript({})),
+    run: () => call(() => handlers.handlePageBlockScript({ action: 'add' })),
     validate: (v) => namesArgument(v, /urlPattern/),
   },
   {

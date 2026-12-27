@@ -1,3 +1,4 @@
+import { PAGE_EVAL_MAX_SIZE_BYTES } from '@src/constants/browser';
 import { parseJson } from '@tests/server/domains/shared/mock-factories';
 import type { BrowserStatusResponse } from '@tests/shared/common-test-types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -104,7 +105,7 @@ describe('ConsoleHandlers', () => {
     expect(body.message).toContain('execution failed');
   });
 
-  it('defaults console_execute maxSize to PAGE_EVAL_MAX_SIZE_BYTES (50KB) instead of 10MB', async () => {
+  it('defaults console_execute maxSize to the configured page evaluation limit', async () => {
     const oversized = 'a'.repeat(60 * 1024);
     consoleMonitor.execute.mockResolvedValue(oversized);
 
@@ -113,6 +114,9 @@ describe('ConsoleHandlers', () => {
     );
 
     expect(body.success).toBe(true);
-    expect(detailedDataManager.smartHandle).toHaveBeenCalledWith(oversized, 51200);
+    expect(detailedDataManager.smartHandle).toHaveBeenCalledWith(
+      oversized,
+      PAGE_EVAL_MAX_SIZE_BYTES,
+    );
   });
 });

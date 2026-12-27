@@ -99,9 +99,11 @@ export function resetScriptBlockRulesForTest() {
 export async function handlePageBlockScript(args: Record<string, unknown>): Promise<ToolResponse> {
   return handleSafe(async () => {
     const urlPattern = argString(args, 'urlPattern', '');
-    // Legacy callers supplied only a pattern. Never infer a write from an invalid action.
-    const action =
-      args.action === undefined && urlPattern ? 'add' : argString(args, 'action', 'list');
+    if (args.action !== undefined && typeof args.action !== 'string') {
+      return { success: false, error: 'action must be a string' };
+    }
+    // Legacy callers supplied only a pattern. An empty request lists existing rules.
+    const action = args.action ?? (urlPattern ? 'add' : 'list');
     const reason = argString(args, 'reason', '');
 
     if (action === 'add' || action === 'block') {

@@ -25445,8 +25445,8 @@ export const GENERATED_TOOL_CATALOG = [
           action: {
             type: 'string',
             enum: ['add', 'block', 'remove', 'unblock', 'list', 'clear'],
-            description: 'Action',
-            default: 'list',
+            description:
+              'Defaults to list without a URL pattern, or add with a non-empty URL pattern.',
           },
           urlPattern: {
             type: 'string',

@@ -170,7 +170,11 @@ describe('P2: page_block_script', () => {
 
   it('does not add a rule for a malformed action', async () => {
     const { handlePageBlockScript } = await autoImportCoverage();
-    await handlePageBlockScript({ action: 1, urlPattern: 'example.js' });
+    const bad = parseJson<BlockScriptResponse>(
+      await handlePageBlockScript({ action: 1, urlPattern: 'example.js' }),
+    );
+    expect(bad.success).toBe(false);
+    expect(bad.error).toContain('action');
     const list = parseJson<BlockScriptResponse>(await handlePageBlockScript({}));
     expect(list.count).toBe(0);
   });
