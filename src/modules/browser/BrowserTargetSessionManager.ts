@@ -104,6 +104,7 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
   /** Remembered ExtraInfo opt-in — replayed onto monitors created later. */
   private captureExtraInfoOptIn = false;
   private readonly registry = new ManagedSessionRegistry();
+  private readonly monitorStarts = new WeakMap<ManagedTargetSessionEntry, Promise<void>>();
   private readonly persistentScripts = new Map<string, PersistentScriptEntry>();
   private persistentScriptCounter = 0;
   private browserSessionListeners: {
@@ -1245,44 +1246,63 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       return;
     }
 
-    const monitor = await this.networkMonitorFactory(entry.session, {
-      sessionId: entry.sessionId,
-      targetId: entry.targetInfo.targetId,
-      targetType: entry.targetInfo.type,
-      requestIdPrefix: entry.targetInfo.targetId,
+    const pending = this.monitorStarts.get(entry);
+    if (pending) return pending;
+
+    // Keep the in-flight work separate so a failed or detached monitor is never published.
+    const start = Promise.resolve().then(async () => {
+      const ownsStart = () =>
+        this.monitorStarts.get(entry) === start &&
+        this.registry.get(entry.sessionId) === entry &&
+        this.aggregatedNetworkEnabled;
+      if (!ownsStart()) return;
+      const monitor = await this.networkMonitorFactory(entry.session, {
+        sessionId: entry.sessionId,
+        targetId: entry.targetInfo.targetId,
+        targetType: entry.targetInfo.type,
+        requestIdPrefix: entry.targetInfo.targetId,
+      });
+      try {
+        if (!ownsStart()) return;
+        const initialOptIn = this.captureExtraInfoOptIn;
+        if (initialOptIn) monitor.setCaptureExtraInfo?.(true);
+        await monitor.enable();
+        if (!ownsStart()) return;
+        if (initialOptIn !== this.captureExtraInfoOptIn) {
+          monitor.setCaptureExtraInfo?.(this.captureExtraInfoOptIn);
+        }
+        entry.networkMonitor = monitor;
+      } finally {
+        if (entry.networkMonitor !== monitor) await this.stopMonitor(entry, monitor);
+      }
     });
-    // Session ownership can change while the factory loads asynchronously.
-    if (
-      this.registry.get(entry.sessionId) !== entry ||
-      entry.networkMonitor ||
-      !this.aggregatedNetworkEnabled
-    ) {
-      return;
+    this.monitorStarts.set(entry, start);
+    try {
+      await start;
+    } finally {
+      if (this.monitorStarts.get(entry) === start) this.monitorStarts.delete(entry);
     }
-    entry.networkMonitor = monitor;
-    // Replay the opt-in before enable(): NetworkMonitor attaches the ExtraInfo
-    // listeners during enable, so setting it afterwards would miss the events
-    // fired in between.
-    if (this.captureExtraInfoOptIn) {
-      entry.networkMonitor.setCaptureExtraInfo?.(true);
-    }
-    await entry.networkMonitor.enable();
   }
 
   private async disableEntryNetworkMonitor(entry: ManagedTargetSessionEntry): Promise<void> {
-    if (!entry.networkMonitor) {
-      return;
-    }
+    this.monitorStarts.delete(entry);
+    const monitor = entry.networkMonitor;
+    if (!monitor) return;
+    entry.networkMonitor = null;
+    await this.stopMonitor(entry, monitor);
+  }
 
+  private async stopMonitor(
+    entry: ManagedTargetSessionEntry,
+    monitor: NetworkMonitorLike,
+  ): Promise<void> {
     try {
-      await entry.networkMonitor.disable();
+      await monitor.disable();
     } catch (error) {
       logger.debug(
         `[BrowserTargetSessionManager] Failed to disable network monitor for ${entry.targetInfo.targetId}: ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
-    } finally {
-      entry.networkMonitor = null;
     }
   }
 

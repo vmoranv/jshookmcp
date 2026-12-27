@@ -73,6 +73,56 @@ function createStubMonitor(): NetworkMonitorLike & {
   };
 }
 
+function createBrowserFixture() {
+  const childSession: CDPSessionLike = {
+    send: vi.fn(async () => ({})),
+    on() {
+      return this;
+    },
+    off() {
+      return this;
+    },
+    detach: vi.fn(async () => {}),
+    id: () => 'child-session-1',
+  };
+
+  const browserSession = {
+    send: vi.fn(async (method: string) => {
+      if (method === 'Target.getTargets') {
+        return {
+          targetInfos: [
+            {
+              targetId: 'target-1',
+              type: 'page',
+              title: 'Test',
+              url: buildTestUrl('example', { suffix: 'test' }),
+              attached: false,
+            },
+          ],
+        };
+      }
+      if (method === 'Target.attachToTarget') {
+        return { sessionId: 'child-session-1' };
+      }
+      return {};
+    }),
+    on: vi.fn(),
+    off: vi.fn(),
+    detach: vi.fn(async () => {}),
+    connection: () => ({
+      session: (id: string) => (id === 'child-session-1' ? childSession : null),
+    }),
+  };
+
+  const browser = {
+    target: () => ({
+      createCDPSession: vi.fn(async () => browserSession),
+    }),
+  };
+
+  return { browser, browserSession, childSession };
+}
+
 describe('modules/cdp leaf utilities and NetworkMonitorFactory port', () => {
   it('re-exports leaf CDP helpers identically from legacy browser and monitor paths', () => {
     expect(legacyAttachToFlatTarget).toBe(attachToFlatTarget);
@@ -90,52 +140,7 @@ describe('modules/cdp leaf utilities and NetworkMonitorFactory port', () => {
   });
 
   it('does not enable a late monitor after its session has detached', async () => {
-    const childSession: CDPSessionLike = {
-      send: vi.fn(async () => ({})),
-      on() {
-        return this;
-      },
-      off() {
-        return this;
-      },
-      detach: vi.fn(async () => {}),
-      id: () => 'child-session-1',
-    };
-
-    const browserSession = {
-      send: vi.fn(async (method: string) => {
-        if (method === 'Target.getTargets') {
-          return {
-            targetInfos: [
-              {
-                targetId: 'target-1',
-                type: 'page',
-                title: 'Test',
-                url: buildTestUrl('example', { suffix: 'test' }),
-                attached: false,
-              },
-            ],
-          };
-        }
-        if (method === 'Target.attachToTarget') {
-          return { sessionId: 'child-session-1' };
-        }
-        return {};
-      }),
-      on: vi.fn(),
-      off: vi.fn(),
-      detach: vi.fn(async () => {}),
-      connection: () => ({
-        session: (id: string) => (id === 'child-session-1' ? childSession : null),
-      }),
-    };
-
-    const browser = {
-      target: () => ({
-        createCDPSession: vi.fn(async () => browserSession),
-      }),
-    };
-
+    const { browser, browserSession } = createBrowserFixture();
     const stubMonitor = createStubMonitor();
     const started = Promise.withResolvers<void>();
     const ready = Promise.withResolvers<NetworkMonitorLike>();
@@ -156,55 +161,11 @@ describe('modules/cdp leaf utilities and NetworkMonitorFactory port', () => {
     ready.resolve(stubMonitor);
     await pending;
     expect(stubMonitor.enable).not.toHaveBeenCalled();
+    expect(stubMonitor.disable).toHaveBeenCalledOnce();
     await manager.dispose();
   });
   it('uses an injected NetworkMonitorFactory in BrowserTargetSessionManager', async () => {
-    const childSession: CDPSessionLike = {
-      send: vi.fn(async () => ({})),
-      on() {
-        return this;
-      },
-      off() {
-        return this;
-      },
-      detach: vi.fn(async () => {}),
-      id: () => 'child-session-1',
-    };
-
-    const browserSession = {
-      send: vi.fn(async (method: string) => {
-        if (method === 'Target.getTargets') {
-          return {
-            targetInfos: [
-              {
-                targetId: 'target-1',
-                type: 'page',
-                title: 'Test',
-                url: buildTestUrl('example', { suffix: 'test' }),
-                attached: false,
-              },
-            ],
-          };
-        }
-        if (method === 'Target.attachToTarget') {
-          return { sessionId: 'child-session-1' };
-        }
-        return {};
-      }),
-      on: vi.fn(),
-      off: vi.fn(),
-      detach: vi.fn(async () => {}),
-      connection: () => ({
-        session: (id: string) => (id === 'child-session-1' ? childSession : null),
-      }),
-    };
-
-    const browser = {
-      target: () => ({
-        createCDPSession: vi.fn(async () => browserSession),
-      }),
-    };
-
+    const { browser, childSession } = createBrowserFixture();
     const stubMonitor = createStubMonitor();
     const networkMonitorFactory = vi.fn<NetworkMonitorFactory>(() => stubMonitor);
 
@@ -226,5 +187,75 @@ describe('modules/cdp leaf utilities and NetworkMonitorFactory port', () => {
 
     await manager.dispose();
     expect(stubMonitor.disable).toHaveBeenCalledOnce();
+  });
+
+  it('shares asynchronous initialization for simultaneous requests on one session', async () => {
+    const { browser } = createBrowserFixture();
+    const monitor = createStubMonitor();
+    const ready = Promise.withResolvers<NetworkMonitorLike>();
+    const started = Promise.withResolvers<void>();
+    const factory = vi.fn(() => {
+      started.resolve();
+      return ready.promise;
+    });
+    const manager = new BrowserTargetSessionManager(() => browser as never, {
+      networkMonitorFactory: factory,
+    });
+    const first = manager.enable();
+    await started.promise;
+    const second = manager.enable();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    ready.resolve(monitor);
+    await Promise.all([first, second]);
+    expect(factory).toHaveBeenCalledOnce();
+    expect(monitor.enable).toHaveBeenCalledOnce();
+    await manager.dispose();
+  });
+
+  it('releases a failed monitor and retries the next initialization', async () => {
+    const { browser } = createBrowserFixture();
+    const failed = createStubMonitor();
+    failed.enable.mockRejectedValueOnce(new Error('initialization failed'));
+    const next = createStubMonitor();
+    const factory = vi
+      .fn<NetworkMonitorFactory>()
+      .mockReturnValueOnce(failed)
+      .mockReturnValueOnce(next);
+    const manager = new BrowserTargetSessionManager(() => browser as never, {
+      networkMonitorFactory: factory,
+    });
+    await expect(manager.enable()).rejects.toThrow('initialization failed');
+    await manager.enable();
+    expect(failed.disable).toHaveBeenCalledOnce();
+    expect(next.enable).toHaveBeenCalledOnce();
+    await manager.dispose();
+  });
+
+  it('does not replace a restarted monitor when an earlier enable finishes late', async () => {
+    const { browser } = createBrowserFixture();
+    const first = createStubMonitor();
+    const next = createStubMonitor();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    first.enable.mockImplementationOnce(() => {
+      started.resolve();
+      return finish.promise;
+    });
+    const manager = new BrowserTargetSessionManager(() => browser as never, {
+      networkMonitorFactory: vi
+        .fn<NetworkMonitorFactory>()
+        .mockReturnValueOnce(first)
+        .mockReturnValueOnce(next),
+    });
+    const pending = manager.enable();
+    await started.promise;
+    await manager.disable();
+    await manager.enable();
+    finish.resolve();
+    await pending;
+    expect(first.disable).toHaveBeenCalledOnce();
+    expect(next.disable).not.toHaveBeenCalled();
+    await manager.dispose();
+    expect(next.disable).toHaveBeenCalledOnce();
   });
 });
