@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { logger } from '@utils/logger';
 import type { Config } from '@internal-types/index';
 import type { ExtensionToolRecord } from '@server/extensions/types';
 import { MCPServer } from '@server/MCPServer';
@@ -136,6 +137,21 @@ describe('MCPServer circuit breaker reactivation and session isolation', () => {
     expect(server.activatedRegisteredTools.get('ext_rereg_tool')).toBe(existingHandle);
     expect(extRecord.registeredTool).toBe(existingHandle);
     expect(server.router.has('ext_rereg_tool')).toBe(true);
+  });
+
+  it('does not log the session identifier when a named session trips', async () => {
+    const server = createServer();
+    const info = vi.spyOn(logger, 'info');
+    const sessionId = 'private-test-session';
+    try {
+      await runWithToolRequestContext({ sessionId }, async () => {
+        for (let i = 0; i < 3; i++) server.circuitBreaker.recordFailure('example_tool');
+        expect(server.circuitBreaker.getState('example_tool')?.state).toBe('open');
+      });
+      expect(info.mock.calls.flat().join(' ')).not.toContain(sessionId);
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it('does not remove global router handlers or tools when a named session trips the breaker', async () => {
