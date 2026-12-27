@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -63,6 +63,27 @@ describe('OPT-07 domains-index codegen cache', () => {
 
   afterEach(async () => {
     await rm(rootDir, { recursive: true, force: true });
+  });
+
+  it('invalidates on environment overrides of catalog defaults', async () => {
+    const options = { scriptPath, domainsDir, registryDir, rootDir };
+    try {
+      vi.stubEnv('PAGE_EVAL_MAX_SIZE_BYTES', '1000');
+      const initial = await computeDomainsIndexInputHash(options);
+      vi.stubEnv('PAGE_EVAL_MAX_SIZE_BYTES', '2000');
+      expect(await computeDomainsIndexInputHash(options)).not.toBe(initial);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not discard a source just because it shares a generated basename', async () => {
+    const options = { scriptPath, domainsDir, registryDir, rootDir };
+    const file = join(domainsDir, 'alpha', 'generated-domains.ts');
+    await writeFile(file, 'export const data = 1;');
+    const initial = await computeDomainsIndexInputHash(options);
+    await writeFile(file, 'export const data = 2;');
+    expect(await computeDomainsIndexInputHash(options)).not.toBe(initial);
   });
 
   it('invalidates the catalog when an imported default outside the domains changes', async () => {

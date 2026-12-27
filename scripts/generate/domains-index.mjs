@@ -12,7 +12,21 @@ const OUT_FILE = path.resolve('src/server/registry/generated-domains.ts');
 const CATALOG_OUT_FILE = path.resolve('src/server/registry/generated-tool-catalog.ts');
 const TOOL_DOMAIN_OUT_FILE = path.resolve('src/server/registry/generated-tool-domains.ts');
 const CACHE_FILE = path.resolve('.cache', 'domains-index.cache.json');
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
+// Only configuration defaults embedded in the generated schema belong in this key.
+const CATALOG_DEFAULTS = [
+  'PAGE_EVAL_MAX_SIZE_BYTES',
+  'DEBUGGER_WAIT_FOR_PAUSED_TIMEOUT_MS',
+  'ADB_WEBVIEW_HOST_PORT_DEFAULT',
+  'DART_MAX_SMI_VALUE',
+  'DART_MAX_MAP_BYTES',
+  'DART_MIN_LENGTH',
+  'DART_EXEC_MAX_STEPS',
+  'DART_MAX_OFFSETS_PER_STRING',
+  'DART_TRACE_MAX_STEPS',
+  'BINARY_STRINGS_MIN_LENGTH_DEFAULT',
+  'BINARY_STRINGS_MAX_RESULTS_DEFAULT',
+];
 const HASHED_EXTENSIONS = new Set(['.ts', '.mts', '.js', '.mjs', '.json']);
 const GENERATED_BASENAMES = new Set([
   'generated-domains.ts',
@@ -25,7 +39,7 @@ const require = createRequire(import.meta.url);
  * Recursively collect all source files under `dir` matching `HASHED_EXTENSIONS`,
  * returning paths sorted canonically by POSIX relative path.
  */
-async function collectHashableFiles(rootDir, excludeBasenames = null) {
+async function collectHashableFiles(rootDir, excludedPaths) {
   const collected = [];
   const walk = async (dir) => {
     let entries;
@@ -41,7 +55,7 @@ async function collectHashableFiles(rootDir, excludeBasenames = null) {
       if (entry.isDirectory()) {
         subdirs.push(fullPath);
       } else if (entry.isFile()) {
-        if (excludeBasenames && excludeBasenames.has(entry.name)) continue;
+        if (excludedPaths.has(fullPath)) continue;
         if (!HASHED_EXTENSIONS.has(path.extname(entry.name))) continue;
         collected.push(fullPath);
       }
@@ -83,9 +97,10 @@ export async function computeDomainsIndexInputHash(options = {}) {
   for (const dir of [domainsDir, registryDir]) {
     if (path.relative(sourceRoot, dir).startsWith('..')) roots.push(dir);
   }
-  const inputs = await Promise.all(
-    roots.map((dir) => collectHashableFiles(dir, GENERATED_BASENAMES)),
+  const outputs = new Set(
+    Array.from(GENERATED_BASENAMES, (name) => path.resolve(registryDir, name)),
   );
+  const inputs = await Promise.all(roots.map((dir) => collectHashableFiles(dir, outputs)));
   const metadata = ['package.json', 'pnpm-lock.yaml', 'tsconfig.json']
     .map((file) => path.resolve(rootDir, file))
     .filter((file) => existsSync(file));
@@ -99,13 +114,19 @@ export async function computeDomainsIndexInputHash(options = {}) {
   const batchSize = 64;
   const hash = createHash('sha256');
   hash.update(`v${CACHE_SCHEMA_VERSION}\0`);
+  hash.update(JSON.stringify(CATALOG_DEFAULTS.map((name) => process.env[name] ?? null)));
   for (let i = 0; i < allFiles.length; i += batchSize) {
     const batch = allFiles.slice(i, i + batchSize);
-    const buffers = await Promise.all(batch.map((item) => fs.readFile(item.filePath)));
-    for (const [index, item] of batch.entries()) {
-      hash.update(item.relKey);
+    const contents = await Promise.all(
+      batch.map(async ({ filePath, relKey }) => ({
+        relKey,
+        bytes: await fs.readFile(filePath),
+      })),
+    );
+    for (const { relKey, bytes } of contents) {
+      hash.update(relKey);
       hash.update('\0');
-      hash.update(buffers[index]);
+      hash.update(bytes);
       hash.update('\0');
     }
   }
@@ -309,8 +330,9 @@ async function main() {
     process.env.FORCE_DOMAINS_INDEX === '1' ||
     process.env.FORCE_DOMAINS_INDEX === 'true';
 
-  const inputHash = await computeDomainsIndexInputHash();
-  if (!force && (await isDomainsIndexCacheHit(inputHash))) {
+  // The probe may read local overrides via dotenv. Never cache a local .env build.
+  const inputHash = existsSync(path.resolve('.env')) ? null : await computeDomainsIndexInputHash();
+  if (!force && inputHash && (await isDomainsIndexCacheHit(inputHash))) {
     console.log(
       `[generate-domains-index] Manifests unchanged (hash=${inputHash.slice(0, 12)}); skipping regeneration.`,
     );
@@ -447,7 +469,11 @@ export const GENERATED_DOMAIN_NAMES: readonly string[] = ${JSON.stringify(domain
 `;
   await fs.writeFile(TOOL_DOMAIN_OUT_FILE, toolDomainSource, 'utf-8');
   formatGeneratedFiles();
-  await writeDomainsIndexCache(inputHash);
+  if (inputHash) {
+    await writeDomainsIndexCache(inputHash).catch(() => {
+      console.warn('[generate-domains-index] Could not persist build cache; outputs are current.');
+    });
+  }
   console.log(
     `[generate-domains-index] Generated registry with ${domains.length} domains and ${catalog.entries.length} search entries.`,
   );
