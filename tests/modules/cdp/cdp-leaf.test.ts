@@ -89,6 +89,75 @@ describe('modules/cdp leaf utilities and NetworkMonitorFactory port', () => {
     expect(toChromeCompatibleWaitUntil('load')).toBe('load');
   });
 
+  it('does not enable a late monitor after its session has detached', async () => {
+    const childSession: CDPSessionLike = {
+      send: vi.fn(async () => ({})),
+      on() {
+        return this;
+      },
+      off() {
+        return this;
+      },
+      detach: vi.fn(async () => {}),
+      id: () => 'child-session-1',
+    };
+
+    const browserSession = {
+      send: vi.fn(async (method: string) => {
+        if (method === 'Target.getTargets') {
+          return {
+            targetInfos: [
+              {
+                targetId: 'target-1',
+                type: 'page',
+                title: 'Test',
+                url: buildTestUrl('example', { suffix: 'test' }),
+                attached: false,
+              },
+            ],
+          };
+        }
+        if (method === 'Target.attachToTarget') {
+          return { sessionId: 'child-session-1' };
+        }
+        return {};
+      }),
+      on: vi.fn(),
+      off: vi.fn(),
+      detach: vi.fn(async () => {}),
+      connection: () => ({
+        session: (id: string) => (id === 'child-session-1' ? childSession : null),
+      }),
+    };
+
+    const browser = {
+      target: () => ({
+        createCDPSession: vi.fn(async () => browserSession),
+      }),
+    };
+
+    const stubMonitor = createStubMonitor();
+    const started = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<NetworkMonitorLike>();
+    const manager = new BrowserTargetSessionManager(() => browser as never, {
+      networkMonitorFactory: () => {
+        started.resolve();
+        return ready.promise;
+      },
+    });
+    const pending = manager.enable();
+    await started.promise;
+    const detach = browserSession.on.mock.calls.find(
+      ([name]) => name === 'Target.detachedFromTarget',
+    );
+    if (!detach) throw new Error('Missing detach listener');
+    await detach[1]({ sessionId: 'child-session-1' });
+    await Promise.resolve();
+    ready.resolve(stubMonitor);
+    await pending;
+    expect(stubMonitor.enable).not.toHaveBeenCalled();
+    await manager.dispose();
+  });
   it('uses an injected NetworkMonitorFactory in BrowserTargetSessionManager', async () => {
     const childSession: CDPSessionLike = {
       send: vi.fn(async () => ({})),

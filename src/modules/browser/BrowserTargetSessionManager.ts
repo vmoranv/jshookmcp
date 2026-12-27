@@ -1251,7 +1251,12 @@ export class BrowserTargetSessionManager implements NetworkMonitorLike {
       targetType: entry.targetInfo.type,
       requestIdPrefix: entry.targetInfo.targetId,
     });
-    if (entry.networkMonitor || !this.aggregatedNetworkEnabled) {
+    // Session ownership can change while the factory loads asynchronously.
+    if (
+      this.registry.get(entry.sessionId) !== entry ||
+      entry.networkMonitor ||
+      !this.aggregatedNetworkEnabled
+    ) {
       return;
     }
     entry.networkMonitor = monitor;
