@@ -139,10 +139,7 @@ const OFFLOAD_TIMESTAMP_PREFIX_RE = /^offload-(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\
 interface QuotaFlightState {
   promise: Promise<number>;
   activeExcludes: Set<string>;
-  pending?: {
-    maxFiles: number;
-    excludes: Set<string>;
-  };
+  pendingMaxFiles?: number;
 }
 
 /** Per-directory single-flight coordinator to eliminate concurrent readdir/stat storms. */
@@ -173,11 +170,11 @@ function collectExcludePaths(
 ): void {
   if (!excludePath) return;
   if (typeof excludePath === 'string') {
-    target.add(excludePath);
+    target.add(resolve(excludePath));
     return;
   }
   for (const p of excludePath) {
-    target.add(p);
+    target.add(resolve(p));
   }
 }
 
@@ -276,14 +273,7 @@ export async function enforceOffloadDirectoryQuota(
     // Protect newly-written files from the active sweep AND record a single
     // coalesced follow-up pass in case new files landed after readdir().
     collectExcludePaths(excludePath, existing.activeExcludes);
-    if (!existing.pending) {
-      const pendingExcludes = new Set<string>();
-      collectExcludePaths(excludePath, pendingExcludes);
-      existing.pending = { maxFiles, excludes: pendingExcludes };
-    } else {
-      existing.pending.maxFiles = Math.min(existing.pending.maxFiles, maxFiles);
-      collectExcludePaths(excludePath, existing.pending.excludes);
-    }
+    existing.pendingMaxFiles = Math.min(existing.pendingMaxFiles ?? maxFiles, maxFiles);
     return existing.promise;
   }
 
@@ -298,11 +288,13 @@ export async function enforceOffloadDirectoryQuota(
   state.promise = (async () => {
     let totalRemoved = 0;
     try {
-      totalRemoved += await runDirectoryQuotaSweep(outputDir, maxFiles, state.activeExcludes);
-      while (state.pending) {
-        const next = state.pending;
-        state.pending = undefined;
-        totalRemoved += await runDirectoryQuotaSweep(outputDir, next.maxFiles, next.excludes);
+      totalRemoved += await runDirectoryQuotaSweep(dirKey, maxFiles, state.activeExcludes);
+      // Every caller awaits this same promise. Preserve all their new files
+      // across follow-up sweeps until the entire group has finished.
+      while (state.pendingMaxFiles !== undefined) {
+        const limit = state.pendingMaxFiles;
+        state.pendingMaxFiles = undefined;
+        totalRemoved += await runDirectoryQuotaSweep(dirKey, limit, state.activeExcludes);
       }
       return totalRemoved;
     } finally {

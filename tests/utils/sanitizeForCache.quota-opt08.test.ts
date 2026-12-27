@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { getProjectRoot } from '@utils/outputPaths';
 
 const fsSpies = vi.hoisted(() => ({
@@ -122,6 +122,21 @@ describe('OPT-08 single-flight offload quota and stat-storm elimination', () => 
 
     // Exactly 1 readdir for the entire 6-file batch (previously 6).
     expect(fsSpies.readdirCalls).toBe(1);
+  });
+
+  it('protects all new files until concurrent quota sweeps finish', async () => {
+    const dir = await makeOffloadDir('overlap');
+    const a = join(dir, 'offload-2026-01-01_00-00-01-11111111.txt');
+    const b = join(dir, 'offload-2026-01-01_00-00-02-22222222.txt');
+    await Promise.all([writeFile(a, 'a'), writeFile(b, 'b')]);
+    fsSpies.delayReaddirMs = 10;
+    await Promise.all([
+      enforceOffloadDirectoryQuota(relative(process.cwd(), dir), 1, a),
+      enforceOffloadDirectoryQuota(dir, 1, new Set([relative(process.cwd(), b)])),
+    ]);
+    expect(await readdir(dir)).toHaveLength(2);
+    await enforceOffloadDirectoryQuota(dir, 1);
+    expect(await readdir(dir)).toHaveLength(1);
   });
 
   it('coalesces concurrent enforceOffloadDirectoryQuota calls per directory (single-flight)', async () => {
