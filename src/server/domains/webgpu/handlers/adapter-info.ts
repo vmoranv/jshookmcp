@@ -21,7 +21,7 @@ export class AdapterInfoHandler {
     this.deps = deps;
   }
 
-  async handle(_args: Record<string, unknown>): Promise<ToolResponse> {
+  async handle(args: Record<string, unknown>): Promise<ToolResponse> {
     return handleSafe(async () => {
       const page = await this.getActivePage();
       if (!page) {
@@ -32,10 +32,13 @@ export class AdapterInfoHandler {
 
       // Acquire page lock to prevent concurrent GPU context access
       return await this.pageLockManager.withLock(pageId, async () => {
-        const handle = await ensureDevice(page);
+        const handle = await ensureDevice(page, {
+          includeCapabilities: args.includeCapabilities === true,
+        });
 
         return {
           adapter: handle.adapterInfo,
+          ...(handle.capabilities && { capabilities: handle.capabilities }),
         };
       });
     });

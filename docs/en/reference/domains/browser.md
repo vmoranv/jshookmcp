@@ -71,7 +71,7 @@ Primary browser control and DOM interaction domain; the usual entry point for mo
 | `page_storage_info` | Query navigator.storage.estimate() for {usage, quota} and navigator.storage.persisted() to inspect the origin storage budget and persistence status (offline/PWA reverse engineering). The usage figure covers the site data stored for the origin (IndexedDB, Caches, web storage), so it also answers how much storage this origin is using. |
 | `browser_passkey_seed` | Seed a WebAuthn/Passkey credential into the browser for test automation. |
 | `page_press_key` | Simulate a key press by name. |
-| `page_handle_dialog` | Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default installs a persistent handler that auto-dismisses all dialogs. Set dismissAll=false for one-shot handling of the next dialog. |
+| `page_handle_dialog` | Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default handles the next dialog once and then removes the handler. Set dismissAll=true to install a persistent handler that auto-dismisses future dialogs. |
 | `service_worker_deliver_push` | Deliver a synthetic push message to a service worker via CDP ServiceWorker.deliverPushMessage. Requires an attached CDP session on a SW target. |
 | `service_worker_dispatch_sync` | Dispatch a Background Sync event to a service worker via CDP ServiceWorker.dispatchSyncEvent. Requires an attached CDP session on a SW target. |
 | `captcha_detect` | Detect CAPTCHAs on the current page. |

@@ -309,7 +309,7 @@ Actions:
 - evaluate_all: Evaluate all enabled watches (optional callFrameId)
 - clear_all: Clear all watches
 
-## devtools (54)
+## devtools (55)
 
 - devtools_animation: Inspect and control CSS/Web Animations: seek, pause, play, replay, set playback rate, release, or list running animations. Playback state persists on a dedicated CDP session.
 - devtools_bluetooth: Emulate Web Bluetooth through BluetoothEmulation: enable, central/peripheral simulation, advertisements, GATT services/characteristics and operation responses.
@@ -337,6 +337,7 @@ Actions:
 - devtools_get_console_message: Fetch one captured console message by id. Ids come from console_get_logs and are assigned when a message is captured; console monitoring must have been enabled with console_monitor first.
 - devtools_get_event_listeners: Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline flags, handler [[FunctionLocation]] (scriptId + line/column) and optionally the handler source via Runtime evaluation. Address the node by accessibility uid, backendNodeId, or CSS selector.
 - devtools_get_css_styles: Inspect the matched rules, inline styles, computed style and platform fonts of a DOM node. Address the node either by an accessibility uid already seen in this session or by a CSS selector. The computed style is truncated to 200 entries.
+- devtools_gpu_info: Inspect browser GPU devices, graphics feature status, driver workarounds and video codec capabilities via CDP SystemInfo. Reports unavailable and truncated fields.
 - devtools_hover: Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI. Requires a uid from the latest snapshot.
 - devtools_lighthouse_audit: Run a Lighthouse audit against an http(s) URL in a separate headless Chrome instance and save the JSON report under artifacts/reports. Requires the optional lighthouse and chrome-launcher packages; the audit does not touch the active browser page.
 - devtools_list_3p_tools: List third-party developer tools registered on the page through the 'devtoolstooldiscovery' DOM event. Runs an in-page script and returns tool groups with JSON input schemas (functions stripped).
@@ -902,13 +903,14 @@ Actions:
 - v8_wasm_inspect: Inspect WebAssembly modules and garbage-collected WASM objects in the page. Discovers .wasm script resources via performance.getEntriesByType, detects WASM GC (struct/array/ref-types) availability, and enumerates feature flags (gc/threads/simd). Supports optional scriptId filter to inspect a specific WASM module. Requires browser/page CDP context. Note: structural type enumeration (includeStructs) requires Chrome ≥ M119 with --enable-features=WebAssemblyGC; absent that, returns gcAvailable flag and script-level summary only.
 - v8_weakrefs_inspect: Enumerate WeakRef and FinalizationRegistry instances in the page via Runtime.evaluate. Inspects registered finalization callbacks and live WeakRef targets, reporting how many WeakRefs are dereferenced vs cleared and which FinalizationRegistry callbacks have pending entries. Useful for diagnosing cleanup logic in long-lived pages. Requires browser/page CDP context.
 
-## wasm (17)
+## wasm (18)
 - wasm_capabilities: Report WASM tool availability.
 - wasm_decompile: Decompile .wasm bytecode to readable pseudo-code with type info.
 - wasm_detect_obfuscation: Detect WASM obfuscation: opaque predicates, control-flow flattening, bogus ops.
 - wasm_diff: Patch-diff two .wasm binaries (original vs. patched) for vulnerability research: disassembles both via wasm2wat and emits a structured function-level diff (added/removed/changed) plus a per-function WAT line-level unified diff. The full diff is written to an artifact; the response carries summaries and previews.
 - wasm_disassemble: Disassemble a .wasm binary to WAT text format.
 - wasm_dump: Dump a captured WebAssembly module from the current page.
+- wasm_feature_matrix: Inspect a local WebAssembly module for structural features, compiler declarations, and Node validation results. Optionally check external tool versions.
 - wasm_inspect: Pure-TS wasm binary structural inspector (no wabt dependency). Parses the module surface — types, imports, functions (with name-section recovery), tables, memories, globals, exports, start, element/data/code segment counts, and custom sections (name/producers/target_features) — directly from the binary, returning structured JSON. The wabt-independent counterpart to wasm_inspect_sections (wasm-objdump): the only structural path when wabt is unavailable (see wasm_capabilities). Honest boundary: structure only, no code-body disassembly; element/data/global-init payloads reported as counts.
 - wasm_inspect_sections: Parse .wasm section headers: imports, exports, memory, tables, code.
 - wasm_instrument_binary: Real wasm-level binary instrumentation: disassembles via wasm2wat, inserts a call to an imported trace function at every function entry, and reassembles via wat2wasm. Unlike wasm_instrument_trace (which only proxies JS-visible exports), this rewrites the code section so every function entry is observable. Honest boundary: function-ENTRY-level tracing, not basic-block — the host must supply the trace_fn import at instantiation.
@@ -921,7 +923,7 @@ Actions:
 - wasm_to_c: Transpile .wasm bytecode to C source and header files.
 - wasm_vmp_trace: Read captured WASM VMP import-call traces from the current page.
 
-## webgpu (10)
+## webgpu (11)
 - webgpu_adapter_info: Get WebGPU adapter information (vendor, architecture, device). Used for fingerprinting GPU capabilities and detecting hardware-level vulnerabilities.
 - webgpu_capture_commands: Capture GPU command queue submissions (render passes, compute dispatches). Used for analyzing GPU workload and detecting malicious shader behavior.
 - webgpu_error_capture: Capture WebGPU validation/out-of-memory/internal errors the target app swallows (via device uncapturederror), plus the current device.lost state. Optionally wraps createBuffer/createTexture in error scopes to attribute failures to specific calls. Surfaces the real diagnostics behind "empty buffer" / "zero draw call" symptoms.
@@ -931,6 +933,7 @@ Actions:
 - webgpu_shader_compile: Compile WGSL shader and extract metadata (entry points, bindings, attributes). Validates shader code and detects potential security issues.
 - webgpu_shader_disassemble: Parse WGSL or SPIR-V shader into AST and generate human-readable disassembly. Used for reverse engineering shader logic. SPIR-V input (hex/base64) is reflected into entry points, bindings, structs, and locations without compilation.
 - webgpu_shader_source_capture: Capture WGSL shader sources a running app compiles via GPUDevice.createShaderModule — the only artifact revealing what a compute/render pipeline computes (e.g. physics vs. cryptominer). Pairs with webgpu_capture_commands to reconstruct what data each draw/dispatch operated on.
+- webgpu_texture_layout: Plan a 2D texture or array copy offline. Reports mip offsets, compressed blocks, 256-byte buffer row pitch, required features and padding for copyTextureToBuffer or copyBufferToTexture. Sizes describe linear copies, not GPU heap usage.
 - webgpu_timing_analysis: GPU timing analysis for side-channel detection. Measures GPU command execution time variance to detect cache-based side-channel attacks (Graz University 2025 research).
 
 ## workflow (13)
@@ -948,4 +951,4 @@ Actions:
 - workflow_run_inspect: Inspect the global workflow run store: list recent run_extension_workflow / run_macro runs, get a run entry by runId, or fetch the last successful run summary (runId, status, durationMs, stepResultKeys) for a workflow or macro id.
 - workflow_suggest: Suggest the next extension workflow to run from the chainsWith / prerequisites chain metadata declared by loaded workflows. Pass the workflow ids already executed in this session; the server stays stateless. Candidates chained from an executed workflow rank first (the reason names the chain), workflows with all prerequisites satisfied rank before those with missing ones, already-executed workflows are never suggested, and executed ids that match no loaded workflow are returned in unmatched. Workflows without chain metadata are never suggested, so an empty catalog of metadata yields empty suggestions.
 
-TOTAL: 841 tools in 38 domains
+TOTAL: 844 tools in 38 domains

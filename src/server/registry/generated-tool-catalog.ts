@@ -9325,6 +9325,47 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'devtools_gpu_info',
+      description:
+        'Inspect browser GPU devices, graphics feature status, driver workarounds and video codec capabilities via CDP SystemInfo. Reports unavailable and truncated fields.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          featureNames: {
+            type: 'array',
+            maxItems: 64,
+            items: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 128,
+            },
+            description:
+              'Optional browser-specific feature names for individual SystemInfo.getFeatureState queries.',
+            default: [],
+          },
+          includeFeatureState: {
+            type: 'boolean',
+            description: 'Query supplied feature names. An empty list skips this step.',
+            default: true,
+          },
+          includeProcessInfo: {
+            type: 'boolean',
+            description: 'Include GPU process IDs and cumulative CPU time in seconds.',
+            default: true,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
       name: 'devtools_hover',
       description:
         'Move the mouse pointer to the center of an element addressed by uid, which can reveal hover-only UI. Requires a uid from the latest snapshot.',
@@ -33958,6 +33999,47 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'wasm_feature_matrix',
+      description:
+        'Inspect a local WebAssembly module for structural features, compiler declarations, and Node validation results. Optionally check external tool versions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          inputPath: {
+            type: 'string',
+            description: 'Path to the .wasm file to inspect',
+          },
+          probeRuntime: {
+            type: 'boolean',
+            description: 'Validate the whole module with Node WebAssembly.validate',
+            default: true,
+          },
+          includeExternalTools: {
+            type: 'boolean',
+            description:
+              'Run version checks for WABT, Binaryen, Wasmtime and Wasmer without passing the module',
+            default: false,
+          },
+        },
+        required: ['inputPath'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'wasm',
+    sceneKeywords: [
+      'wasm feature matrix',
+      'check wasm features used by this binary',
+      'compare wasm binary features with runtime support',
+      'inspect webassembly feature support',
+    ],
+  },
+  {
+    tool: {
       name: 'wasm_inspect',
       description:
         'Pure-TS wasm binary structural inspector (no wabt dependency). Parses the module surface — types, imports, functions (with name-section recovery), tables, memories, globals, exports, start, element/data/code segment counts, and custom sections (name/producers/target_features) — directly from the binary, returning structured JSON. The wabt-independent counterpart to wasm_inspect_sections (wasm-objdump): the only structural path when wabt is unavailable (see wasm_capabilities). Honest boundary: structure only, no code-body disassembly; element/data/global-init payloads reported as counts.',
@@ -34507,10 +34589,17 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'webgpu_adapter_info',
       description:
-        'Get WebGPU adapter information (vendor, architecture, device). Used for fingerprinting GPU capabilities and detecting hardware-level vulnerabilities.',
+        'Get WebGPU adapter information and optionally compare adapter and enabled device features and limits, WGSL extensions and preferred canvas format.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          includeCapabilities: {
+            type: 'boolean',
+            default: false,
+            description:
+              'Include adapter features and limits, the cached device’s enabled features and limits, WGSL language features and preferred canvas format.',
+          },
+        },
         additionalProperties: false,
       },
     },
@@ -34659,7 +34748,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'webgpu_shader_compile',
       description:
-        'Compile WGSL shader and extract metadata (entry points, bindings, attributes). Validates shader code and detects potential security issues.',
+        'Compile a WGSL shader and report validation errors, compiler messages with source locations, entry points and bindings. Also supports offline SPIR-V reflection.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -34679,7 +34768,12 @@ export const GENERATED_TOOL_CATALOG = [
       },
     },
     domain: 'webgpu',
-    sceneKeywords: ['compile wgsl shader', 'translate shader source', 'compile the shader'],
+    sceneKeywords: [
+      'compile wgsl shader',
+      'translate shader source',
+      'compile the shader',
+      'wgsl compilation diagnostics',
+    ],
   },
   {
     tool: {
@@ -34735,6 +34829,91 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'webgpu',
     sceneKeywords: ['capture shader source code', 'grab wgsl source', 'capture the shader source'],
+  },
+  {
+    tool: {
+      name: 'webgpu_texture_layout',
+      description:
+        'Plan a 2D texture or array copy offline. Reports mip offsets, compressed blocks, 256-byte buffer row pitch, required features and padding for copyTextureToBuffer or copyBufferToTexture. Sizes describe linear copies, not GPU heap usage.',
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          width: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 32768,
+            description: 'Base width in texels.',
+          },
+          height: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 32768,
+            description: 'Base height in texels.',
+          },
+          format: {
+            type: 'string',
+            enum: [
+              'r8unorm',
+              'rg8unorm',
+              'r16float',
+              'rgba8unorm',
+              'rgba8unorm-srgb',
+              'bgra8unorm',
+              'bgra8unorm-srgb',
+              'rgb10a2unorm',
+              'rg16float',
+              'r32float',
+              'rgba16float',
+              'rg32float',
+              'rgba32float',
+              'bc1-rgba-unorm',
+              'bc1-rgba-unorm-srgb',
+              'bc3-rgba-unorm',
+              'bc3-rgba-unorm-srgb',
+              'bc5-rg-unorm',
+              'bc7-rgba-unorm',
+              'bc7-rgba-unorm-srgb',
+              'etc2-rgb8unorm',
+              'etc2-rgba8unorm',
+              'astc-4x4-unorm',
+              'astc-6x6-unorm',
+              'astc-8x8-unorm',
+            ],
+            default: 'rgba8unorm',
+            description: 'WebGPU color texture format.',
+          },
+          arrayLayers: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 2048,
+            default: 1,
+            description: 'Number of 2D layers per mip.',
+          },
+          mipLevelCount: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 16,
+            default: 1,
+            description: 'Levels starting at mip 0, up to the full chain for the base dimensions.',
+          },
+        },
+        required: ['width', 'height'],
+        additionalProperties: false,
+      },
+    },
+    domain: 'webgpu',
+    sceneKeywords: [
+      'texture mipmap byte offsets',
+      'copyTextureToBuffer bytesPerRow alignment',
+      'BC7 ASTC texture padding',
+      '纹理拷贝行对齐',
+    ],
   },
   {
     tool: {

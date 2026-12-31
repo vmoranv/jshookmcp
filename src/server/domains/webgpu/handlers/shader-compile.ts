@@ -1,4 +1,4 @@
-import { handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
+import { handleSafe, R, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
 import { argString } from '@server/domains/shared/parse-args';
 import { getPageLockManager } from '@modules/webgpu/PageLockManager';
 import { getShaderCompileCache } from '@modules/webgpu/ShaderCache';
@@ -10,8 +10,124 @@ import {
   computeSpirvStats,
 } from '@modules/webgpu/SpirvParser';
 import { ensureDevice } from '@modules/webgpu/CDPIntegration';
+import type { Page } from 'rebrowser-puppeteer-core';
 import type { MCPServerContext } from '@server/domains/shared/registry';
 import type { WebGPUDomainDependencies, ShaderMetadata } from '../types';
+
+/** Runs in the page. Return plain data because WebIDL fields are prototype accessors. */
+async function compileWgsl(code: string) {
+  const cache = (window as Window & { __webgpuDeviceCache?: { device?: GPUDevice } })
+    .__webgpuDeviceCache;
+  const device = cache?.device;
+  if (!device) throw new Error('WebGPU device cache unavailable.');
+
+  // Keep these helpers inside the page function because page.evaluate serializes only this function.
+  // oxlint-disable-next-line unicorn/consistent-function-scoping
+  const stringifyError = (value: unknown): string => {
+    if (value instanceof Error) return value.message.slice(0, 2048);
+    return String(value).slice(0, 2048);
+  };
+  // oxlint-disable-next-line unicorn/consistent-function-scoping
+  const emptyCompilationInfo = () => ({
+    available: false,
+    messageCount: 0,
+    truncated: false,
+    messages: [],
+  });
+
+  // Keep the validation scope short-lived so another user of this shared device
+  // cannot accidentally receive this tool's validation error.
+  const scoped =
+    typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
+  let scopePushed = false;
+  let shader: GPUShaderModule | null = null;
+  let creationError: string | null = null;
+  let validationError: string | null = null;
+
+  try {
+    if (scoped) {
+      device.pushErrorScope('validation');
+      scopePushed = true;
+    }
+    shader = device.createShaderModule({ code });
+  } catch (error) {
+    creationError = stringifyError(error);
+  } finally {
+    if (scopePushed) {
+      try {
+        const error = await device.popErrorScope();
+        validationError = error ? stringifyError(error.message ?? error) : null;
+      } catch (error) {
+        validationError = validationError ?? stringifyError(error);
+      }
+    }
+  }
+
+  if (!shader) {
+    const error = creationError ?? validationError ?? 'GPUShaderModule creation failed.';
+    return {
+      compiled: false,
+      validationError,
+      compilationInfo: emptyCompilationInfo(),
+      error,
+    };
+  }
+
+  const getCompilationInfo = shader.getCompilationInfo;
+  if (typeof getCompilationInfo !== 'function') {
+    const error = creationError ?? validationError;
+    return {
+      compiled: scoped ? error === null : null,
+      validationError,
+      compilationInfo: emptyCompilationInfo(),
+      error,
+    };
+  }
+
+  let messages: Array<{
+    type: string;
+    message: string;
+    lineNum: number;
+    linePos: number;
+    offset: number;
+    length: number;
+  }> = [];
+  let compilationInfoError: string | null = null;
+  try {
+    const info = await shader.getCompilationInfo();
+    messages = Array.from(info?.messages ?? [], (entry) => ({
+      type: String(entry.type),
+      message: String(entry.message),
+      lineNum: Number(entry.lineNum),
+      linePos: Number(entry.linePos),
+      offset: Number(entry.offset),
+      length: Number(entry.length),
+    }));
+  } catch (error) {
+    compilationInfoError = stringifyError(error);
+  }
+
+  const firstError = messages.find((entry) => entry.type === 'error');
+  const error = firstError?.message.slice(0, 2048) ?? compilationInfoError ?? validationError;
+  return {
+    compiled: error === null,
+    validationError,
+    compilationInfo: {
+      available: compilationInfoError === null,
+      messageCount: messages.length,
+      truncated: messages.length > 64 || messages.some((entry) => entry.message.length > 2048),
+      messages: messages.slice(0, 64).map((entry) => ({
+        type: entry.type,
+        message: entry.message.slice(0, 2048),
+        lineNum: entry.lineNum,
+        linePos: entry.linePos,
+        offset: entry.offset,
+        length: entry.length,
+      })),
+    },
+    error,
+  };
+}
 
 /**
  * Handler for webgpu_shader_compile tool
@@ -47,16 +163,6 @@ export class ShaderCompileHandler {
         throw new Error(`Unsupported format: "${format}". Only "wgsl" and "spirv" are supported.`);
       }
 
-      // Check cache first
-      const cacheKey = `${format}:${shaderCode}`;
-      const cached = this.compileCache.get(cacheKey);
-      if (cached) {
-        return {
-          ...cached,
-          _cached: true,
-        };
-      }
-
       if (format === 'spirv') {
         return this.handleSpirv(shaderCode);
       }
@@ -73,25 +179,15 @@ export class ShaderCompileHandler {
         // Ensure a cached adapter/device exists (shared across WebGPU tools).
         await ensureDevice(page);
 
-        return await page.evaluate(async (code: string) => {
-          const cache = (window as any).__webgpuDeviceCache;
-          if (!cache || !cache.device) {
-            throw new Error('WebGPU device cache unavailable. Call ensureDevice first.');
-          }
-          const device = cache.device;
-
-          try {
-            // Compile and validate shader on real GPU
-            device.createShaderModule({
-              code,
-            });
-
-            return { compiled: true };
-          } catch (err: any) {
-            throw new Error(`Shader compilation failed: ${err.message}`, { cause: err });
-          }
-        }, shaderCode);
+        return page.evaluate(compileWgsl, shaderCode);
       });
+      const { error, ...diagnostics } = result;
+      if (error !== null) return R.fail(error, 'Shader compilation failed: ').json(diagnostics);
+
+      // Only parsed source data is portable across device loss and page changes.
+      const cacheKey = 'wgsl:' + shaderCode;
+      const cached = this.compileCache.get(cacheKey);
+      if (cached) return { ...cached, ...diagnostics, _cached: true };
 
       // Extract metadata from shader source (pure parsing, no GPU needed)
       const metadata = extractShaderMetadata(shaderCode);
@@ -106,10 +202,8 @@ export class ShaderCompileHandler {
         basis: 'wgsl-estimate',
       } as const;
 
-      // Cache and return combined result
-      const combined = { ...result, metadata, costEstimate };
-      this.compileCache.set(cacheKey, combined);
-      return combined;
+      this.compileCache.set(cacheKey, { metadata, costEstimate });
+      return { ...diagnostics, metadata, costEstimate };
     });
   }
 
@@ -178,7 +272,7 @@ export class ShaderCompileHandler {
     };
   }
 
-  private async getActivePage(): Promise<any> {
+  private async getActivePage(): Promise<Page | null> {
     if (!this.deps.pageController) {
       return null;
     }

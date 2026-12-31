@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const readFileMock = vi.fn();
 vi.mock('node:fs/promises', () => ({
@@ -6,8 +6,13 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 import { ExternalToolHandlers } from '@server/domains/wasm/handlers/external-tool-handlers';
+import { WasmToolHandlers } from '@server/domains/wasm/index';
+import { probeCommand } from '@modules/external/ToolProbe';
+
 import type { WasmSharedState } from '@server/domains/wasm/handlers/shared';
 import { parseJson } from '@tests/server/domains/shared/mock-factories';
+
+vi.mock('@modules/external/ToolProbe', () => ({ probeCommand: vi.fn() }));
 
 const WASM_HEADER = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
@@ -39,6 +44,16 @@ function minimalModule(): Buffer {
     leb128(0),
   ]);
   return Buffer.concat([WASM_HEADER, makeSection(5, memBody), makeSection(7, exportBody)]);
+}
+
+function targetFeaturesSection(features: string[]): Buffer {
+  const sectionName = Buffer.from('target_features');
+  const parts = [leb128(sectionName.length), sectionName, leb128(features.length)];
+  for (const feature of features) {
+    const name = Buffer.from(feature.slice(1));
+    parts.push(Buffer.from(feature[0]!), leb128(name.length), name);
+  }
+  return makeSection(0, Buffer.concat(parts));
 }
 
 function createHandlers(): ExternalToolHandlers {
@@ -88,5 +103,116 @@ describe('ExternalToolHandlers — wasm_inspect', () => {
     );
     expect(body.success).toBe(false);
     expect(body.error).toContain('magic header');
+  });
+});
+
+describe('WasmToolHandlers — wasm_feature_matrix', () => {
+  beforeEach(() => {
+    vi.mocked(probeCommand).mockReset();
+  });
+
+  async function inspect(bytes: Buffer, options: Record<string, unknown> = {}) {
+    readFileMock.mockResolvedValueOnce(bytes);
+    const handlers = new WasmToolHandlers({} as never);
+    return parseJson(
+      await handlers.handleWasmFeatureMatrixTool({ inputPath: 'features.wasm', ...options }),
+    );
+  }
+
+  it('keeps declarations and prohibited features separate from structural usage', async () => {
+    const bytes = Buffer.concat([
+      WASM_HEADER,
+      targetFeaturesSection(['+simd128', '-gc', '+constructor', '+__proto__']),
+    ]);
+    expect(await inspect(bytes)).toMatchObject({
+      success: true,
+      binaryUsed: [],
+      binaryEvidence: [{ feature: 'simd', source: 'target_features' }],
+      targetFeatures: [
+        { name: 'simd128', prefix: '+' },
+        { name: 'gc', prefix: '-' },
+        { name: 'constructor', prefix: '+' },
+        { name: '__proto__', prefix: '+' },
+      ],
+      runtimeSupported: { probed: true, supported: true },
+      externalTools: { probed: false, tools: {} },
+    });
+    expect(probeCommand).not.toHaveBeenCalled();
+  });
+
+  it('counts shared imported memory after an imported global together with defined memory', async () => {
+    const imports = Buffer.concat([
+      leb128(2),
+      Buffer.from([1, 0x6d, 1, 0x67, 3, 0x6f, 0]), // m.g: immutable externref
+      Buffer.from([1, 0x6d, 1, 0x61, 2, 3, 1, 2]), // m.a: shared memory, 1 to 2 pages
+    ]);
+    const bytes = Buffer.concat([
+      WASM_HEADER,
+      makeSection(2, imports),
+      makeSection(5, Buffer.from([1, 0, 1])),
+    ]);
+    expect(await inspect(bytes, { probeRuntime: false })).toMatchObject({
+      success: true,
+      binaryUsed: ['multi-memory', 'reference-types', 'threads'],
+      parser: { importCount: 2, memoryCount: 2, parseErrors: [] },
+      runtimeSupported: { probed: false, supported: null },
+    });
+  });
+
+  it('checks only the selected Wasm tool versions and isolates failed checks', async () => {
+    vi.mocked(probeCommand).mockImplementation(async (command) => {
+      if (command === 'wasmtime') throw new Error('version check failed');
+      if (command === 'wasm2wat') return { available: true, version: '1.0' };
+      return { available: false, reason: 'missing' };
+    });
+    const bytes = Buffer.concat([
+      WASM_HEADER,
+      makeSection(1, Buffer.from([1, 0x60, 1, 0x7b, 0])), // (v128) -> ()
+      makeSection(5, Buffer.from([1, 3, 1, 2])),
+      targetFeaturesSection(['+simd128']),
+    ]);
+    expect(await inspect(bytes, { includeExternalTools: true })).toMatchObject({
+      success: true,
+      binaryUsed: ['simd', 'threads'],
+      binaryEvidence: expect.arrayContaining([
+        expect.objectContaining({ feature: 'simd', source: 'structure' }),
+        expect.objectContaining({ feature: 'simd', source: 'target_features' }),
+      ]),
+      runtimeSupported: { probed: true, supported: true },
+      externalTools: {
+        probed: true,
+        tools: {
+          'wabt.wasm2wat': { available: true, version: '1.0' },
+          'runtime.wasmtime': { available: false, reason: 'version check failed' },
+          'binaryen.wasm-opt': { available: false, reason: 'missing' },
+        },
+      },
+    });
+    expect(vi.mocked(probeCommand).mock.calls).toEqual([
+      ['wasm2wat', ['--version']],
+      ['wasm-decompile', ['--version']],
+      ['wasm-objdump', ['--version']],
+      ['wasm-opt', ['--version']],
+      ['wasmtime', ['--version']],
+      ['wasmer', ['--version']],
+    ]);
+  });
+
+  it('keeps the parser result when Node rejects the module', async () => {
+    const bytes = Buffer.from(WASM_HEADER);
+    bytes[4] = 2;
+    expect(await inspect(bytes)).toMatchObject({
+      success: true,
+      binaryUsed: [],
+      runtimeSupported: { probed: true, supported: false },
+    });
+  });
+
+  it('returns a file error before any optional external probes', async () => {
+    expect(await inspect(Buffer.from('bad'), { includeExternalTools: true })).toMatchObject({
+      success: false,
+      error: expect.stringContaining('magic header'),
+    });
+    expect(probeCommand).not.toHaveBeenCalled();
   });
 });

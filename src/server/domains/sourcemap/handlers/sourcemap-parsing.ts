@@ -7,6 +7,7 @@ import type {
   SourceMapV3,
   ParsedSourceMapResult,
   IndexedSourceMap,
+  SourceMapSection,
   DecodedMapping,
 } from './shared';
 import {
@@ -241,22 +242,8 @@ function normalizeSourceMap(value: unknown): SourceMapV3 {
   if (record.sourceRoot !== undefined && typeof record.sourceRoot !== 'string') {
     throw new Error('SourceMap.sourceRoot must be a string');
   }
-  if (record.ignoreList !== undefined && !Array.isArray(record.ignoreList)) {
-    throw new Error('SourceMap.ignoreList must be an array');
-  }
-  if (Array.isArray(record.ignoreList)) {
-    for (const item of record.ignoreList) {
-      if (typeof item !== 'number' || !Number.isInteger(item) || item < 0) {
-        throw new Error('SourceMap.ignoreList entries must be non-negative integer indices');
-      }
-      if (item >= sources.length) {
-        throw new Error(
-          `SourceMap.ignoreList index ${item} out of range (${sources.length} sources)`,
-        );
-      }
-    }
-  }
   const sourceRoot = asString(record.sourceRoot);
+  const ignoreList = normalizeIgnoreList(record.ignoreList, sources.length);
   let sourcesContent: Array<string | null> | undefined;
   if (Array.isArray(record.sourcesContent)) {
     sourcesContent = record.sourcesContent.map((item: unknown) => {
@@ -264,7 +251,33 @@ function normalizeSourceMap(value: unknown): SourceMapV3 {
       throw new Error('SourceMap.sourcesContent entries must be strings or null');
     });
   }
-  return { version: 3, sources, sourcesContent, mappings, names, sourceRoot };
+  return { version: 3, sources, sourcesContent, mappings, names, sourceRoot, ignoreList };
+}
+
+function normalizeIgnoreList(value: unknown, sourceCount: number): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new Error('SourceMap.ignoreList must be an array');
+  }
+  for (const item of value) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 0) {
+      throw new Error('SourceMap.ignoreList entries must be non-negative integer indices');
+    }
+    if (item >= sourceCount) {
+      throw new Error(`SourceMap.ignoreList index ${item} out of range (${sourceCount} sources)`);
+    }
+  }
+  return [...new Set(value as number[])].toSorted((a, b) => a - b);
+}
+
+interface FlattenState {
+  sources: string[];
+  names: string[];
+  sourcesContent: Array<string | null>;
+  sourceIndexMap: Map<string, number>;
+  nameIndexMap: Map<string, number>;
+  ignoredSources: Set<number>;
+  lines: Array<{ segments: string[]; prev: PerLineState }>;
 }
 
 /**
@@ -280,87 +293,123 @@ function normalizeSourceMap(value: unknown): SourceMapV3 {
  * that only inspects `parsed.map.mappings` keeps working; callers that go
  * through `decodeMappings` get the same `DecodedMapping[]` either way.
  */
+
 export function flattenIndexedSourceMap(indexed: IndexedSourceMap): SourceMapV3 {
-  // ECMA-426: an empty `sections` array is legal (a degenerate but valid indexed map).
-  // tc39/source-map-tests ships index-map-empty-sections.js.map as a valid fixture, so
-  // flatten to an empty v3 map instead of rejecting.
-
-  const sources: string[] = [];
-  const names: string[] = [];
-  const sourcesContent: Array<string | null> = [];
-  const sourceIndexMap = new Map<string, number>();
-  const nameIndexMap = new Map<string, number>();
-
-  // Per-line builders. Each entry holds the emitted segment strings plus the
-  // running v3 "previous" deltas (column/source/name) required to encode new
-  // segments. `decodeMappings` consumes the re-encoded string downstream.
-  const lines: Array<{ segments: string[]; prev: PerLineState }> = [];
+  // ECMA-426 allows an empty sections array, which naturally produces an empty flat map.
+  const state = createFlattenState();
 
   for (const section of indexed.sections) {
-    if (!section) continue;
-    const sub = section.map;
-    const subSources = sub.sources.length > 0 ? sub.sources : [];
-    const subNames = sub.names.length > 0 ? sub.names : [];
-    const subContent = sub.sourcesContent ?? [];
-
-    // Build O(1) deduplicated remap tables for this section.
-    const sourceRemap = new Int32Array(subSources.length);
-    for (let i = 0; i < subSources.length; i += 1) {
-      const source = subSources[i] ?? '';
-      const existing = sourceIndexMap.get(source);
-      if (existing !== undefined) {
-        sourceRemap[i] = existing;
-      } else {
-        const nextIdx = sources.length;
-        sourceIndexMap.set(source, nextIdx);
-        sourceRemap[i] = nextIdx;
-        sources.push(source);
-        sourcesContent.push(typeof subContent[i] === 'string' ? (subContent[i] as string) : null);
-      }
-    }
-
-    const nameRemap = new Int32Array(subNames.length);
-    for (let i = 0; i < subNames.length; i += 1) {
-      const name = subNames[i] ?? '';
-      const existing = nameIndexMap.get(name);
-      if (existing !== undefined) {
-        nameRemap[i] = existing;
-      } else {
-        const nextIdx = names.length;
-        nameIndexMap.set(name, nextIdx);
-        nameRemap[i] = nextIdx;
-        names.push(name);
-      }
-    }
-
-    // Re-encode the section's mappings with offset-applied generated positions.
-    const decoded = decodeMappings(sub.mappings);
-    const offsetLine = Math.max(0, section.offset.line);
-    const offsetColumn = Math.max(0, section.offset.column);
-
-    for (const mapping of decoded) {
-      const generatedLine = mapping.generatedLine + offsetLine;
-      // Column offset only applies on the first line of the section.
-      const generatedColumn =
-        mapping.generatedLine === 1
-          ? mapping.generatedColumn + offsetColumn
-          : mapping.generatedColumn;
-      const remappedSource =
-        mapping.sourceIndex !== undefined
-          ? (sourceRemap[mapping.sourceIndex] ?? mapping.sourceIndex)
-          : undefined;
-      const remappedName =
-        mapping.nameIndex !== undefined
-          ? (nameRemap[mapping.nameIndex] ?? mapping.nameIndex)
-          : undefined;
-      emitMapping(lines, generatedLine, generatedColumn, remappedSource, remappedName);
-    }
+    if (section) flattenSection(section, state);
   }
 
-  const mappings = lines.map((line) => line.segments.join(',')).join(';');
-  return { version: 3, sources, sourcesContent, mappings, names };
+  return {
+    version: 3,
+    sources: state.sources,
+    sourcesContent: state.sourcesContent,
+    mappings: state.lines.map((line) => line.segments.join(',')).join(';'),
+    names: state.names,
+    ignoreList:
+      state.ignoredSources.size > 0
+        ? [...state.ignoredSources].toSorted((a, b) => a - b)
+        : undefined,
+  };
 }
 
+function createFlattenState(): FlattenState {
+  return {
+    sources: [],
+    names: [],
+    sourcesContent: [],
+    sourceIndexMap: new Map<string, number>(),
+    nameIndexMap: new Map<string, number>(),
+    ignoredSources: new Set<number>(),
+    lines: [],
+  };
+}
+
+function flattenSection(section: SourceMapSection, state: FlattenState): void {
+  const { sourceRemap, nameRemap } = buildSectionRemaps(section, state);
+  const offsetLine = Math.max(0, section.offset.line);
+  const offsetColumn = Math.max(0, section.offset.column);
+
+  for (const mapping of decodeMappings(section.map.mappings)) {
+    emitMapping(
+      state.lines,
+      mapping.generatedLine + offsetLine,
+      applySectionColumnOffset(mapping, offsetColumn),
+      remapIndex(mapping.sourceIndex, sourceRemap),
+      remapIndex(mapping.nameIndex, nameRemap),
+    );
+  }
+}
+
+function buildSectionRemaps(
+  section: SourceMapSection,
+  state: FlattenState,
+): { sourceRemap: Int32Array; nameRemap: Int32Array } {
+  return {
+    sourceRemap: remapSources(
+      section.map.sources,
+      section.map.sourcesContent ?? [],
+      section.map.ignoreList,
+      state,
+    ),
+    nameRemap: remapNames(section.map.names, state),
+  };
+}
+
+function remapSources(
+  sources: string[],
+  sourcesContent: Array<string | null>,
+  ignoreList: number[] | undefined,
+  state: FlattenState,
+): Int32Array {
+  const remap = new Int32Array(sources.length);
+
+  for (let i = 0; i < sources.length; i += 1) {
+    const source = sources[i] ?? '';
+    let targetIndex = state.sourceIndexMap.get(source);
+    if (targetIndex === undefined) {
+      targetIndex = state.sources.length;
+      state.sourceIndexMap.set(source, targetIndex);
+      state.sources.push(source);
+      state.sourcesContent.push(
+        typeof sourcesContent[i] === 'string' ? (sourcesContent[i] as string) : null,
+      );
+    }
+    remap[i] = targetIndex;
+    if (ignoreList?.includes(i)) state.ignoredSources.add(targetIndex);
+  }
+
+  return remap;
+}
+
+function remapNames(names: string[], state: FlattenState): Int32Array {
+  const remap = new Int32Array(names.length);
+
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i] ?? '';
+    let targetIndex = state.nameIndexMap.get(name);
+    if (targetIndex === undefined) {
+      targetIndex = state.names.length;
+      state.nameIndexMap.set(name, targetIndex);
+      state.names.push(name);
+    }
+    remap[i] = targetIndex;
+  }
+
+  return remap;
+}
+
+function applySectionColumnOffset(mapping: DecodedMapping, offsetColumn: number): number {
+  return mapping.generatedLine === 1
+    ? mapping.generatedColumn + offsetColumn
+    : mapping.generatedColumn;
+}
+
+function remapIndex(index: number | undefined, remap: Int32Array): number | undefined {
+  return index === undefined ? undefined : (remap[index] ?? index);
+}
 interface PerLineState {
   column: number;
   source: number;

@@ -24,6 +24,8 @@ export interface SourceMapV3 {
   mappings: string;
   names: string[];
   sourceRoot?: string;
+  /** Source indices marked as third-party or otherwise ignored by the producer. */
+  ignoreList?: number[];
 }
 
 /**

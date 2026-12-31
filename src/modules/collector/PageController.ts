@@ -270,6 +270,16 @@ export class PageController {
     await this.collector.selectPage(index);
   }
 
+  /**
+   * Return the cached page handle selected by the collector, when resolution
+   * succeeded. Browser tab workflows use this to report a real verification
+   * result after opening a foreground tab.
+   */
+  // fallow-ignore-next-line unused-class-member -- invoked through the tab_workflow PageControllerLike seam
+  getSelectedPageHandle(): ReturnType<CodeCollector['getSelectedPageHandle']> {
+    return this.collector.getSelectedPageHandle();
+  }
+
   async goBack(timeout = 10_000): Promise<void> {
     const page = await this.collector.getActivePage();
     await page.goBack({ waitUntil: 'domcontentloaded', timeout });
