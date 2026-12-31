@@ -25811,7 +25811,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'page_handle_dialog',
       description:
-        'Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default installs a persistent handler that auto-dismisses all dialogs. Set dismissAll=false for one-shot handling of the next dialog.',
+        'Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default handles the next dialog once and then removes the handler. Set dismissAll=true to install a persistent handler that auto-dismisses future dialogs.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -25826,7 +25826,8 @@ export const GENERATED_TOOL_CATALOG = [
           },
           dismissAll: {
             type: 'boolean',
-            description: 'Install a persistent handler that auto-dismisses all future dialogs',
+            description:
+              'Install a persistent handler that auto-dismisses all future dialogs (default false)',
             default: false,
           },
         },
