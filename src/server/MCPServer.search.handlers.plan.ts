@@ -76,18 +76,43 @@ export async function handlePlan(
   );
 
   const catalog = await loadSearchCatalog();
+  const extensionTools = ctx.extensionToolsByName;
   const domainRoster = new Map<string, string[]>();
+  const domainRosterSeen = new Map<string, Set<string>>();
+
+  const addToRoster = (domain: string, toolName: string): void => {
+    let seen = domainRosterSeen.get(domain);
+    if (seen === undefined) {
+      seen = new Set<string>();
+      domainRosterSeen.set(domain, seen);
+    }
+    if (seen.has(toolName)) return;
+    seen.add(toolName);
+    const bucket = domainRoster.get(domain);
+    if (bucket === undefined) domainRoster.set(domain, [toolName]);
+    else bucket.push(toolName);
+  };
+
   for (const entry of catalog.entries) {
-    const bucket = domainRoster.get(entry.domain);
-    if (bucket === undefined) domainRoster.set(entry.domain, [entry.tool.name]);
-    else bucket.push(entry.tool.name);
+    const extRecord = extensionTools?.get(entry.tool.name);
+    addToRoster(extRecord?.domain ?? entry.domain, entry.tool.name);
   }
+  if (extensionTools) {
+    for (const [name, record] of extensionTools) {
+      addToRoster(record.domain, name);
+    }
+  }
+
+  const resolveDomain = (name: string): string | null =>
+    extensionTools?.get(name)?.domain ?? catalog.domainByToolName.get(name) ?? null;
+  const resolveTool = (name: string) =>
+    extensionTools?.get(name)?.tool ?? catalog.toolByName.get(name);
 
   const plan = buildToolPlan({
     seeds: seeds.map((seed) => ({ name: seed.name, score: seed.score, domain: seed.domain })),
     source: {
-      domainOf: (name) => catalog.domainByToolName.get(name) ?? null,
-      toolOf: (name) => catalog.toolByName.get(name),
+      domainOf: resolveDomain,
+      toolOf: resolveTool,
       toolsInDomain: (domain) => domainRoster.get(domain) ?? [],
     },
     ...(failure !== undefined ? { failure } : {}),
@@ -97,7 +122,7 @@ export async function handlePlan(
     ...step,
     callCommand: buildCallToolCommand(
       step.tool,
-      catalog.toolByName.get(step.tool)?.inputSchema ?? { type: 'object' },
+      resolveTool(step.tool)?.inputSchema ?? { type: 'object' },
     ),
   }));
 

@@ -60,7 +60,6 @@ function tokenize(s: string): string[] {
   return s
     .toLowerCase()
     .replace(/[_-]/g, ' ')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length > 0)
     .map((t) => QueryNormalizer.stemRerankToken(t));
@@ -82,14 +81,28 @@ interface CandidateTokenSets {
  * large-topK searches; materialising the sets once per candidate keeps the
  * Jaccard values (and therefore the ranking) identical at O(k) tokenisation.
  */
+interface CachedCandidateEntry {
+  readonly description: string;
+  readonly lowerDescription: string;
+  readonly tokens: CandidateTokenSets;
+}
+
+/** Upper bound on lazily cached candidate token entries inside a ReRanker instance. */
+const MAX_CACHED_CANDIDATES = 2048;
+
+function buildTokenSetsFromArrays(
+  nameTokens: readonly string[],
+  descTokens: readonly string[],
+): CandidateTokenSets {
+  const name = new Set(nameTokens);
+  const description = new Set(descTokens);
+  const combined = new Set<string>(name);
+  for (const token of description) combined.add(token);
+  return { name, description, combined };
+}
+
 function buildCandidateTokenSets(toolName: string, description: string): CandidateTokenSets {
-  const name = new Set(tokenize(toolName));
-  const descriptionTokens = new Set(tokenize(description));
-  return {
-    name,
-    description: descriptionTokens,
-    combined: new Set([...name, ...descriptionTokens]),
-  };
+  return buildTokenSetsFromArrays(tokenize(toolName), tokenize(description));
 }
 
 function computeDescriptionOverlap(
@@ -132,14 +145,10 @@ export class ReRanker {
   /** Domain ids: a word that names a whole family cannot pick a tool out of it. */
   private readonly domainNames = new Set<string>();
   private nameDocCount = 0;
+  /** Lazily cached candidate token sets populated on first reRank() hit per tool. */
+  private readonly cachedCandidates = new Map<string, CachedCandidateEntry>();
   /** Flattened `domainKeywords`, built once on first use. */
   private allIntentKeywords: ReadonlySet<string> | null = null;
-  /**
-   * Per-query intent tokens. Keyed by the `queryTokens` array identity that
-   * `reRank` passes down, so it is scoped to a single search rather than a
-   * long-lived cache.
-   */
-  private readonly queryIntentCache = new WeakMap<readonly string[], readonly string[]>();
 
   constructor(weights?: Partial<ReRankWeights>) {
     this.weights = weights ? { ...DEFAULT_WEIGHTS, ...weights } : DEFAULT_WEIGHTS;
@@ -264,10 +273,18 @@ export class ReRanker {
     const queryTokens = tokenize(query);
     const queryTokenSet = new Set(queryTokens);
 
-    const targetDomains = this.inferTargetDomain(queryTokens);
-    // Warm the per-query intent cache once, so the candidate loop below hits it
-    // instead of each candidate recomputing the same filter.
-    this.queryIntentTokensFor(queryTokens);
+    const targetDomains = this.inferTargetDomain(queryTokenSet);
+    // Compute per-query intent tokens and name-match weights ONCE per query
+    // (no WeakMap churn and no per-candidate Set/Math.log recomputation).
+    const queryIntentTokens =
+      queryTokens.length > 0 && this.domainKeywords.size > 0
+        ? this.queryIntentTokensFor(queryTokens)
+        : [];
+    const {
+      tokens: weightedTokens,
+      weights: tokenWeights,
+      totalWeight,
+    } = this.prepareNameMatchWeights(queryTokenSet);
 
     // Min-max normalise the upstream retrieval scores so the blend with the
     // [0,1] lexical reRank score is dimensionally consistent.
@@ -292,9 +309,16 @@ export class ReRanker {
 
     for (let i = 0; i < results.length; i++) {
       const r = results[i]!;
-      const tokens = buildCandidateTokenSets(r.toolName, r.description);
+      const candidateEntry = this.getCandidateEntry(r.toolName, r.description);
+      const tokens = candidateEntry.tokens;
+      const lowerDesc = candidateEntry.lowerDescription;
 
-      const nameMatch = this.computeNameMatch(queryTokens, tokens.name);
+      const nameMatch = this.computeNameMatchFromWeights(
+        weightedTokens,
+        tokenWeights,
+        totalWeight,
+        tokens.name,
+      );
 
       const descriptionOverlap = computeDescriptionOverlap(queryTokenSet, tokens.description);
 
@@ -303,7 +327,7 @@ export class ReRanker {
         domainRel = targetDomains.has(r.domain) ? 1 : 0;
       }
 
-      const intentAlign = this.computeIntentAlignment(queryTokens, r.description);
+      const intentAlign = this.computeIntentAlignmentFast(queryIntentTokens, lowerDesc);
 
       const lexicalScore =
         this.weights.queryToolNameMatch * nameMatch +
@@ -351,9 +375,8 @@ export class ReRanker {
     }));
   }
 
-  private inferTargetDomain(queryTokens: string[]): Set<string> {
+  private inferTargetDomain(tokenSet: ReadonlySet<string>): Set<string> {
     const domains = new Set<string>();
-    const tokenSet = new Set(queryTokens);
 
     for (const [domain, keywords] of this.domainKeywords) {
       for (const kw of keywords) {
@@ -368,6 +391,53 @@ export class ReRanker {
   }
 
   /**
+   * Lazily tokenize and cache a candidate tool's token sets and lowercased
+   * description on first reRank() appearance, avoiding eager constructor-time
+   * Set allocations for tools that are never scored.
+   */
+  private getCandidateEntry(toolName: string, description: string): CachedCandidateEntry {
+    const cached = this.cachedCandidates.get(toolName);
+    if (cached !== undefined && cached.description === description) {
+      return cached;
+    }
+    const entry: CachedCandidateEntry = {
+      description,
+      lowerDescription: description.toLowerCase(),
+      tokens: buildCandidateTokenSets(toolName, description),
+    };
+    if (this.cachedCandidates.has(toolName) || this.cachedCandidates.size < MAX_CACHED_CANDIDATES) {
+      this.cachedCandidates.set(toolName, entry);
+    }
+    return entry;
+  }
+
+  /**
+   * Pre-compute per-query unique token weights once before the candidate loop
+   * using flat parallel arrays (zero per-token wrapper object allocations).
+   */
+  private prepareNameMatchWeights(queryTokenSet: ReadonlySet<string>): {
+    tokens: readonly string[];
+    weights: readonly number[];
+    totalWeight: number;
+  } {
+    if (queryTokenSet.size === 0) {
+      return { tokens: [], weights: [], totalWeight: 0 };
+    }
+    const tokens: string[] = [];
+    const weights: number[] = [];
+    let totalWeight = 0;
+    for (const token of queryTokenSet) {
+      const weight = this.nameTokenWeight(token);
+      totalWeight += weight;
+      if (weight > 0) {
+        tokens.push(token);
+        weights.push(weight);
+      }
+    }
+    return { tokens, weights, totalWeight };
+  }
+
+  /**
    * Share of the query's *distinctive* words that appear in the tool name.
    *
    * WHY not a character subsequence: "make the browser window look like a
@@ -379,19 +449,20 @@ export class ReRanker {
    * uncommon words in charge. A token in no name at all still counts in the
    * denominator at full weight: it cannot be matched, so it must not inflate.
    */
-  private computeNameMatch(
-    queryTokens: readonly string[],
+  private computeNameMatchFromWeights(
+    weightedTokens: readonly string[],
+    tokenWeights: readonly number[],
+    totalWeight: number,
     nameTokens: ReadonlySet<string>,
   ): number {
-    if (queryTokens.length === 0) return 0;
+    if (totalWeight <= 0) return 0;
     let matched = 0;
-    let total = 0;
-    for (const token of new Set(queryTokens)) {
-      const weight = this.nameTokenWeight(token);
-      total += weight;
-      if (nameTokens.has(token)) matched += weight;
+    for (let i = 0; i < weightedTokens.length; i++) {
+      if (nameTokens.has(weightedTokens[i]!)) {
+        matched += tokenWeights[i]!;
+      }
     }
-    return total > 0 ? matched / total : 0;
+    return matched / totalWeight;
   }
 
   private nameTokenWeight(token: string): number {
@@ -404,14 +475,10 @@ export class ReRanker {
     return Math.log(1 + this.nameDocCount / (df + 1));
   }
 
-  private computeIntentAlignment(queryTokens: string[], description: string): number {
-    if (queryTokens.length === 0 || this.domainKeywords.size === 0) return 0;
-    const lowerDesc = description.toLowerCase();
-
-    // `queryIntentTokens` depends only on the query, and `domainKeywords` is
-    // fixed after buildFromTools — so both are computed once per reRank()
-    // instead of once per candidate.
-    const queryIntentTokens = this.queryIntentTokensFor(queryTokens);
+  private computeIntentAlignmentFast(
+    queryIntentTokens: readonly string[],
+    lowerDesc: string,
+  ): number {
     if (queryIntentTokens.length === 0) return 0;
 
     let matchCount = 0;
@@ -424,11 +491,8 @@ export class ReRanker {
     return matchCount / queryIntentTokens.length;
   }
 
-  /** Query tokens that are intent keywords in any domain; memoised per query. */
+  /** Query tokens that are intent keywords in any domain (computed once per reRank). */
   private queryIntentTokensFor(queryTokens: string[]): readonly string[] {
-    const cached = this.queryIntentCache.get(queryTokens);
-    if (cached) return cached;
-
     let all = this.allIntentKeywords;
     if (!all) {
       const built = new Set<string>();
@@ -439,8 +503,6 @@ export class ReRanker {
       this.allIntentKeywords = built;
     }
 
-    const filtered = queryTokens.filter((t) => all.has(t));
-    this.queryIntentCache.set(queryTokens, filtered);
-    return filtered;
+    return queryTokens.filter((t) => all.has(t));
   }
 }

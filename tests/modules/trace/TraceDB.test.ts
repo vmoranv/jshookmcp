@@ -778,4 +778,155 @@ describe('TraceDB', () => {
       pruneDb.close();
     }
   });
+
+  it('batches samples, console logs, exceptions, and coalesced network upserts with flush-on-close/query', () => {
+    const batchPath = join(testDir, 'batched-writes.db');
+    const batchDb = new TraceDB({ dbPath: batchPath, batchSize: 100 });
+    try {
+      const baseResource = (
+        status: number | null,
+        finishedWallTime: number | null,
+      ): NetworkTraceResource => ({
+        requestId: 'req-coalesce',
+        url: withPath(TEST_URLS.root, 'api/v1'),
+        method: 'POST',
+        resourceType: 'Fetch',
+        requestHeaders: '{}',
+        requestPostData: null,
+        status,
+        statusText: status ? 'OK' : null,
+        responseHeaders: '{}',
+        mimeType: status ? 'application/json' : null,
+        protocol: 'h2',
+        remoteAddress: null,
+        fromDiskCache: false,
+        fromServiceWorker: false,
+        startedWallTime: 1000,
+        responseWallTime: status ? 1050 : null,
+        finishedWallTime,
+        startedMonotonicTime: 1,
+        responseMonotonicTime: status ? 2 : null,
+        finishedMonotonicTime: finishedWallTime ? 3 : null,
+        encodedDataLength: finishedWallTime ? 64 : null,
+        receivedDataLength: finishedWallTime ? 64 : 0,
+        receivedEncodedDataLength: finishedWallTime ? 64 : 0,
+        chunkCount: finishedWallTime ? 1 : 0,
+        streamingEnabled: false,
+        streamingSupported: null,
+        streamingError: null,
+        bodyCaptureState: 'none',
+        bodyInline: null,
+        bodyArtifactPath: null,
+        bodyBase64Encoded: false,
+        bodySize: null,
+        bodyTruncated: false,
+        bodyError: null,
+        failed: false,
+        errorText: null,
+      });
+
+      // Coalesce 3 lifecycle updates into one buffered entry and verify immediate read visibility.
+      batchDb.upsertNetworkResource(baseResource(null, null));
+      batchDb.upsertNetworkResource(baseResource(200, null));
+      batchDb.upsertNetworkResource(baseResource(200, 1100));
+      expect(batchDb.getNetworkResource('req-coalesce')?.finishedWallTime).toBe(1100);
+
+      batchDb.insertSamples([
+        {
+          timestamp: 1000,
+          selfTime: 2.5,
+          aggregateTime: 5,
+          functionName: 'alpha',
+          scriptId: 's1',
+          url: 'a.js',
+          lineNumber: 1,
+          columnNumber: 0,
+        },
+        {
+          timestamp: 1001,
+          selfTime: 7.5,
+          aggregateTime: 9,
+          functionName: 'beta',
+          scriptId: 's2',
+          url: 'b.js',
+          lineNumber: 2,
+          columnNumber: 0,
+        },
+      ]);
+      batchDb.insertConsoleLog({
+        timestamp: 1002,
+        wallTime: 1002,
+        monotonicTime: 5,
+        level: 'info',
+        text: 'batched-log',
+        args: '[]',
+        stackTrace: null,
+        scriptId: null,
+        lineNumber: null,
+        columnNumber: null,
+        executionContextId: 1,
+      });
+      batchDb.insertException({
+        timestamp: 1003,
+        wallTime: 1003,
+        monotonicTime: 6,
+        text: 'batched-exc',
+        exceptionId: 7,
+        url: null,
+        scriptId: null,
+        lineNumber: null,
+        columnNumber: null,
+        description: null,
+        stackTrace: null,
+        executionContextId: 1,
+      });
+    } finally {
+      batchDb.close();
+    }
+
+    const reopened = new TraceDB({ dbPath: batchPath });
+    try {
+      expect(reopened.getNetworkResource('req-coalesce')?.status).toBe(200);
+      expect(reopened.getNetworkResource('req-coalesce')?.finishedWallTime).toBe(1100);
+      expect(reopened.getTopFunctions(10).map((r) => r.functionName)).toEqual(['beta', 'alpha']);
+      expect(reopened.getConsoleLogsByTimeRange(1000, 1010)).toHaveLength(1);
+      expect(reopened.getExceptionsByTimeRange(1000, 1010)).toHaveLength(1);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it('reuses pre-prepared prune statements during flush() and prune()', () => {
+    const pruneDb = new TraceDB({ dbPath: join(testDir, 'preprepared-prune.db'), maxRows: 2 });
+    try {
+      const nativeDb = Reflect.get(pruneDb, 'db') as { prepare: (...args: unknown[]) => unknown };
+      let prepareCalls = 0;
+      const origPrepare = nativeDb.prepare.bind(nativeDb);
+      nativeDb.prepare = (...args: unknown[]) => {
+        prepareCalls += 1;
+        return origPrepare(...args);
+      };
+
+      for (let i = 0; i < 5; i++) {
+        pruneDb.insertSample({
+          timestamp: i,
+          selfTime: i,
+          aggregateTime: i,
+          functionName: `fn${i}`,
+          scriptId: null,
+          url: null,
+          lineNumber: null,
+          columnNumber: null,
+        });
+      }
+      pruneDb.flush();
+      pruneDb.prune();
+      expect(prepareCalls).toBe(0);
+
+      nativeDb.prepare = origPrepare;
+      expect(pruneDb.query('SELECT COUNT(*) FROM samples').rows[0]![0]).toBe(2);
+    } finally {
+      pruneDb.close();
+    }
+  });
 });

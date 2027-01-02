@@ -3,12 +3,26 @@ import { EventBus, type ServerEventMap } from '@server/EventBus';
 import { TEST_URLS } from '@tests/shared/test-urls';
 
 const state = vi.hoisted(() => ({
-  handleActivateDomain: vi.fn(
-    async (ctx: { enabledDomains: Set<string> }, args: { domain: string }) => {
-      ctx.enabledDomains.add(args.domain);
-      return { content: [{ type: 'text', text: '{"success":true}' }] };
-    },
-  ),
+  activateDomain: vi.fn(async (ctx: { enabledDomains: Set<string> }, args: { domain: string }) => {
+    ctx.enabledDomains.add(args.domain);
+    return {
+      ok: true,
+      status: 'full' as const,
+      domain: args.domain,
+      activationRatio: 1,
+      activated: [],
+      registered: [],
+      warmed: [],
+      mutatedToolList: false,
+      cacheCold: true,
+      mutationPolicy: 'idle-only' as const,
+      skipped: [],
+      evicted: [],
+      budget: { usedTokens: 0, maxTokens: 1000, activeTools: 0, maxTools: 10 },
+      totalDomainTools: 0,
+      ttlMinutes: 30,
+    };
+  }),
 }));
 
 vi.mock('@server/ToolCatalog', () => ({
@@ -21,8 +35,8 @@ vi.mock('@server/ToolCatalog', () => ({
   getProfileDomains: vi.fn(() => ['browser']),
 }));
 
-vi.mock('@server/MCPServer.search.handlers.domain', () => ({
-  handleActivateDomain: state.handleActivateDomain,
+vi.mock('@server/activation/DomainActivationService', () => ({
+  activateDomain: state.activateDomain,
 }));
 
 describe('activation/ActivationController', () => {
@@ -40,7 +54,7 @@ describe('activation/ActivationController', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    state.handleActivateDomain.mockClear();
+    state.activateDomain.mockClear();
   });
 
   it('subscribes to EventBus events on construction', async () => {
@@ -76,7 +90,7 @@ describe('activation/ActivationController', () => {
 
     await bus.emit('custom:signal', { timestamp: new Date().toISOString() });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'network' }),
       { cause: 'boost' },
@@ -115,7 +129,7 @@ describe('activation/ActivationController', () => {
 
     const firstBoostTime = controller.getLastBoostTime('debugger');
     expect(firstBoostTime).toBeGreaterThan(0);
-    expect(state.handleActivateDomain).toHaveBeenCalledTimes(1);
+    expect(state.activateDomain).toHaveBeenCalledTimes(1);
 
     // Second rapid breakpoint — boost time should NOT change (debounced)
     await eventBus.emit('debugger:breakpoint_hit', {
@@ -125,7 +139,7 @@ describe('activation/ActivationController', () => {
     });
 
     expect(controller.getLastBoostTime('debugger')).toBe(firstBoostTime);
-    expect(state.handleActivateDomain).toHaveBeenCalledTimes(1);
+    expect(state.activateDomain).toHaveBeenCalledTimes(1);
 
     controller.dispose();
   });
@@ -144,7 +158,7 @@ describe('activation/ActivationController', () => {
 
     // No boost time recorded because domain is already enabled
     expect(controller.getLastBoostTime('debugger')).toBeUndefined();
-    expect(state.handleActivateDomain).not.toHaveBeenCalled();
+    expect(state.activateDomain).not.toHaveBeenCalled();
 
     controller.dispose();
   });
@@ -224,7 +238,7 @@ describe('activation/ActivationController', () => {
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).not.toHaveBeenCalled();
+    expect(state.activateDomain).not.toHaveBeenCalled();
   });
 
   it('evaluates compound conditions every 5 tool calls', async () => {
@@ -276,7 +290,7 @@ describe('activation/ActivationController', () => {
     });
 
     // Check if handleActivateDomain was called for 'debugger' as predicted
-    expect(state.handleActivateDomain).toHaveBeenCalled();
+    expect(state.activateDomain).toHaveBeenCalled();
 
     // Trigger missing branch 155 via unknown tool
     await eventBus.emit('tool:called', {
@@ -333,7 +347,7 @@ describe('activation/ActivationController', () => {
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'browser' }),
       { cause: 'boost' },
@@ -345,7 +359,7 @@ describe('activation/ActivationController', () => {
       timestamp: new Date().toISOString(),
     });
 
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'memory' }),
       { cause: 'boost' },
@@ -403,7 +417,7 @@ describe('activation/ActivationController', () => {
 
     // Verify attemptBoost was called (which then calls handleActivateDomain).
     // The third argument attributes the resulting tool-surface mutation.
-    expect(state.handleActivateDomain).toHaveBeenCalledWith(
+    expect(state.activateDomain).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ domain: 'network' }),
       { cause: 'boost' },

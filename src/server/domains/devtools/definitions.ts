@@ -2,6 +2,7 @@ import type { Tool } from '@modelcontextprotocol/server';
 import { a11yToolDefinitions } from '@server/domains/devtools/definitions.a11y';
 import { appsToolDefinitions } from '@server/domains/devtools/definitions.apps';
 import { cdpGraphicsToolDefinitions } from '@server/domains/devtools/definitions.cdp-graphics';
+import { gpuToolDefinitions } from '@server/domains/devtools/definitions.cdp-gpu';
 import { cdpPlatformToolDefinitions } from '@server/domains/devtools/definitions.cdp-platform';
 import { consoleToolDefinitions } from '@server/domains/devtools/definitions.console';
 import { domToolDefinitions } from '@server/domains/devtools/definitions.dom';
@@ -24,6 +25,7 @@ export const devtoolsTools: Tool[] = [
   ...scriptToolDefinitions,
   ...logpointTools,
   ...cdpGraphicsToolDefinitions,
+  ...gpuToolDefinitions,
   ...cdpPlatformToolDefinitions,
   ...windowToolDefinitions,
   ...serviceWorkerToolDefinitions,

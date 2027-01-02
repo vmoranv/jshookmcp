@@ -293,8 +293,8 @@ function parseImportSection(
       p = afterLimits;
     } else if (kindByte === 0x03) {
       entry.valueType = decodeValType(bytes[p++]!);
+      // Imports carry only the global type. Defined globals also carry an initializer.
       entry.mutable = bytes[p++] === 1;
-      p = skipConstExpr(bytes, p);
     } else if (kindByte === 0x04) {
       // tag (exceptions proposal): attribute byte + type index
       p++; // attribute

@@ -21,7 +21,7 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 - debugger + devtools
 - network + devtools
 
-## 工具清单（54）
+## 工具清单（55）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -77,5 +77,6 @@ Chrome DevTools 语义层：可访问性树与 uid 交互、Emulation 矩阵、C
 | `devtools_bluetooth` | 通过 BluetoothEmulation 模拟 Web Bluetooth 环境。enable 设置中央设备状态与 LE 支持；simulate_central 修改中央状态；simulate_peripheral 注册预连接外设；advertisement 注入扫描条目；gatt_service 添加/移除服务（remove=true 选择 removeService）；gatt_characteristic 添加/移除特征或描述符；gatt_operation 模拟 GATT/特征/描述符操作响应。每个响应都会给出所用 CDP 方法；不支持的版本返回 PREREQUISITE。 |
 | `devtools_smart_card` | 回应浏览器的 SmartCardEmulation 请求。enable/disable 切换域；establish/connect/transmit/disconnect/cancel/release 按 requestId 报告对应 PC/SC 调用（SCardEstablishContext、SCardConnect、SCardTransmit、SCardDisconnect、SCardCancel、SCardReleaseContext）的结果。Transmit 数据使用 base64 编码。需要带实验性 SmartCardEmulation 域的 Chrome 版本。 |
 | `devtools_device_access` | 处理 DeviceAccess 权限提示。enable/disable 切换域；select_prompt 用指定设备 id 回应 DeviceAccess.deviceRequestPrompted 事件；cancel_prompt 关闭提示。set_preference 会返回 PREREQUISITE，因为当前协议版本没有偏好设置接口。 |
+| `devtools_gpu_info` | 通过 CDP SystemInfo 检查浏览器 GPU 设备、图形特性状态、驱动规避项和视频编解码能力，并报告不可用字段与截断字段。 |
 | `devtools_resize_page` | 通过浏览器目标（Browser.setWindowBounds）调整真实 Chrome 窗口大小，然后读回窗口边界与布局视口。这不是视口仿真：操作系统窗口会实际改变尺寸。windowState 为 maximized/fullscreen 时 Chrome 会忽略宽高。 |
 | `devtools_service_workers` | 将扩展与页面 Service Worker（以及 includeWorkers 时的专用 Worker）作为独立 CDP 目标检查。action=list 返回稳定 id（sw-1、sw-2…）及 target id、类型、URL、标题；attach 打开 worker 会话并开始缓冲 console/network（各最多 500 条）；console/network 读取缓冲区；evaluate 在 worker 全局作用域执行表达式；detach 停止缓冲但保留 id 与历史。除 list 外每个 action 都需要 serviceWorkerId。 |

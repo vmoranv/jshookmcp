@@ -201,7 +201,7 @@ export const browserPageCoreTools: Tool[] = [
       )
       .string('scriptId', 'Script ID')
       .string('url', 'Script URL (supports wildcards)')
-      .boolean('preview', 'Preview only (first N lines + metadata)', { default: false })
+      .boolean('preview', 'Preview only (first N lines + metadata)', { default: true })
       .number('maxLines', 'Max lines in preview', {
         default: 100,
         minimum: 1,

@@ -15,16 +15,18 @@ describe('PageDialogHandlers', () => {
     handlers = new PageDialogHandlers({ pageController });
   });
 
-  it('installs persistent dismissAll handler by default', async () => {
+  it('handles one dialog by default', async () => {
     pageController.handleDialog.mockResolvedValue({
       handled: true,
-      message: 'Persistent dialog handler installed — all future dialogs will be auto-dismissed.',
+      message: 'accepted alert dialog: "Ready"',
+      type: 'alert',
+      dialogMessage: 'Ready',
     });
 
     const result = parseJson<BrowserStatusResponse>(await handlers.handlePageHandleDialog({}));
 
     expect(result.handled).toBe(true);
-    expect(result.message).toContain('Persistent dialog handler installed');
+    expect(result.message).toContain('accepted alert dialog');
     expect(pageController.handleDialog).toHaveBeenCalledWith({
       accept: true,
       dismissAll: false,

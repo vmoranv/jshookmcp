@@ -1,3 +1,4 @@
+import { appendFile, mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
 import type { Socket } from 'node:net';
@@ -556,44 +557,12 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
     const getInst =
       typeof ctx.getDomainInstance === 'function' ? ctx.getDomainInstance.bind(ctx) : null;
 
-    // Flush the OTLP instrumentation (if any) before the process unwinds:
-    // stdio deployments are one short-lived process per client session, so
-    // spans still sitting in the batch queue would be lost without this
-    // forced push. Bounded inside OtlpInstrumentation; failures are swallowed
-    // there — a dead collector must not stall shutdown.
-    const instrumentation =
-      getInst?.<import('./observability/InstrumentationContract').InstrumentationContract>(
-        'instrumentation',
-      );
-    if (instrumentation?.shutdown) {
-      try {
-        await instrumentation.shutdown();
-      } catch (error) {
-        logger.warn('OTLP instrumentation shutdown failed:', error);
-      }
-    }
-
-    const modernHttpHandler = getInst?.<{ close: () => Promise<void> }>('modernHttpHandler');
-    if (modernHttpHandler) {
-      try {
-        await modernHttpHandler.close();
-      } catch (error) {
-        logger.warn('MCP 2.0 HTTP handler close failed:', error);
-      }
-    }
-    if (getInst) {
-      const scheduler =
-        getInst<import('@server/persistence/RuntimeSnapshotScheduler').RuntimeSnapshotScheduler>(
-          'snapshotScheduler',
-        );
-      if (scheduler) {
-        try {
-          await scheduler.flushAll();
-          scheduler.dispose();
-        } catch (error) {
-          logger.warn('snapshot flush on shutdown failed:', error);
-        }
-      }
+    // Flush OTLP instrumentation, MCP 2.0 HTTP handler, and dirty snapshots in
+    // parallel when present. Keep the synchronous lead-in intact (no await when
+    // none are present) so fake-timer httpServer force-close tests stay deterministic.
+    const preClosePromise = startPreCloseTasks(getInst);
+    if (preClosePromise) {
+      await preClosePromise;
     }
 
     // Clear all domain TTL timers
@@ -665,35 +634,24 @@ export async function closeServer(ctx: MCPServerContext): Promise<void> {
       ctx.collector = undefined;
     }
 
-    // Release the lazily-created deobfuscation / heap-parse worker pools
-    // (best-effort, fire-and-forget). Each pool module keeps a shared
-    // singleton whose min-1 warm worker is never idle-evicted at the
-    // `minWorkers` floor; `dispose*()` closes it and resets the singleton.
-    // Not awaited: the workers are unref'd and ProcessRegistry.terminateAll()
-    // below already guarantees termination, so this must not delay shutdown.
-    void Promise.allSettled([
-      import('@modules/deobfuscator/webcrack-worker').then((m) => m.disposeWebcrackPool()),
-      import('@modules/deobfuscator/jscrambler-worker').then((m) => m.disposeJscramblerPool()),
-      import('@modules/deobfuscator/decode-string-array-worker').then((m) =>
-        m.disposeDecodeStringArrayPool(),
-      ),
-      import('@server/domains/v8-inspector/handlers/heap-parse-worker').then((m) =>
-        m.disposeHeapParsePool(),
-      ),
-    ]);
+    // Release only the lazily-created deobfuscation / heap-parse worker pools
+    // that were actually instantiated in this process. Checking ProcessRegistry
+    // avoids dynamically importing 4 unloaded worker modules during shutdown.
+    disposeActiveWorkerPools();
 
-    // Await the trace flush started above, bounded so an unresponsive
-    // filesystem cannot stall shutdown. The stdio path exits right after this
-    // resolves, and fire-and-forget writes would be lost to process.exit().
-    let traceFlushTimer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      traceFlush,
-      new Promise<void>((resolve) => {
-        traceFlushTimer = setTimeout(resolve, TRACE_FLUSH_TIMEOUT_MS);
-        traceFlushTimer.unref();
-      }),
-    ]);
-    if (traceFlushTimer !== undefined) clearTimeout(traceFlushTimer);
+    // Await the trace flush started above (if any traces were recorded),
+    // bounded so an unresponsive filesystem cannot stall shutdown.
+    if (traceFlush) {
+      let traceFlushTimer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        traceFlush,
+        new Promise<void>((resolve) => {
+          traceFlushTimer = setTimeout(resolve, TRACE_FLUSH_TIMEOUT_MS);
+          traceFlushTimer.unref();
+        }),
+      ]);
+      if (traceFlushTimer !== undefined) clearTimeout(traceFlushTimer);
+    }
 
     await detachLogOnShutdown(ctx);
 
@@ -758,37 +716,150 @@ export function resolveTraceFlushDir(
   return absolute.replace(/\\/g, '/');
 }
 
+/**
+ * Start independent pre-close flushes (OTLP instrumentation, MCP 2.0 HTTP
+ * handler, runtime snapshot scheduler) concurrently. Returns `null` when none
+ * of the optional instances are registered so callers can preserve a
+ * synchronous lead-in before `httpServer.close()` timer registration.
+ */
+function startPreCloseTasks(
+  getInst: (<T>(key: string) => T | undefined) | null,
+): Promise<unknown> | null {
+  if (!getInst) return null;
+  const tasks: Array<Promise<void>> = [];
+
+  const instrumentation =
+    getInst<import('./observability/InstrumentationContract').InstrumentationContract>(
+      'instrumentation',
+    );
+  if (instrumentation?.shutdown) {
+    tasks.push(
+      (async () => {
+        try {
+          await instrumentation.shutdown!();
+        } catch (error) {
+          logger.warn('OTLP instrumentation shutdown failed:', error);
+        }
+      })(),
+    );
+  }
+
+  const modernHttpHandler = getInst<{ close: () => Promise<void> }>('modernHttpHandler');
+  if (modernHttpHandler) {
+    tasks.push(
+      (async () => {
+        try {
+          await modernHttpHandler.close();
+        } catch (error) {
+          logger.warn('MCP 2.0 HTTP handler close failed:', error);
+        }
+      })(),
+    );
+  }
+
+  const scheduler =
+    getInst<import('@server/persistence/RuntimeSnapshotScheduler').RuntimeSnapshotScheduler>(
+      'snapshotScheduler',
+    );
+  if (scheduler) {
+    tasks.push(
+      (async () => {
+        try {
+          await scheduler.flushAll();
+          scheduler.dispose();
+        } catch (error) {
+          logger.warn('snapshot flush on shutdown failed:', error);
+        }
+      })(),
+    );
+  }
+
+  return tasks.length > 0 ? Promise.all(tasks) : null;
+}
+
+/** Lazily-created singleton worker pools eligible for shutdown disposal. */
+const SHUTDOWN_WORKER_POOLS: ReadonlyArray<{
+  readonly name: string;
+  readonly dispose: () => Promise<void>;
+}> = [
+  {
+    name: 'webcrack',
+    dispose: () =>
+      import('@modules/deobfuscator/webcrack-worker').then((m) => m.disposeWebcrackPool()),
+  },
+  {
+    name: 'jscrambler',
+    dispose: () =>
+      import('@modules/deobfuscator/jscrambler-worker').then((m) => m.disposeJscramblerPool()),
+  },
+  {
+    name: 'decode-string-array',
+    dispose: () =>
+      import('@modules/deobfuscator/decode-string-array-worker').then((m) =>
+        m.disposeDecodeStringArrayPool(),
+      ),
+  },
+  {
+    name: 'heap-parse',
+    dispose: () =>
+      import('@server/domains/v8-inspector/handlers/heap-parse-worker').then((m) =>
+        m.disposeHeapParsePool(),
+      ),
+  },
+];
+
+/**
+ * Dispose only worker pools currently tracked as instantiated in ProcessRegistry.
+ * Skips dynamic imports for pools that were never created during the session.
+ */
+function disposeActiveWorkerPools(): void {
+  if (typeof ProcessRegistry.hasNamedPool !== 'function') return;
+  const active = SHUTDOWN_WORKER_POOLS.filter((pool) => ProcessRegistry.hasNamedPool(pool.name));
+  if (active.length === 0) return;
+  void Promise.allSettled(active.map((pool) => pool.dispose()));
+}
+
 /** P2: flush the tool-call trace before shutdown so a killed agent session
  * still leaves audit evidence behind. `.ccg/traces/` is gitignored — the
  * trace is machine-local evidence, never repository state. Flushing must
  * never block shutdown: a failed flush is logged and shutdown continues. */
-async function flushToolTracesOnShutdown(ctx: MCPServerContext): Promise<void> {
+function flushToolTracesOnShutdown(ctx: MCPServerContext): Promise<void> | null {
   // Snapshot the recorder synchronously: this helper awaits, and shutdown may
   // clear the field meanwhile. Re-reading it after an await can yield `null`
   // and throw a TypeError mid-flush.
   const recorder = ctx.toolTraceRecorder;
-  if (!recorder) return;
+  if (!recorder) return null;
   const tracesDir = resolveTraceFlushDir();
   if (tracesDir === null) {
     // Explicitly disabled (unit tests): skip persistence, still release state.
     ctx.toolTraceRecorder = null;
-    return;
+    return null;
   }
-  const { mkdir, appendFile } = await import('node:fs/promises');
-  const { resolve } = await import('node:path');
-  try {
-    await mkdir(tracesDir, { recursive: true });
-    for (const trace of recorder.snapshotAll()) {
-      if (trace.entries.length === 0) continue;
-      const fileName = `${trace.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_')}.jsonl`;
-      await appendFile(resolve(tracesDir, fileName), recorder.toJSONL(trace.sessionId), 'utf-8');
-    }
-  } catch (error) {
-    logger.warn('[ToolTraceRecorder] failed to flush traces:', error);
-  }
-  if (ctx.toolTraceRecorder === recorder) {
+  const nonEmptyTraces = recorder.snapshotAll().filter((trace) => trace.entries.length > 0);
+  if (nonEmptyTraces.length === 0) {
     ctx.toolTraceRecorder = null;
+    return null;
   }
+  return (async () => {
+    try {
+      await mkdir(tracesDir, { recursive: true });
+      await Promise.all(
+        nonEmptyTraces.map((trace) => {
+          const fileName = `${trace.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_')}.jsonl`;
+          return appendFile(
+            resolvePath(tracesDir, fileName),
+            recorder.toJSONL(trace.sessionId),
+            'utf-8',
+          );
+        }),
+      );
+    } catch (error) {
+      logger.warn('[ToolTraceRecorder] failed to flush traces:', error);
+    }
+    if (ctx.toolTraceRecorder === recorder) {
+      ctx.toolTraceRecorder = null;
+    }
+  })();
 }
 
 async function unloadByovdOnShutdown(): Promise<void> {

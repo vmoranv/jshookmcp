@@ -8,6 +8,11 @@ export class ToolExecutionRouter {
     this.handlers = new Map(Object.entries(handlers));
   }
 
+  /** Reuse handler functions while keeping request-local additions and removals private. */
+  fork(): ToolExecutionRouter {
+    return new ToolExecutionRouter(Object.fromEntries(this.handlers));
+  }
+
   has(toolName: string): boolean {
     return this.handlers.has(toolName);
   }

@@ -200,14 +200,20 @@ export async function installErrorCaptureHook(
             scopePushed = false;
             this.popErrorScope().then(
               (err: any) => {
-                if (err && state.errors.length < opts.captureCount) {
-                  state.errors.push({
-                    type: typeof err.type === 'string' ? err.type : 'validation',
-                    message: typeof err.message === 'string' ? err.message : '',
-                    source: name,
-                    label: typeof descriptor?.label === 'string' ? descriptor.label : undefined,
-                    timestamp: performance.now(),
-                  });
+                if (err) {
+                  // Allocation-scoped errors are independent of the
+                  // uncapturederror event stream. Count every error for
+                  // diagnostics, while keeping the response buffer bounded.
+                  state.totalErrors += 1;
+                  if (state.errors.length < opts.captureCount) {
+                    state.errors.push({
+                      type: typeof err.type === 'string' ? err.type : 'validation',
+                      message: typeof err.message === 'string' ? err.message : '',
+                      source: name,
+                      label: typeof descriptor?.label === 'string' ? descriptor.label : undefined,
+                      timestamp: performance.now(),
+                    });
+                  }
                 }
               },
               () => {

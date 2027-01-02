@@ -16,6 +16,7 @@ import {
 import { ScriptHandlers } from './handlers/script-handlers';
 import { ApiHandlers } from './handlers/api-handlers';
 import { AccountHandlers } from './handlers/account-handlers';
+import { ensureToolDispatchable } from '@server/activation/ensureToolDispatchable';
 import { ReverseSessionHandlers } from '@server/reverse-session/ReverseSessionHandlers';
 import { getWorkflowRunStore } from '@server/workflows/WorkflowEngine';
 import { createWorkflowHistoryPort } from '@server/workflows/WorkflowHistoryAdapter';
@@ -54,7 +55,10 @@ export class WorkflowHandlers {
     this.account = new AccountHandlers(state);
     this.reverseSession = new ReverseSessionHandlers(
       deps.serverContext
-        ? (toolName, args) => deps.serverContext!.executeToolWithTracking(toolName, args)
+        ? async (toolName, args) => {
+            await ensureToolDispatchable(deps.serverContext!, toolName);
+            return deps.serverContext!.executeToolWithTracking(toolName, args);
+          }
         : undefined,
     );
   }
@@ -269,6 +273,7 @@ export class WorkflowHandlers {
     // Execute the appropriate branch
     if (predicateResult) {
       try {
+        await ensureToolDispatchable(this.deps.serverContext, whenTrueTool);
         const result = await this.deps.serverContext!.executeToolWithTracking(
           whenTrueTool,
           whenTrueArgs,
@@ -289,6 +294,7 @@ export class WorkflowHandlers {
 
     if (whenFalseTool) {
       try {
+        await ensureToolDispatchable(this.deps.serverContext, whenFalseTool);
         const result = await this.deps.serverContext!.executeToolWithTracking(
           whenFalseTool,
           whenFalseArgs,

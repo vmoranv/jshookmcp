@@ -540,6 +540,88 @@ describe('CDPIntegration', () => {
       expect(evalCall![1]).toBe('low-power');
     });
 
+    it('forwards the optional capability flag to the page context', async () => {
+      mockPage.evaluate.mockResolvedValue({
+        fresh: true,
+        adapterInfo: { vendor: '', architecture: '', device: '', description: '' },
+        capabilities: {
+          features: ['timestamp-query'],
+          limits: { maxTextureDimension2D: 8192 },
+          wgslLanguageFeatures: [],
+          preferredCanvasFormat: 'rgba8unorm',
+        },
+      });
+
+      const result = await ensureDevice(mockPage as Page, { includeCapabilities: true });
+
+      expect(result.capabilities?.features).toEqual(['timestamp-query']);
+      const evalCall = mockPage.evaluate.mock.calls[0];
+      expect(evalCall![1]).toBe('none');
+      expect(evalCall![2]).toBe(true);
+    });
+
+    it('serializes adapter capabilities from WebIDL prototype getters', async () => {
+      const previousWindow = (globalThis as any).window;
+      const previousNavigator = (globalThis as any).navigator;
+      class Limits {
+        #size: number;
+        constructor(size: number) {
+          this.#size = size;
+        }
+        get maxTextureDimension2D() {
+          return this.#size;
+        }
+        get unavailable() {
+          throw new TypeError('unsupported');
+        }
+      }
+      const adapter = {
+        features: new Set(['timestamp-query', 'shader-f16']),
+        limits: new Limits(16384),
+        info: { vendor: 'test', architecture: 'virtual', device: 'gpu', description: '' },
+        requestDevice: vi.fn().mockResolvedValue({
+          features: new Set(['timestamp-query']),
+          limits: new Limits(8192),
+        }),
+      };
+      const fakeNavigator = {
+        gpu: {
+          requestAdapter: vi.fn().mockResolvedValue(adapter),
+          wgslLanguageFeatures: new Set(['readonly_and_readwrite_storage_textures']),
+          getPreferredCanvasFormat: () => 'rgba8unorm',
+        },
+      };
+
+      (globalThis as any).window = {};
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: fakeNavigator,
+      });
+      mockPage.evaluate.mockImplementation(async (fn: any, ...args: any[]) => fn(...args));
+
+      try {
+        const result = await ensureDevice(mockPage as Page, { includeCapabilities: true });
+        expect(result.capabilities).toEqual({
+          features: ['shader-f16', 'timestamp-query'],
+          limits: { maxTextureDimension2D: 16384 },
+          deviceFeatures: ['timestamp-query'],
+          deviceLimits: { maxTextureDimension2D: 8192 },
+          wgslLanguageFeatures: ['readonly_and_readwrite_storage_textures'],
+          preferredCanvasFormat: 'rgba8unorm',
+        });
+        const cached = await ensureDevice(mockPage as Page, { includeCapabilities: true });
+        expect(cached).toEqual({ ...result, fresh: false });
+        expect(await ensureDevice(mockPage as Page)).not.toHaveProperty('capabilities');
+        expect(adapter.requestDevice).toHaveBeenCalledTimes(1);
+      } finally {
+        (globalThis as any).window = previousWindow;
+        Object.defineProperty(globalThis, 'navigator', {
+          configurable: true,
+          value: previousNavigator,
+        });
+      }
+    });
+
     it('evaluate body references device.lost recovery + cache identifier', async () => {
       mockPage.evaluate.mockResolvedValue({
         adapter: {},

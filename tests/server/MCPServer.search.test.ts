@@ -210,6 +210,10 @@ vi.mock('@server/registry/state', () => ({
   getLoadedManifests: () => [
     {
       domain: 'browser',
+      registrations: [
+        { domain: 'browser', tool: tool('browser_launch') },
+        { domain: 'browser', tool: tool('page_navigate') },
+      ],
       workflowRule: {
         patterns: [/(browser|page|navigate|screenshot|click|type|scrape)/i],
         priority: 90,
@@ -235,6 +239,10 @@ vi.mock('@server/registry/state', () => ({
     },
     {
       domain: 'network',
+      registrations: [
+        { domain: 'network', tool: tool('network_enable') },
+        { domain: 'network', tool: tool('network_get_requests') },
+      ],
       workflowRule: {
         patterns: [/(capture|intercept|monitor|hook).*(network|request|response|api|traffic)/i],
         priority: 100,

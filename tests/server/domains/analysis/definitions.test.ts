@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { coreTools } from '@server/domains/analysis/definitions';
+import { buildZodShape } from '@server/MCPServer.schema';
 
 describe('server/domains/analysis/definitions', () => {
   it('exports coreTools as a non-empty array', async () => {
@@ -147,5 +149,23 @@ describe('server/domains/analysis/definitions', () => {
     expect(tool.inputSchema.required).toContain('code');
     expect(tool.inputSchema.properties).toHaveProperty('removeRotation');
     expect(tool.inputSchema.properties).toHaveProperty('maxReplacements');
+  });
+
+  it('llm_suggest_names declares code and preserves it through buildZodShape', () => {
+    const tool = coreTools.find((t) => t.name === 'llm_suggest_names')!;
+    expect(tool.inputSchema.required).toEqual(['code', 'identifiers']);
+    expect(tool.inputSchema.properties).toHaveProperty('code');
+    expect(tool.inputSchema.properties).toHaveProperty('identifiers');
+
+    const schema = z.object(buildZodShape(tool.inputSchema as Record<string, unknown>));
+    const parsed = schema.parse({
+      code: 'function _0x1a(a) { return a + 1; }',
+      identifiers: ['_0x1a'],
+    });
+    expect(parsed).toEqual({
+      code: 'function _0x1a(a) { return a + 1; }',
+      identifiers: ['_0x1a'],
+    });
+    expect(() => schema.parse({ identifiers: ['_0x1a'] })).toThrow();
   });
 });

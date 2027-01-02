@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { canvasTools } from '@server/domains/canvas/definitions';
+import { skiaTools } from '@server/domains/canvas/skia/definitions';
+import { buildZodShape } from '@server/MCPServer.schema';
 
 describe('canvas domain definitions', () => {
   // ── Array shape ───────────────────────────────────────────────────────
@@ -71,6 +74,34 @@ describe('canvas domain definitions', () => {
 
     it('has no required properties (query tool)', async () => {
       expect(tool.inputSchema.required).toBeUndefined();
+    });
+
+    it('declares optional canvasId and preserves it through buildZodShape', () => {
+      const prop = tool.inputSchema.properties!.canvasId as Record<string, unknown>;
+      expect(prop.type).toBe('string');
+      const parsed = z.object(buildZodShape(tool.inputSchema)).parse({ canvasId: 'game-canvas' });
+      expect(parsed.canvasId).toBe('game-canvas');
+    });
+  });
+
+  describe('skiaTools functional parameters', () => {
+    it('skia_detect_renderer declares optional canvasId and preserves it through buildZodShape', () => {
+      const tool = skiaTools.find((t) => t.name === 'skia_detect_renderer')!;
+      const prop = tool.inputSchema.properties!.canvasId as Record<string, unknown>;
+      expect(prop.type).toBe('string');
+      const parsed = z.object(buildZodShape(tool.inputSchema)).parse({ canvasId: 'skia-canvas' });
+      expect(parsed.canvasId).toBe('skia-canvas');
+    });
+
+    it('skia_extract_scene declares includeDrawCommands defaulting to true and preserves it through buildZodShape', () => {
+      const tool = skiaTools.find((t) => t.name === 'skia_extract_scene')!;
+      const prop = tool.inputSchema.properties!.includeDrawCommands as Record<string, unknown>;
+      expect(prop.type).toBe('boolean');
+      expect(prop.default).toBe(true);
+      const parsed = z
+        .object(buildZodShape(tool.inputSchema))
+        .parse({ canvasId: 'skia-canvas', includeDrawCommands: false });
+      expect(parsed.includeDrawCommands).toBe(false);
     });
   });
 

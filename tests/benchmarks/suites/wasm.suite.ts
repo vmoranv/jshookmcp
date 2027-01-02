@@ -47,6 +47,40 @@ export const wasmSuite: BenchSuite = {
     'spec-conformant minimal module: structural inspection, section parsing, offline execution (answer() = 42)',
   cases: [
     {
+      name: 'wasm_feature_matrix/minimal-module-runtime',
+      tool: 'wasm_feature_matrix',
+      origin: 'external-vector',
+      reference:
+        'WebAssembly Binary Format minimal module: structural feature inference must stay empty for the basic module and local Node validation must report supported',
+      run: () =>
+        handlers.handleWasmFeatureMatrixTool({
+          inputPath: wasmPath,
+          probeRuntime: true,
+          includeExternalTools: false,
+        }),
+      validate: (v) => {
+        const b = body(v);
+        if (b.success === false) return `feature matrix failed: ${b.error}`;
+        if (!Array.isArray(b.binaryUsed) || b.binaryUsed.length !== 0) {
+          return `unexpected binary feature flags: ${JSON.stringify(b.binaryUsed)}`;
+        }
+        const runtime = b.runtimeSupported as Record<string, unknown> | undefined;
+        if (
+          !runtime ||
+          runtime.engine !== 'node' ||
+          runtime.probed !== true ||
+          runtime.supported !== true
+        ) {
+          return `runtime support report wrong: ${JSON.stringify(runtime)}`;
+        }
+        const external = b.externalTools as Record<string, unknown> | undefined;
+        if (!external || external.probed !== false) {
+          return `external probe unexpectedly enabled: ${JSON.stringify(external)}`;
+        }
+        return true;
+      },
+    },
+    {
       name: 'wasm_inspect/minimal-module-structure',
       tool: 'wasm_inspect',
       origin: 'external-vector',

@@ -931,6 +931,49 @@ describe('ToolRouter', () => {
     expect(navRec!.prerequisites!.every((p) => p.satisfied === false)).toBe(true);
   });
 
+  it('distinguishes advisory guidance from unsatisfied requirements in recommendations', async () => {
+    const entries = getEffectivePrerequisites();
+    const previous = entries.page_navigate;
+    try {
+      entries.page_navigate = [
+        {
+          condition: 'Unverifiable guidance',
+          fix: 'See docs',
+          advisoryOnly: true,
+          check: () => false,
+        },
+      ];
+      const search = {
+        search: vi.fn(() => [
+          {
+            name: 'page_navigate',
+            shortDescription: 'Navigate',
+            score: 8,
+            domain: 'browser',
+            isActive: false,
+          },
+        ]),
+      };
+      const response = await routeToolRequest(
+        { task: 'navigate to page', context: { autoActivate: false } },
+        createCtx({}),
+        search as never,
+      );
+      const nav = response.recommendations.find((r) => r.name === 'page_navigate');
+      expect(nav?.prerequisites).toEqual([
+        {
+          condition: 'Unverifiable guidance',
+          fix: 'See docs',
+          advisoryOnly: true,
+          satisfied: null,
+        },
+      ]);
+    } finally {
+      if (previous) entries.page_navigate = previous;
+      else delete entries.page_navigate;
+    }
+  });
+
   describe('Edge Case Coverage', () => {
     it('ToolRouter.renderer.ts: handles unknown property types', () => {
       const example = generateExampleArgs({

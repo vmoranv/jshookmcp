@@ -61,6 +61,7 @@ import {
   handleDevtoolsSmartCard,
   handleDevtoolsStorage,
 } from './handlers/cdp-platform';
+import { handleDevtoolsGpuInfo } from './handlers/cdp-gpu';
 import {
   handleDevtoolsLighthouseAudit,
   handleDevtoolsPerformanceInsight,
@@ -201,6 +202,8 @@ export class DevtoolsToolHandlers {
   handleDevtoolsSmartCard = (args: ToolArgs) => handleDevtoolsSmartCard(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsDeviceAccess = (args: ToolArgs) => handleDevtoolsDeviceAccess(this.ctx, args);
+  // fallow-ignore-next-line unused-class-member
+  handleDevtoolsGpuInfo = (args: ToolArgs) => handleDevtoolsGpuInfo(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
   handleDevtoolsResizePage = (args: ToolArgs) => handleDevtoolsResizePage(this.ctx, args);
   // fallow-ignore-next-line unused-class-member
