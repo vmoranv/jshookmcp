@@ -4,7 +4,7 @@
 
 import type { CodeCollector } from '@server/domains/shared/modules/collector';
 import { RingBuffer } from '@utils/RingBuffer';
-import type { GrpcMessageFrame } from '@server/domains/network/grpc-raw';
+import type { GrpcMessageFrame } from '@server/domains/shared/grpc-raw';
 import { asJsonResponse } from '@server/domains/shared/response';
 import { MAX_PATTERN_LENGTH, hasNestedQuantifier } from '@utils/safeRegExp';
 
@@ -111,7 +111,7 @@ export interface StreamingSharedState {
     urlFilterRaw?: string;
     urlFilter?: RegExp;
   };
-  wsFramesByRequest: Map<string, WsFrameRecord[]>;
+  wsFramesByRequest: Map<string, RingBuffer<WsFrameRecord>>;
   wsFrameOrder: RingBuffer<WsFrameOrderEntry>;
   wsConnections: Map<
     string,

@@ -35,6 +35,8 @@ interface BrowserLike {
 interface PageControllerLike {
   getBrowser?: () => unknown;
   selectPage?: (index: number) => Promise<void>;
+  /** Return the collector's cached selected page handle when one is available. */
+  getSelectedPageHandle?: () => { index: number; page: unknown } | null;
 }
 
 interface TabWorkflowDeps {
@@ -402,11 +404,15 @@ export class TabWorkflowHandlers {
     }
 
     let selected = false;
+    let selectionVerified: boolean | null | undefined;
+    let selectedPageIndex: number | null | undefined;
     let selectionNote: string | undefined;
     if (!background) {
       await this.bringPageToFront(newPage);
       const selection = await this.selectOpenedPage(idx);
       selected = selection.selected;
+      selectionVerified = selection.selectionVerified;
+      selectedPageIndex = selection.selectedPageIndex;
       selectionNote = selection.selected
         ? 'Selected the new tab; console/network monitoring bindings were not rebound to it'
         : selection.note;
@@ -422,6 +428,12 @@ export class TabWorkflowHandlers {
       isolatedContextReused: contextReused,
       selected,
     };
+    if (!background) {
+      result['selectionVerified'] = selectionVerified ?? null;
+      if (selectedPageIndex !== undefined) {
+        result['selectedPageIndex'] = selectedPageIndex;
+      }
+    }
     if (contextName !== undefined) {
       result['isolatedContextName'] = contextName;
     }
@@ -443,7 +455,12 @@ export class TabWorkflowHandlers {
     }
   }
 
-  private async selectOpenedPage(index: number): Promise<{ selected: boolean; note?: string }> {
+  private async selectOpenedPage(index: number): Promise<{
+    selected: boolean;
+    selectionVerified?: boolean | null;
+    selectedPageIndex?: number | null;
+    note?: string;
+  }> {
     if (index < 0) {
       return { selected: false, note: 'Opened tab is not visible in the page list' };
     }
@@ -462,7 +479,29 @@ export class TabWorkflowHandlers {
     if (typeof setCurrent === 'function') {
       Reflect.apply(setCurrent, this.registry, [index]);
     }
-    return { selected: true };
+
+    // PageController delegates to CodeCollector, which keeps the real selected
+    // page handle after a successful selection. Older/degraded controllers may
+    // not expose the optional accessor, so leave verification unknown there.
+    if (typeof pc.getSelectedPageHandle !== 'function') {
+      return { selected: true, selectionVerified: null };
+    }
+
+    try {
+      const selectedHandle = pc.getSelectedPageHandle();
+      return {
+        selected: true,
+        selectionVerified: selectedHandle?.index === index,
+        selectedPageIndex: selectedHandle?.index ?? null,
+      };
+    } catch (error) {
+      logger.debug(
+        `[tab_workflow] Selected tab but could not verify its page handle: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return { selected: true, selectionVerified: null };
+    }
   }
 
   private async navigateAlias(args: Record<string, unknown>): Promise<ToolResponse> {

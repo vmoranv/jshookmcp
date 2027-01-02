@@ -1,13 +1,197 @@
+import { createHash } from 'node:crypto';
 import { promises as fs, existsSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DOMAINS_DIR = path.resolve('src/server/domains');
+const REGISTRY_DIR = path.resolve('src/server/registry');
 const OUT_FILE = path.resolve('src/server/registry/generated-domains.ts');
 const CATALOG_OUT_FILE = path.resolve('src/server/registry/generated-tool-catalog.ts');
 const TOOL_DOMAIN_OUT_FILE = path.resolve('src/server/registry/generated-tool-domains.ts');
+const CACHE_FILE = path.resolve('.cache', 'domains-index.cache.json');
+const CACHE_SCHEMA_VERSION = 2;
+// Only configuration defaults embedded in the generated schema belong in this key.
+const CATALOG_DEFAULTS = [
+  'PAGE_EVAL_MAX_SIZE_BYTES',
+  'DEBUGGER_WAIT_FOR_PAUSED_TIMEOUT_MS',
+  'ADB_WEBVIEW_HOST_PORT_DEFAULT',
+  'DART_MAX_SMI_VALUE',
+  'DART_MAX_MAP_BYTES',
+  'DART_MIN_LENGTH',
+  'DART_EXEC_MAX_STEPS',
+  'DART_MAX_OFFSETS_PER_STRING',
+  'DART_TRACE_MAX_STEPS',
+  'BINARY_STRINGS_MIN_LENGTH_DEFAULT',
+  'BINARY_STRINGS_MAX_RESULTS_DEFAULT',
+];
+const HASHED_EXTENSIONS = new Set(['.ts', '.mts', '.js', '.mjs', '.json']);
+const GENERATED_BASENAMES = new Set([
+  'generated-domains.ts',
+  'generated-tool-catalog.ts',
+  'generated-tool-domains.ts',
+]);
 const require = createRequire(import.meta.url);
+
+/**
+ * Recursively collect all source files under `dir` matching `HASHED_EXTENSIONS`,
+ * returning paths sorted canonically by POSIX relative path.
+ */
+async function collectHashableFiles(rootDir, excludedPaths) {
+  const collected = [];
+  const walk = async (dir) => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return;
+    }
+    const subdirs = [];
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        subdirs.push(fullPath);
+      } else if (entry.isFile()) {
+        if (excludedPaths.has(fullPath)) continue;
+        if (!HASHED_EXTENSIONS.has(path.extname(entry.name))) continue;
+        collected.push(fullPath);
+      }
+    }
+    if (subdirs.length > 0) {
+      await Promise.all(subdirs.map(walk));
+    }
+  };
+  await walk(rootDir);
+  return collected;
+}
+
+/**
+ * Compute a SHA-256 hex digest of a single file, or null when missing/unreadable.
+ */
+async function hashFileOrNull(filePath) {
+  try {
+    const buf = await fs.readFile(filePath);
+    return createHash('sha256').update(buf).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compute a deterministic SHA-256 fingerprint across the generator script,
+ * source inputs (including imported defaults), and dependency metadata.
+ */
+export async function computeDomainsIndexInputHash(options = {}) {
+  const scriptPath = options.scriptPath ?? SCRIPT_PATH;
+  const domainsDir = options.domainsDir ?? DOMAINS_DIR;
+  const registryDir = options.registryDir ?? REGISTRY_DIR;
+  const rootDir = options.rootDir ?? path.resolve('.');
+
+  // A definition can import defaults from constants, modules, or the SDK.
+  // Hash the source trees conservatively, but never hash our own outputs.
+  const sourceRoot = path.resolve(rootDir, 'src');
+  const roots = [sourceRoot, path.resolve(rootDir, 'packages/extension-sdk/src')];
+  for (const dir of [domainsDir, registryDir]) {
+    if (path.relative(sourceRoot, dir).startsWith('..')) roots.push(dir);
+  }
+  const outputs = new Set(
+    Array.from(GENERATED_BASENAMES, (name) => path.resolve(registryDir, name)),
+  );
+  const inputs = await Promise.all(roots.map((dir) => collectHashableFiles(dir, outputs)));
+  const metadata = ['package.json', 'pnpm-lock.yaml', 'tsconfig.json']
+    .map((file) => path.resolve(rootDir, file))
+    .filter((file) => existsSync(file));
+  const allFiles = [scriptPath, ...inputs.flat(), ...metadata]
+    .map((filePath) => ({
+      filePath,
+      relKey: path.relative(rootDir, filePath).replace(/\\/g, '/'),
+    }))
+    .toSorted((a, b) => (a.relKey < b.relKey ? -1 : a.relKey > b.relKey ? 1 : 0));
+
+  const batchSize = 64;
+  const hash = createHash('sha256');
+  hash.update(`v${CACHE_SCHEMA_VERSION}\0`);
+  hash.update(JSON.stringify(CATALOG_DEFAULTS.map((name) => process.env[name] ?? null)));
+  for (let i = 0; i < allFiles.length; i += batchSize) {
+    const batch = allFiles.slice(i, i + batchSize);
+    const contents = await Promise.all(
+      batch.map(async ({ filePath, relKey }) => ({
+        relKey,
+        bytes: await fs.readFile(filePath),
+      })),
+    );
+    for (const { relKey, bytes } of contents) {
+      hash.update(relKey);
+      hash.update('\0');
+      hash.update(bytes);
+      hash.update('\0');
+    }
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Verify whether cached metadata matches `inputHash` and every generated output
+ * file still exists with its recorded digest.
+ */
+export async function isDomainsIndexCacheHit(inputHash, options = {}) {
+  const cacheFile = options.cacheFile ?? CACHE_FILE;
+  const outputFiles = options.outputFiles ?? [OUT_FILE, CATALOG_OUT_FILE, TOOL_DOMAIN_OUT_FILE];
+
+  let cached;
+  try {
+    cached = JSON.parse(await fs.readFile(cacheFile, 'utf-8'));
+  } catch {
+    return false;
+  }
+
+  if (
+    !cached ||
+    cached.version !== CACHE_SCHEMA_VERSION ||
+    cached.inputHash !== inputHash ||
+    !Array.isArray(cached.outputHashes) ||
+    cached.outputHashes.length !== outputFiles.length
+  ) {
+    return false;
+  }
+
+  const actualHashes = await Promise.all(outputFiles.map((filePath) => hashFileOrNull(filePath)));
+  for (let i = 0; i < outputFiles.length; i++) {
+    if (!actualHashes[i] || actualHashes[i] !== cached.outputHashes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Persist input + generated output digests to the local build cache.
+ */
+export async function writeDomainsIndexCache(inputHash, options = {}) {
+  const cacheFile = options.cacheFile ?? CACHE_FILE;
+  const outputFiles = options.outputFiles ?? [OUT_FILE, CATALOG_OUT_FILE, TOOL_DOMAIN_OUT_FILE];
+
+  const outputHashes = await Promise.all(outputFiles.map((filePath) => hashFileOrNull(filePath)));
+  if (outputHashes.some((h) => !h)) return;
+
+  await fs.mkdir(path.dirname(cacheFile), { recursive: true });
+  await fs.writeFile(
+    cacheFile,
+    JSON.stringify(
+      {
+        version: CACHE_SCHEMA_VERSION,
+        inputHash,
+        outputHashes,
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf-8',
+  );
+}
 
 // The catalog embeds a JSON.stringify blob, which is not oxfmt-style (double
 // quotes, quoted keys). Lefthook pre-commit formats staged .ts files, so the
@@ -141,6 +325,20 @@ function formatLoaderEntry(e) {
 }
 
 async function main() {
+  const force =
+    process.argv.includes('--force') ||
+    process.env.FORCE_DOMAINS_INDEX === '1' ||
+    process.env.FORCE_DOMAINS_INDEX === 'true';
+
+  // The probe may read local overrides via dotenv. Never cache a local .env build.
+  const inputHash = existsSync(path.resolve('.env')) ? null : await computeDomainsIndexInputHash();
+  if (!force && inputHash && (await isDomainsIndexCacheHit(inputHash))) {
+    console.log(
+      `[generate-domains-index] Manifests unchanged (hash=${inputHash.slice(0, 12)}); skipping regeneration.`,
+    );
+    return;
+  }
+
   const entries = await fs.readdir(DOMAINS_DIR, { withFileTypes: true });
   const domains = [];
 
@@ -271,12 +469,22 @@ export const GENERATED_DOMAIN_NAMES: readonly string[] = ${JSON.stringify(domain
 `;
   await fs.writeFile(TOOL_DOMAIN_OUT_FILE, toolDomainSource, 'utf-8');
   formatGeneratedFiles();
+  if (inputHash) {
+    await writeDomainsIndexCache(inputHash).catch(() => {
+      console.warn('[generate-domains-index] Could not persist build cache; outputs are current.');
+    });
+  }
   console.log(
     `[generate-domains-index] Generated registry with ${domains.length} domains and ${catalog.entries.length} search entries.`,
   );
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+const isMain =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(SCRIPT_PATH);
+
+if (isMain) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

@@ -1,20 +1,33 @@
 import type { Tool } from '@modelcontextprotocol/server';
+import {
+  MAX_ARRAY_LAYERS,
+  MAX_MIP_LEVELS,
+  MAX_TEXTURE_DIMENSION,
+  TEXTURE_FORMATS,
+} from '@modules/webgpu/TextureLayout';
 
 export const webgpuTools: Tool[] = [
   {
     name: 'webgpu_adapter_info',
     description:
-      'Get WebGPU adapter information (vendor, architecture, device). Used for fingerprinting GPU capabilities and detecting hardware-level vulnerabilities.',
+      'Get WebGPU adapter information and optionally compare adapter and enabled device features and limits, WGSL extensions and preferred canvas format.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        includeCapabilities: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Include adapter features and limits, the cached device’s enabled features and limits, WGSL language features and preferred canvas format.',
+        },
+      },
       additionalProperties: false,
     },
   },
   {
     name: 'webgpu_shader_compile',
     description:
-      'Compile WGSL shader and extract metadata (entry points, bindings, attributes). Validates shader code and detects potential security issues.',
+      'Compile a WGSL shader and report validation errors, compiler messages with source locations, entry points and bindings. Also supports offline SPIR-V reflection.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -111,6 +124,56 @@ export const webgpuTools: Tool[] = [
             'Store a memory snapshot and report delta/growth-rate vs the previous reading (default false)',
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'webgpu_texture_layout',
+    description:
+      'Plan a 2D texture or array copy offline. Reports mip offsets, compressed blocks, 256-byte buffer row pitch, required features and padding for copyTextureToBuffer or copyBufferToTexture. Sizes describe linear copies, not GPU heap usage.',
+    annotations: {
+      readOnlyHint: true,
+      idempotentHint: true,
+      destructiveHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        width: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_TEXTURE_DIMENSION,
+          description: 'Base width in texels.',
+        },
+        height: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_TEXTURE_DIMENSION,
+          description: 'Base height in texels.',
+        },
+        format: {
+          type: 'string',
+          enum: TEXTURE_FORMATS,
+          default: 'rgba8unorm',
+          description: 'WebGPU color texture format.',
+        },
+        arrayLayers: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_ARRAY_LAYERS,
+          default: 1,
+          description: 'Number of 2D layers per mip.',
+        },
+        mipLevelCount: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_MIP_LEVELS,
+          default: 1,
+          description: 'Levels starting at mip 0, up to the full chain for the base dimensions.',
+        },
+      },
+      required: ['width', 'height'],
       additionalProperties: false,
     },
   },

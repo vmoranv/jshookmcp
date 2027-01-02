@@ -1,7 +1,7 @@
 import type { LibraryHandle } from 'koffi';
 import { requireKoffi } from '@native/koffi-loader';
-import type { DeviceNode } from '@modules/hardware/types';
-import { parsePciHardwareId } from '@modules/hardware/parsers/pci';
+import type { DeviceNode } from './types';
+import { parsePciHardwareId } from './parsers/pci';
 import { getLastError, readWideString } from './win32';
 
 const DIGCF_PRESENT = 0x00000002;

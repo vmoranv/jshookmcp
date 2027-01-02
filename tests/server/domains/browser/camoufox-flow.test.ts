@@ -80,7 +80,8 @@ describe('camoufox-flow', () => {
 
     it('passes headless and os options', async () => {
       const ctx = makeContext();
-      await handleCamoufoxLaunchFlow(ctx, { headless: false, os: 'linux' });
+      await handleCamoufoxLaunchFlow(ctx, { headless: true, os: 'linux' });
+      expect(mockManager.constructorArgs.at(-1)).toMatchObject({ headless: true, os: 'linux' });
       expect(ctx.setCamoufoxManager).toHaveBeenCalled();
     });
 
@@ -123,6 +124,7 @@ describe('camoufox-flow', () => {
       expect(config.webglConfig).toEqual({ vendor: 'Intel Inc.' });
       expect(config.firefoxUserPrefs).toEqual({ 'dom.webdriver.enabled': false });
       expect(config.mainWorldEval).toBe(true);
+      expect(config.enableCache).toBe(true);
     });
   });
 

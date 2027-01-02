@@ -3360,8 +3360,7 @@
       "browser_page_block_script": {
         "properties": {
           "action": {
-            "default": "list",
-            "description": "Action",
+            "description": "Defaults to list without a URL pattern, or add with a non-empty URL pattern.",
             "enum": ["add", "block", "remove", "unblock", "list", "clear"],
             "type": "string"
           },
@@ -3370,7 +3369,7 @@
             "type": "string"
           },
           "urlPattern": {
-            "description": "URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock.",
+            "description": "URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock. A non-empty pattern without an action adds a rule for compatibility.",
             "type": "string"
           }
         },
@@ -3557,7 +3556,7 @@
           },
           "dismissAll": {
             "default": false,
-            "description": "Install a persistent handler that auto-dismisses all future dialogs",
+            "description": "Install a persistent handler that auto-dismisses all future dialogs (default false)",
             "type": "boolean"
           },
           "promptText": {
@@ -4183,7 +4182,12 @@
         "type": "object"
       },
       "canvas_canvas_engine_fingerprint": {
-        "properties": {},
+        "properties": {
+          "canvasId": {
+            "description": "Canvas element ID or index to target",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "canvas_canvas_inject_draw_hook": {
@@ -4403,7 +4407,12 @@
         "type": "object"
       },
       "canvas_skia_detect_renderer": {
-        "properties": {},
+        "properties": {
+          "canvasId": {
+            "description": "Optional canvas element ID to target for renderer detection.",
+            "type": "string"
+          }
+        },
         "required": [],
         "type": "object"
       },
@@ -4412,6 +4421,11 @@
           "canvasId": {
             "description": "Optional canvas element ID to target for extraction.",
             "type": "string"
+          },
+          "includeDrawCommands": {
+            "default": true,
+            "description": "Include captured draw commands in the extracted scene tree.",
+            "type": "boolean"
           }
         },
         "required": [],
@@ -5297,6 +5311,10 @@
       },
       "core_llm_suggest_names": {
         "properties": {
+          "code": {
+            "description": "JavaScript source code containing the obfuscated identifiers",
+            "type": "string"
+          },
           "identifiers": {
             "description": "Array of obfuscated identifier names to rename",
             "items": {
@@ -7577,6 +7595,32 @@
           "uid": {
             "description": "Accessibility uid from the latest devtools_snapshot.",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "devtools_devtools_gpu_info": {
+        "properties": {
+          "featureNames": {
+            "default": [],
+            "description": "Optional browser-specific feature names for individual SystemInfo.getFeatureState queries.",
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "includeFeatureState": {
+            "default": true,
+            "description": "Query supplied feature names. An empty list skips this step.",
+            "type": "boolean"
+          },
+          "includeProcessInfo": {
+            "default": true,
+            "description": "Include GPU process IDs and cumulative CPU time in seconds.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -13309,10 +13353,6 @@
             "description": "Path to binary file (for open_binary)",
             "type": "string"
           },
-          "endpoint": {
-            "description": "Binary Ninja bridge server URL",
-            "type": "string"
-          },
           "functionName": {
             "description": "Function name or address (for decompile_function, disassemble_function, get_xrefs)",
             "type": "string"
@@ -13361,10 +13401,6 @@
             "description": "Path to binary file (for open_project)",
             "type": "string"
           },
-          "endpoint": {
-            "description": "Ghidra bridge server URL (http backend only)",
-            "type": "string"
-          },
           "functionName": {
             "description": "Function name or address (for decompile_function, get_xrefs)",
             "type": "string"
@@ -13409,10 +13445,6 @@
             "description": "Path to binary file (for open_binary)",
             "type": "string"
           },
-          "endpoint": {
-            "description": "IDA bridge server URL",
-            "type": "string"
-          },
           "functionName": {
             "description": "Function name or address (for decompile_function, get_xrefs)",
             "type": "string"
@@ -13443,36 +13475,12 @@
             "description": "Which backend to check",
             "enum": ["ghidra", "ida", "rizin", "binaryninja", "all"],
             "type": "string"
-          },
-          "binaryNinjaEndpoint": {
-            "default": "http://127.0.0.1:18083",
-            "description": "Binary Ninja bridge server URL",
-            "type": "string"
-          },
-          "ghidraEndpoint": {
-            "default": "http://127.0.0.1:18080",
-            "description": "Ghidra bridge server URL",
-            "type": "string"
-          },
-          "idaEndpoint": {
-            "default": "http://127.0.0.1:18081",
-            "description": "IDA bridge server URL",
-            "type": "string"
-          },
-          "rizinEndpoint": {
-            "default": "http://127.0.0.1:18082",
-            "description": "Rizin bridge server URL",
-            "type": "string"
           }
         },
         "type": "object"
       },
       "native_bridge_native_symbol_sync": {
         "properties": {
-          "endpoint": {
-            "description": "Bridge server URL",
-            "type": "string"
-          },
           "exportFormat": {
             "default": "json",
             "description": "Output format",
@@ -13523,10 +13531,6 @@
           },
           "command": {
             "description": "Rizin/r2 command to execute (for run_command)",
-            "type": "string"
-          },
-          "endpoint": {
-            "description": "Rizin bridge server URL",
             "type": "string"
           },
           "functionName": {
@@ -17861,6 +17865,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "name": {
+            "description": "Optional custom name for the auto-detected protocol pattern",
+            "type": "string"
           }
         },
         "required": ["hexPayloads"],
@@ -17986,6 +17994,11 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "simplify": {
+            "default": false,
+            "description": "Simplify the inferred state machine by merging equivalent states",
+            "type": "boolean"
           }
         },
         "required": ["messages"],
@@ -18090,40 +18103,6 @@
             },
             "type": "object"
           },
-          "chainUpstream": {
-            "description": "Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.",
-            "properties": {
-              "noProxy": {
-                "description": "Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "proxyUrl": {
-                "description": "Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).",
-                "type": "string"
-              },
-              "trustedCAs": {
-                "description": "CA certificates trusted for TLS connections to the upstream proxy.",
-                "items": {
-                  "properties": {
-                    "cert": {
-                      "description": "PEM certificate string.",
-                      "type": "string"
-                    },
-                    "certPath": {
-                      "description": "Path to a PEM certificate file.",
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                },
-                "type": "array"
-              }
-            },
-            "type": "object"
-          },
           "delayMs": {
             "default": 0,
             "description": "Inject a delay (milliseconds) before the rule action fires. 0 = no delay.",
@@ -18132,6 +18111,40 @@
           "forwardOptions": {
             "description": "Forward-only rewrite options. Only honored when action=forward; ignored otherwise. Omit for plain passthrough.",
             "properties": {
+              "chainUpstream": {
+                "description": "Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.",
+                "properties": {
+                  "noProxy": {
+                    "description": "Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "proxyUrl": {
+                    "description": "Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).",
+                    "type": "string"
+                  },
+                  "trustedCAs": {
+                    "description": "CA certificates trusted for TLS connections to the upstream proxy.",
+                    "items": {
+                      "properties": {
+                        "cert": {
+                          "description": "PEM certificate string.",
+                          "type": "string"
+                        },
+                        "certPath": {
+                          "description": "Path to a PEM certificate file.",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
               "transformRequest": {
                 "description": "Optional request rewrite applied on passthrough. Mutually exclusive with callback mode (not exposed).",
                 "properties": {
@@ -18359,7 +18372,12 @@
         "type": "object"
       },
       "proxy_proxy_status": {
-        "properties": {},
+        "properties": {
+          "leaseId": {
+            "description": "Lease id returned by proxy_start (needed when calling from a new MCP connection).",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "proxy_proxy_stop": {
@@ -21728,6 +21746,26 @@
         },
         "type": "object"
       },
+      "wasm_wasm_feature_matrix": {
+        "properties": {
+          "includeExternalTools": {
+            "default": false,
+            "description": "Run version checks for WABT, Binaryen, Wasmtime and Wasmer without passing the module",
+            "type": "boolean"
+          },
+          "inputPath": {
+            "description": "Path to the .wasm file to inspect",
+            "type": "string"
+          },
+          "probeRuntime": {
+            "default": true,
+            "description": "Validate the whole module with Node WebAssembly.validate",
+            "type": "boolean"
+          }
+        },
+        "required": ["inputPath"],
+        "type": "object"
+      },
       "wasm_wasm_inspect": {
         "properties": {
           "inputPath": {
@@ -21941,7 +21979,13 @@
       },
       "webgpu_webgpu_adapter_info": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "includeCapabilities": {
+            "default": false,
+            "description": "Include adapter features and limits, the cached device’s enabled features and limits, WGSL language features and preferred canvas format.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "webgpu_webgpu_capture_commands": {
@@ -22074,6 +22118,71 @@
           }
         },
         "required": ["captureCount"],
+        "type": "object"
+      },
+      "webgpu_webgpu_texture_layout": {
+        "additionalProperties": false,
+        "properties": {
+          "arrayLayers": {
+            "default": 1,
+            "description": "Number of 2D layers per mip.",
+            "maximum": 2048,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "format": {
+            "default": "rgba8unorm",
+            "description": "WebGPU color texture format.",
+            "enum": [
+              "r8unorm",
+              "rg8unorm",
+              "r16float",
+              "rgba8unorm",
+              "rgba8unorm-srgb",
+              "bgra8unorm",
+              "bgra8unorm-srgb",
+              "rgb10a2unorm",
+              "rg16float",
+              "r32float",
+              "rgba16float",
+              "rg32float",
+              "rgba32float",
+              "bc1-rgba-unorm",
+              "bc1-rgba-unorm-srgb",
+              "bc3-rgba-unorm",
+              "bc3-rgba-unorm-srgb",
+              "bc5-rg-unorm",
+              "bc7-rgba-unorm",
+              "bc7-rgba-unorm-srgb",
+              "etc2-rgb8unorm",
+              "etc2-rgba8unorm",
+              "astc-4x4-unorm",
+              "astc-6x6-unorm",
+              "astc-8x8-unorm"
+            ],
+            "type": "string"
+          },
+          "height": {
+            "description": "Base height in texels.",
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mipLevelCount": {
+            "default": 1,
+            "description": "Levels starting at mip 0, up to the full chain for the base dimensions.",
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "width": {
+            "description": "Base width in texels.",
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["width", "height"],
         "type": "object"
       },
       "webgpu_webgpu_timing_analysis": {
@@ -26966,7 +27075,7 @@
     },
     "/browser/page_handle_dialog": {
       "post": {
-        "description": "Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default installs a persistent handler that auto-dismisses all dialogs. Set dismissAll=false for one-shot handling of the next dialog.",
+        "description": "Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default handles the next dialog once and then removes the handler. Set dismissAll=true to install a persistent handler that auto-dismisses future dialogs.",
         "operationId": "page_handle_dialog",
         "requestBody": {
           "content": {
@@ -31512,6 +31621,37 @@
           }
         },
         "summary": "Enumerate the event listeners attached to a DOM node via DOMDebugger.getEventListeners: listener type, capture/inline...",
+        "tags": ["devtools"],
+        "x-domain": "devtools"
+      }
+    },
+    "/devtools/devtools_gpu_info": {
+      "post": {
+        "description": "Inspect browser GPU devices, graphics feature status, driver workarounds and video codec capabilities via CDP SystemInfo. Reports unavailable and truncated fields.",
+        "operationId": "devtools_gpu_info",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/devtools_devtools_gpu_info"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect browser GPU devices, graphics feature status, driver workarounds and video codec capabilities via CDP SystemI...",
         "tags": ["devtools"],
         "x-domain": "devtools"
       }
@@ -37776,7 +37916,7 @@
     },
     "/meta/search_tools": {
       "post": {
-        "description": "Search 841 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
+        "description": "Search 844 tools across 38 capability domains. This includes built-in tools plus any loaded plugin/workflow tools (0 currently loaded). In search-tier sessions, call this before assuming a capability is unavailable. Use activate_tools for exact matches, activate_domain for an entire domain. The ranking combines token matching, fuzzy names, and profile context.",
         "operationId": "search_tools",
         "requestBody": {
           "content": {
@@ -37800,7 +37940,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Search 841 tools across 38 capability domains.",
+        "summary": "Search 844 tools across 38 capability domains.",
         "tags": ["meta"]
       }
     },
@@ -38054,7 +38194,7 @@
     },
     "/native-bridge/binary_ninja_bridge": {
       "post": {
-        "description": "Send a command to a local Binary Ninja analysis bridge.",
+        "description": "Send a command to a local Binary Ninja analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18083; caller endpoint overrides are disabled).",
         "operationId": "binary_ninja_bridge",
         "requestBody": {
           "content": {
@@ -38078,14 +38218,14 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Send a command to a local Binary Ninja analysis bridge.",
+        "summary": "Send a command to a local Binary Ninja analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18083; caller endpoint...",
         "tags": ["native-bridge"],
         "x-domain": "native-bridge"
       }
     },
     "/native-bridge/ghidra_bridge": {
       "post": {
-        "description": "Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080). Auto mode prefers the pip TCP server when it answers.",
+        "description": "Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080, configured via GHIDRA_BRIDGE_URL env var; caller endpoint overrides are disabled). Auto mode prefers the pip TCP server when it answers.",
         "operationId": "ghidra_bridge",
         "requestBody": {
           "content": {
@@ -38116,7 +38256,7 @@
     },
     "/native-bridge/ida_bridge": {
       "post": {
-        "description": "Send a command to an IDA Pro plugin bridge.",
+        "description": "Send a command to an IDA Pro plugin bridge. Endpoint is configured via IDA_BRIDGE_URL env var (default HTTP 127.0.0.1:18081; caller endpoint overrides are disabled).",
         "operationId": "ida_bridge",
         "requestBody": {
           "content": {
@@ -38147,7 +38287,7 @@
     },
     "/native-bridge/native_bridge_status": {
       "post": {
-        "description": "Check native bridge backend health.",
+        "description": "Check native bridge backend health. Endpoints are fixed at server startup (loopback-only; configure via GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL env vars or default loopback ports 18080-18083).",
         "operationId": "native_bridge_status",
         "requestBody": {
           "content": {
@@ -38178,7 +38318,7 @@
     },
     "/native-bridge/native_symbol_sync": {
       "post": {
-        "description": "Export native symbols to connected analysis backends. Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.",
+        "description": "Export native symbols to connected analysis backends using server-configured loopback bridge endpoints (GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL or default loopback ports; caller endpoint overrides are disabled). Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.",
         "operationId": "native_symbol_sync",
         "requestBody": {
           "content": {
@@ -38202,14 +38342,14 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Export native symbols to connected analysis backends.",
+        "summary": "Export native symbols to connected analysis backends using server-configured loopback bridge endpoints (GHIDRA_BRIDGE...",
         "tags": ["native-bridge"],
         "x-domain": "native-bridge"
       }
     },
     "/native-bridge/rizin_bridge": {
       "post": {
-        "description": "Send a command to a local Rizin/r2 analysis bridge.",
+        "description": "Send a command to a local Rizin/r2 analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18082; caller endpoint overrides are disabled).",
         "operationId": "rizin_bridge",
         "requestBody": {
           "content": {
@@ -38233,7 +38373,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Send a command to a local Rizin/r2 analysis bridge.",
+        "summary": "Send a command to a local Rizin/r2 analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18082; caller endpoint ove...",
         "tags": ["native-bridge"],
         "x-domain": "native-bridge"
       }
@@ -47941,6 +48081,37 @@
         "x-domain": "wasm"
       }
     },
+    "/wasm/wasm_feature_matrix": {
+      "post": {
+        "description": "Inspect a local WebAssembly module for structural features, compiler declarations, and Node validation results. Optionally check external tool versions.",
+        "operationId": "wasm_feature_matrix",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/wasm_wasm_feature_matrix"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Inspect a local WebAssembly module for structural features, compiler declarations, and Node validation results.",
+        "tags": ["wasm"],
+        "x-domain": "wasm"
+      }
+    },
     "/wasm/wasm_inspect": {
       "post": {
         "description": "Pure-TS wasm binary structural inspector (no wabt dependency). Parses the module surface — types, imports, functions (with name-section recovery), tables, memories, globals, exports, start, element/data/code segment counts, and custom sections (name/producers/target_features) — directly from the binary, returning structured JSON. The wabt-independent counterpart to wasm_inspect_sections (wasm-objdump): the only structural path when wabt is unavailable (see wasm_capabilities). Honest boundary: structure only, no code-body disassembly; element/data/global-init payloads reported as counts.",
@@ -48284,7 +48455,7 @@
     },
     "/webgpu/webgpu_adapter_info": {
       "post": {
-        "description": "Get WebGPU adapter information (vendor, architecture, device). Used for fingerprinting GPU capabilities and detecting hardware-level vulnerabilities.",
+        "description": "Get WebGPU adapter information and optionally compare adapter and enabled device features and limits, WGSL extensions and preferred canvas format.",
         "operationId": "webgpu_adapter_info",
         "requestBody": {
           "content": {
@@ -48308,7 +48479,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Get WebGPU adapter information (vendor, architecture, device).",
+        "summary": "Get WebGPU adapter information and optionally compare adapter and enabled device features and limits, WGSL extensions...",
         "tags": ["webgpu"],
         "x-domain": "webgpu"
       }
@@ -48470,7 +48641,7 @@
     },
     "/webgpu/webgpu_shader_compile": {
       "post": {
-        "description": "Compile WGSL shader and extract metadata (entry points, bindings, attributes). Validates shader code and detects potential security issues.",
+        "description": "Compile a WGSL shader and report validation errors, compiler messages with source locations, entry points and bindings. Also supports offline SPIR-V reflection.",
         "operationId": "webgpu_shader_compile",
         "requestBody": {
           "content": {
@@ -48494,7 +48665,7 @@
             "description": "Tool execution result returned as MCP tool result text content."
           }
         },
-        "summary": "Compile WGSL shader and extract metadata (entry points, bindings, attributes).",
+        "summary": "Compile a WGSL shader and report validation errors, compiler messages with source locations, entry points and bindings.",
         "tags": ["webgpu"],
         "x-domain": "webgpu"
       }
@@ -48557,6 +48728,37 @@
           }
         },
         "summary": "Capture WGSL shader sources a running app compiles via GPUDevice.createShaderModule — the only artifact revealing wha...",
+        "tags": ["webgpu"],
+        "x-domain": "webgpu"
+      }
+    },
+    "/webgpu/webgpu_texture_layout": {
+      "post": {
+        "description": "Plan a 2D texture or array copy offline. Reports mip offsets, compressed blocks, 256-byte buffer row pitch, required features and padding for copyTextureToBuffer or copyBufferToTexture. Sizes describe linear copies, not GPU heap usage.",
+        "operationId": "webgpu_texture_layout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/webgpu_webgpu_texture_layout"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Tool execution result returned as MCP tool result text content."
+          }
+        },
+        "summary": "Plan a 2D texture or array copy offline.",
         "tags": ["webgpu"],
         "x-domain": "webgpu"
       }

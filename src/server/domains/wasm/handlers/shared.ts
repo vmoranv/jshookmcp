@@ -2,7 +2,8 @@
  * Shared types and state for WASM sub-handlers.
  */
 
-import { ExternalToolRunner } from '@modules/external/ExternalToolRunner';
+import type { ExternalToolRunner } from '@modules/external/ExternalToolRunner';
+import type { ToolRegistry } from '@modules/external/ToolRegistry';
 import { getSafeOutputRoots } from '@utils/outputPaths';
 import { resolveSafeOutputPath } from '@utils/safeOutput';
 import type { CodeCollector } from '@server/domains/shared/modules/collector';
@@ -75,6 +76,7 @@ export type WasmMemoryInspectEvalResult = EvalErrorResult | WasmMemoryInspectEva
 export interface WasmSharedState {
   collector: CodeCollector;
   runner: ExternalToolRunner;
+  registry: ToolRegistry;
 }
 
 export const isRecord = (value: unknown): value is UnknownRecord =>

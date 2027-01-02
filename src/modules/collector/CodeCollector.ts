@@ -6,7 +6,7 @@ import type {
   PuppeteerConfig,
 } from '@internal-types/index';
 import { logger } from '@utils/logger';
-import { toChromeCompatibleWaitUntil } from '@modules/browser/navigation-wait-until';
+import { toChromeCompatibleWaitUntil } from '@modules/cdp/navigation-wait-until';
 import { PrerequisiteError } from '@errors/PrerequisiteError';
 import { CodeCache } from '@modules/collector/CodeCache';
 import { SmartCodeCollector } from '@modules/collector/SmartCodeCollector';
@@ -14,7 +14,7 @@ import { CodeCompressor } from '@modules/collector/CodeCompressor';
 import { BrowserTargetSessionManager } from '@modules/browser/BrowserTargetSessionManager';
 import type { DumpTargetScriptsResult } from '@modules/browser/BrowserTargetSessionManager';
 import type { BrowserTargetInfo } from '@modules/browser/BrowserTargetSessionManager.shared';
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import { collectInnerImpl } from '@modules/collector/CodeCollectorCollectInternal';
 import {
   shouldCollectUrlImpl,

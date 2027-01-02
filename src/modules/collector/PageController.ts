@@ -22,7 +22,7 @@ import type { BrowserTargetInfo } from '@modules/browser/BrowserTargetSessionMan
 import {
   toChromeCompatibleWaitUntil,
   type PageNavigationWaitUntil,
-} from '@modules/browser/navigation-wait-until';
+} from '@modules/cdp/navigation-wait-until';
 import {
   PageStorageController,
   type CookieReadOptions,
@@ -268,6 +268,16 @@ export class PageController {
   // fallow-ignore-next-line unused-class-member -- invoked through the tab_workflow PageControllerLike seam
   async selectPage(index: number): Promise<void> {
     await this.collector.selectPage(index);
+  }
+
+  /**
+   * Return the cached page handle selected by the collector, when resolution
+   * succeeded. Browser tab workflows use this to report a real verification
+   * result after opening a foreground tab.
+   */
+  // fallow-ignore-next-line unused-class-member -- invoked through the tab_workflow PageControllerLike seam
+  getSelectedPageHandle(): ReturnType<CodeCollector['getSelectedPageHandle']> {
+    return this.collector.getSelectedPageHandle();
   }
 
   async goBack(timeout = 10_000): Promise<void> {

@@ -16,7 +16,7 @@ import {
 
 export function extractCamoufoxConfig(
   args: Record<string, unknown>,
-  defaultHeadless = false,
+  defaultHeadless = true,
 ): CamoufoxBrowserConfig {
   const addons = argStringArray(args, 'addons');
   const excludeAddons = argStringArray(args, 'excludeAddons');

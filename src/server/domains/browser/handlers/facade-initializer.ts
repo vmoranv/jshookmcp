@@ -140,6 +140,7 @@ export function initializeBrowserHandlerModules(
     pageEvaluation: new PageEvaluationHandlers({
       pageController: deps.pageController,
       detailedDataManager: deps.detailedDataManager,
+      getTabRegistry,
       ...commonDeps,
     }),
 

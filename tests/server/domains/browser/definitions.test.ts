@@ -102,6 +102,12 @@ describe('browser tool definitions', () => {
   // ── advancedBrowserToolDefinitions ──────────────────────────
 
   describe('advancedBrowserToolDefinitions', () => {
+    it('does not prefill a list action over a legacy pattern-only request', () => {
+      const tool = getToolByName(advancedBrowserToolDefinitions, 'page_block_script');
+      const action = getSchemaProperty<Record<string, unknown>>(tool, 'action');
+      expect(action).not.toHaveProperty('default');
+    });
+
     it('is a non-empty array', async () => {
       expect(Array.isArray(advancedBrowserToolDefinitions)).toBe(true);
       expect(advancedBrowserToolDefinitions.length).toBeGreaterThan(0);

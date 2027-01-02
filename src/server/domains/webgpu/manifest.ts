@@ -25,6 +25,7 @@ const registrations = defineMethodRegistrations<H, (typeof toolDefinitions)[numb
     { tool: 'webgpu_timing_analysis', method: 'webgpu_timing_analysis' },
     { tool: 'webgpu_frame_timing', method: 'webgpu_frame_timing' },
     { tool: 'webgpu_memory_layout', method: 'webgpu_memory_layout' },
+    { tool: 'webgpu_texture_layout', method: 'webgpu_texture_layout' },
     { tool: 'webgpu_capture_commands', method: 'webgpu_capture_commands' },
     { tool: 'webgpu_shader_source_capture', method: 'webgpu_shader_source_capture' },
     { tool: 'webgpu_error_capture', method: 'webgpu_error_capture' },
@@ -50,7 +51,12 @@ async function ensure(ctx: MCPServerContext): Promise<H> {
 // scripts/generate/domains-index.mjs; weighted SEARCH_SCENE_KEYWORD_WEIGHT.
 const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   webgpu_adapter_info: ['gpu adapter details', 'which gpu is exposed', 'gpu adapter information'],
-  webgpu_shader_compile: ['compile wgsl shader', 'translate shader source', 'compile the shader'],
+  webgpu_shader_compile: [
+    'compile wgsl shader',
+    'translate shader source',
+    'compile the shader',
+    'wgsl compilation diagnostics',
+  ],
   webgpu_shader_disassemble: [
     'disassemble shader bytecode',
     'spir-v to text',
@@ -72,6 +78,12 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'side channel timing on gpu',
     'measure gpu op timing',
     'gpu timing analysis',
+  ],
+  webgpu_texture_layout: [
+    'texture mipmap byte offsets',
+    'copyTextureToBuffer bytesPerRow alignment',
+    'BC7 ASTC texture padding',
+    '纹理拷贝行对齐',
   ],
   webgpu_memory_layout: [
     'gpu buffer layout details',

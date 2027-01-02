@@ -34,6 +34,7 @@ import {
 // ── Lazy-init singleton ──
 
 let initPromise: Promise<void> | null = null;
+const inFlightDomainLoads = new Map<string, Promise<DomainManifest | null>>();
 
 // Cached views — materialized once after init, updated on lazy loads.
 let domainsView: Set<string> | null = null;
@@ -106,50 +107,71 @@ export async function ensureDomainLoaded(
   if (!isRegistryInitialised())
     throw new Error('[registry] Not initialised - call initRegistry() first.');
 
-  const manifests = getLoadedManifests() as DomainManifest[];
-
-  // Already loaded
-  if (manifests.some((m) => m.domain === domainName)) {
-    return manifests.find((m) => m.domain === domainName)!;
+  const existingManifest = getLoadedManifests().find((m) => m.domain === domainName);
+  if (existingManifest) {
+    return existingManifest;
   }
 
-  const manifest = await loadSingleManifest(domainName);
-  if (!manifest) return null;
+  const inFlight = inFlightDomainLoads.get(domainName);
+  if (inFlight) {
+    return inFlight;
+  }
 
-  // Add to manifests array
-  pushLoadedManifest(manifest);
-  domainsView!.add(manifest.domain);
+  const loadPromise = (async (): Promise<DomainManifest | null> => {
+    const manifest = await loadSingleManifest(domainName);
+    if (!manifest) return null;
 
-  // Add registrations
-  const newRegistrations: ToolRegistration[] = [];
-  for (const r of manifest.registrations) {
-    const registration: ToolRegistration = r.domain ? r : { ...r, domain: manifest.domain };
-    if (!registrationsByName!.has(registration.tool.name)) {
-      registrationsByName!.set(registration.tool.name, registration);
-      newRegistrations.push(registration);
+    // Re-check loaded state after async load completes so concurrent or
+    // aliased loads never push duplicate manifests or emit duplicate events.
+    const alreadyLoaded = getLoadedManifests().find((m) => m.domain === manifest.domain);
+    if (alreadyLoaded) {
+      return alreadyLoaded;
     }
-    registerCompiledValidator(registration.tool);
+
+    // Add to manifests array
+    pushLoadedManifest(manifest);
+    domainsView!.add(manifest.domain);
+
+    // Add registrations
+    const newRegistrations: ToolRegistration[] = [];
+    for (const r of manifest.registrations) {
+      const registration: ToolRegistration = r.domain ? r : { ...r, domain: manifest.domain };
+      if (!registrationsByName!.has(registration.tool.name)) {
+        registrationsByName!.set(registration.tool.name, registration);
+        newRegistrations.push(registration);
+      }
+      registerCompiledValidator(registration.tool);
+    }
+    // Router-layer consumers (getRegistrationByName / buildHandlerMapFromRegistry)
+    // read the shared cache in state.ts, not the local map above. Keep both in
+    // sync so a lazily loaded domain's tools are actually resolvable/activatable.
+    appendLoadedRegistrations(newRegistrations);
+    // Invalidate derived caches (ToolCatalog, ToolRouter.intent, ToolRouter.probe,
+    // ToolRouter.prerequisites, registry/views) so they pick up newly loaded tools.
+    notifyRegistryInvalidation();
+
+    // Update tool names view
+    for (const r of manifest.registrations) {
+      (toolNamesView as Set<string>).add(r.tool.name);
+    }
+
+    emitBusEvent(eventBus, 'domain:loaded', {
+      domain: manifest.domain,
+      toolCount: manifest.registrations.length,
+      timestamp: new Date().toISOString(),
+    });
+
+    return manifest;
+  })();
+
+  inFlightDomainLoads.set(domainName, loadPromise);
+  try {
+    return await loadPromise;
+  } finally {
+    if (inFlightDomainLoads.get(domainName) === loadPromise) {
+      inFlightDomainLoads.delete(domainName);
+    }
   }
-  // Router-layer consumers (getRegistrationByName / buildHandlerMapFromRegistry)
-  // read the shared cache in state.ts, not the local map above. Keep both in
-  // sync so a lazily loaded domain's tools are actually resolvable/activatable.
-  appendLoadedRegistrations(newRegistrations);
-  // Invalidate the ToolCatalog toolGroups cache so the next getToolsByDomains
-  // call picks up the newly registered tools for this domain.
-  notifyRegistryInvalidation();
-
-  // Update tool names view
-  for (const r of manifest.registrations) {
-    (toolNamesView as Set<string>).add(r.tool.name);
-  }
-
-  emitBusEvent(eventBus, 'domain:loaded', {
-    domain: manifest.domain,
-    toolCount: manifest.registrations.length,
-    timestamp: new Date().toISOString(),
-  });
-
-  return manifest;
 }
 
 /**

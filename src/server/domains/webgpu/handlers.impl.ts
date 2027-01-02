@@ -1,5 +1,6 @@
 import type { MCPServerContext } from '@server/domains/shared/registry';
-import type { ToolResponse } from '@server/domains/shared/ResponseBuilder';
+import { handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBuilder';
+import { textureLayout } from '@modules/webgpu/TextureLayout';
 import type { WebGPUDomainDependencies } from './types';
 import {
   AdapterInfoHandler,
@@ -69,6 +70,10 @@ export class WebGPUHandlers {
 
   async webgpu_memory_layout(args: Record<string, unknown>): Promise<ToolResponse> {
     return this.memoryLayoutHandler.handle(args);
+  }
+
+  webgpu_texture_layout(args: Record<string, unknown>): Promise<ToolResponse> {
+    return handleSafe(async () => textureLayout(args));
   }
 
   async webgpu_capture_commands(args: Record<string, unknown>): Promise<ToolResponse> {

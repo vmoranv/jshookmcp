@@ -321,6 +321,7 @@ describe('TabWorkflowHandlers — action=open without alias', () => {
       createBrowserContext: vi.fn(),
     };
     pageController.getBrowser.mockResolvedValueOnce(browser);
+    pageController.getSelectedPageHandle = vi.fn(() => ({ index: 1, page: newPage }));
     registry.registerPage.mockReturnValueOnce('tab-open');
 
     const body = parseJson<BrowserStatusResponse>(
@@ -353,7 +354,32 @@ describe('TabWorkflowHandlers — action=open without alias', () => {
       pageId: 'tab-open',
       isolatedContext: false,
       selected: true,
+      selectionVerified: true,
+      selectedPageIndex: 1,
     });
+  });
+
+  it('reports an unverified foreground selection when the cached handle points elsewhere', async () => {
+    const existingPage = createPage();
+    const newPage = createPage({
+      bringToFront: vi.fn(async () => {}),
+    });
+    const browser = {
+      newPage: vi.fn(async () => newPage),
+      pages: vi.fn(async () => [existingPage, newPage]),
+    };
+    pageController.getBrowser.mockResolvedValueOnce(browser);
+    pageController.getSelectedPageHandle = vi.fn(() => ({ index: 0, page: existingPage }));
+    registry.registerPage.mockReturnValueOnce('tab-mismatch');
+
+    const body = parseJson<BrowserStatusResponse>(
+      await handlers.handleTabWorkflow({ action: 'open', background: false }),
+    );
+
+    expect(body.success).toBe(true);
+    expect(body.selected).toBe(true);
+    expect(body.selectionVerified).toBe(false);
+    expect(body.selectedPageIndex).toBe(0);
   });
 
   it('opens a background tab without focusing or selecting it', async () => {
