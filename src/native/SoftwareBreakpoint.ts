@@ -86,16 +86,72 @@ interface ActiveSoftBreakpoint {
  * @param handle - Writable Win32 process handle.
  * @param address - Target instruction virtual address.
  * @param byteValue - Instruction byte to write (e.g. `0xCC` or saved byte).
+ * @param rollbackByte - Byte to restore if the write or cache flush fails.
  */
-function writeProtectedInstructionByte(handle: bigint, address: bigint, byteValue: number): void {
+function writeProtectedInstructionByte(
+  handle: bigint,
+  address: bigint,
+  byteValue: number,
+  rollbackByte?: number,
+): void {
   const prot = VirtualProtectEx(handle, address, SINGLE_BYTE_SIZE, PAGE.EXECUTE_READWRITE);
+  if (!prot.success) {
+    throw new Error('VirtualProtectEx failed at ' + toHex(address));
+  }
+
+  let operationFailed = false;
+  let operationError: unknown;
+  let protectionRestoreFailed = false;
+  let protectionRestoreError: unknown;
+  const rollback = (): void => {
+    if (rollbackByte === undefined) {
+      return;
+    }
+
+    try {
+      WriteProcessMemory(handle, address, Buffer.from([rollbackByte]));
+      FlushInstructionCache(handle, address, SINGLE_BYTE_SIZE);
+    } catch {
+      // Preserve the original operation error. The rollback is best effort
+      // because a native write or flush can fail independently as well.
+    }
+  };
+
   try {
     WriteProcessMemory(handle, address, Buffer.from([byteValue]));
     FlushInstructionCache(handle, address, SINGLE_BYTE_SIZE);
+  } catch (error) {
+    operationFailed = true;
+    operationError = error;
+
+    // WriteProcessMemory can complete before FlushInstructionCache throws.
+    // Restore the pre-operation byte while the page is still writable so a
+    // failed setBreakpoint call cannot leave an untracked INT3 behind.
+    rollback();
   } finally {
-    if (prot.success) {
-      VirtualProtectEx(handle, address, SINGLE_BYTE_SIZE, prot.oldProtect);
+    try {
+      const restored = VirtualProtectEx(handle, address, SINGLE_BYTE_SIZE, prot.oldProtect);
+      if (!restored.success) {
+        protectionRestoreFailed = true;
+        protectionRestoreError = new Error('VirtualProtectEx restore failed at ' + toHex(address));
+        if (!operationFailed) {
+          rollback();
+        }
+      }
+    } catch (error) {
+      protectionRestoreFailed = true;
+      protectionRestoreError = error;
+      if (!operationFailed) {
+        rollback();
+      }
     }
+  }
+
+  if (operationFailed) {
+    throw operationError;
+  }
+  if (protectionRestoreFailed) {
+    throw protectionRestoreError;
   }
 }
 
@@ -163,8 +219,9 @@ export class SoftwareBreakpointEngine {
 
     try {
       const originalBuf = ReadProcessMemory(handle, targetAddr, SINGLE_BYTE_SIZE);
-      writeProtectedInstructionByte(handle, targetAddr, INT3_BYTE);
-      savedBytes.push({ address: targetAddr, original: originalBuf.at(0) ?? 0 });
+      const originalByte = originalBuf.at(0) ?? 0;
+      writeProtectedInstructionByte(handle, targetAddr, INT3_BYTE, originalByte);
+      savedBytes.push({ address: targetAddr, original: originalByte });
     } finally {
       CloseHandle(handle);
     }
