@@ -77,6 +77,14 @@ export const browserSecurityStateTools: Tool[] = [
         default: 'stable',
       })
       .string('userDataDir', 'Chrome profile directory')
+      .string('resumeToken', 'Encrypted token returned when Chrome approval requires a second call')
+      .object(
+        'resumeResponses',
+        {
+          approved: { type: 'boolean', description: 'Confirm that Chrome approval was completed' },
+        },
+        'Responses for a resumed Chrome approval flow',
+      )
       .query()
       .openWorld(),
   ),

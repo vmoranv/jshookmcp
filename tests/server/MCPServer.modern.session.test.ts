@@ -180,6 +180,34 @@ describe('/mcp/v2 stateful browser tools require explicit session identity', () 
     expect(h.routerExecute).toHaveBeenCalledTimes(1);
   });
 
+  it('uses the transport session when client metadata supplies a different id', async () => {
+    const h = createHarness();
+
+    const response = (await callInScope(h, { sessionId: 'transport-session' }, true, {
+      _meta: { sessionId: 'spoofed-session' },
+    })) as { isError?: boolean };
+
+    expect(response.isError).toBeUndefined();
+    expect(h.admitLocalSession).toHaveBeenCalledWith('transport-session');
+    expect(h.admitLocalSession).not.toHaveBeenCalledWith('spoofed-session');
+    expect(h.ctx.eventBus.emit).toHaveBeenCalledWith(
+      'tool:called',
+      expect.objectContaining({ sessionId: 'transport-session' }),
+    );
+  });
+
+  it('does not use a client metadata id when modern transport identity is absent', async () => {
+    const h = createHarness();
+
+    const response = (await callInScope(h, undefined, true, {
+      _meta: { sessionId: 'spoofed-session' },
+    })) as { isError?: boolean };
+
+    expect(response.isError).toBe(true);
+    expect(h.admitLocalSession).not.toHaveBeenCalled();
+    expect(h.routerExecute).not.toHaveBeenCalled();
+  });
+
   it('preserves the legacy default fallback (isModern=false)', async () => {
     const h = createHarness();
 

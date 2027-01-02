@@ -6,7 +6,7 @@
  * owned by ToolCallContextGuard and reached through a structural host.
  */
 import { matchesWildcardPattern } from '@utils/matchesWildcardPattern';
-import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
+import { resolveCallSessionId } from '@server/runtime/tool-request-meta';
 import { emitBusEvent, type EventBus, type ServerEventMap } from '@server/EventBus';
 import { MCP_DOOM_LOOP_THRESHOLD, TOOL_GATE_MAX_LISTED_RULES } from '@src/constants/server';
 import type { ToolExecutionConfig, ToolExecutionRuleConfig } from '@internal-types/config';
@@ -444,9 +444,7 @@ export type ToolGateBlockedResponse = ReturnType<typeof buildToolGateDenyRespons
  * `_meta.sessionId` wins over the per-request AsyncLocalStorage scope.
  */
 function resolveGateSessionId(args: Record<string, unknown>): string | null {
-  const explicit = (args['_meta'] as { sessionId?: unknown } | undefined)?.sessionId;
-  if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim();
-  return getToolRequestContext()?.sessionId ?? null;
+  return resolveCallSessionId(args);
 }
 
 const EMPTY_COMPILED_RULES: readonly ToolPermissionRule[] = Object.freeze([]);

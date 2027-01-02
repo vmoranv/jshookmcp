@@ -46,6 +46,14 @@ export const browserRuntimeTools: Tool[] = [
         default: 'stable',
       })
       .string('userDataDir', 'Chrome profile directory')
+      .string('resumeToken', 'Encrypted token returned when Chrome approval requires a second call')
+      .object(
+        'resumeResponses',
+        {
+          approved: { type: 'boolean', description: 'Confirm that Chrome approval was completed' },
+        },
+        'Responses for a resumed Chrome approval flow',
+      )
       .array('args', { type: 'string' }, 'Extra Chrome launch args')
       .string(
         'sslKeyLogFile',
@@ -161,6 +169,14 @@ export const browserRuntimeTools: Tool[] = [
       })
       .string('userDataDir', 'Chrome profile directory')
       .number('pageIndex', 'Tab index to activate', { default: 0 })
+      .string('resumeToken', 'Encrypted token returned when Chrome approval requires a second call')
+      .object(
+        'resumeResponses',
+        {
+          approved: { type: 'boolean', description: 'Confirm that Chrome approval was completed' },
+        },
+        'Responses for a resumed Chrome approval flow',
+      )
       .openWorld(),
   ),
   tool('browser_list_cdp_targets', (t) =>

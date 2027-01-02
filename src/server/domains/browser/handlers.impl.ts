@@ -209,6 +209,7 @@ export class BrowserToolHandlers {
       getTabRegistry: () => this.getCurrentTabRegistry(),
       sessionCoordinator: this.sessionCoordinator,
       fleetRouter: this.fleetRouter,
+      elicitationBridge: this.elicitationBridge,
       onBrowserAttachStateChanged: this.onBrowserAttachStateChanged,
     });
 

@@ -3359,6 +3359,20 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Tab index to activate',
             default: 0,
           },
+          resumeToken: {
+            type: 'string',
+            description: 'Encrypted token returned when Chrome approval requires a second call',
+          },
+          resumeResponses: {
+            type: 'object',
+            properties: {
+              approved: {
+                type: 'boolean',
+                description: 'Confirm that Chrome approval was completed',
+              },
+            },
+            description: 'Responses for a resumed Chrome approval flow',
+          },
         },
       },
       annotations: {
@@ -4033,6 +4047,20 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description: 'Chrome profile directory',
           },
+          resumeToken: {
+            type: 'string',
+            description: 'Encrypted token returned when Chrome approval requires a second call',
+          },
+          resumeResponses: {
+            type: 'object',
+            properties: {
+              approved: {
+                type: 'boolean',
+                description: 'Confirm that Chrome approval was completed',
+              },
+            },
+            description: 'Responses for a resumed Chrome approval flow',
+          },
           args: {
             type: 'array',
             items: {
@@ -4251,6 +4279,20 @@ export const GENERATED_TOOL_CATALOG = [
           userDataDir: {
             type: 'string',
             description: 'Chrome profile directory',
+          },
+          resumeToken: {
+            type: 'string',
+            description: 'Encrypted token returned when Chrome approval requires a second call',
+          },
+          resumeResponses: {
+            type: 'object',
+            properties: {
+              approved: {
+                type: 'boolean',
+                description: 'Confirm that Chrome approval was completed',
+              },
+            },
+            description: 'Responses for a resumed Chrome approval flow',
           },
         },
       },

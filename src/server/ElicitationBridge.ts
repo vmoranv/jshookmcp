@@ -62,6 +62,14 @@ export interface RequestStateContents<T = Record<string, unknown>> {
 // ── Encrypted requestState codec (AES-256-GCM) ──
 
 let processStateKey: Buffer | null = null;
+// All bridges using the process key share a single-use resume registry.
+const consumedRequestStates = new Map<string, number>();
+
+type DecodedRequestState<T extends Record<string, unknown>> = {
+  contents: RequestStateContents<T>;
+  id: string;
+  expiresAt: number;
+};
 
 /**
  * Server-side key material for requestState tokens. `MCP_REQUEST_STATE_SECRET`
@@ -82,6 +90,7 @@ function getRequestStateKey(): Buffer {
 
 export class ElicitationBridge {
   private readonly mcpServer: McpServer;
+
   constructor(mcpServer: McpServer) {
     this.mcpServer = mcpServer;
   }
@@ -252,16 +261,24 @@ export class ElicitationBridge {
   readRequestState<T extends Record<string, unknown> = Record<string, unknown>>(
     token: string,
   ): RequestStateContents<T> | null {
+    return this.decodeRequestState<T>(token)?.contents ?? null;
+  }
+
+  private decodeRequestState<T extends Record<string, unknown>>(
+    token: string,
+  ): DecodedRequestState<T> | null {
     try {
-      const [version, ivB64, tagB64, ctB64] = token.split('.');
-      if (version !== 'v1' || !ivB64 || !tagB64 || !ctB64) return null;
+      const parts = token.split('.');
+      const [version, ivB64, tagB64, ctB64] = parts;
+      if (parts.length !== 4 || version !== 'v1' || !ivB64 || !tagB64 || !ctB64) return null;
       const decipher = createDecipheriv(
         'aes-256-gcm',
         getRequestStateKey(),
         Buffer.from(ivB64, 'base64url'),
         { authTagLength: 16 },
       );
-      decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+      const tag = Buffer.from(tagB64, 'base64url');
+      decipher.setAuthTag(tag);
       const plaintext = Buffer.concat([
         decipher.update(Buffer.from(ctB64, 'base64url')),
         decipher.final(),
@@ -272,7 +289,12 @@ export class ElicitationBridge {
         data: T;
       };
       if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
-      return { kind: parsed.kind, data: parsed.data };
+      return {
+        contents: { kind: parsed.kind, data: parsed.data },
+        // Key by verified bytes so equivalent wire encodings share one entry.
+        id: tag.toString('base64url'),
+        expiresAt: parsed.exp,
+      };
     } catch {
       return null;
     }
@@ -326,17 +348,33 @@ export class ElicitationBridge {
   }
 
   /**
-   * Decrypt a requestState token for a resuming tool call.
-   * Returns the original form params plus the caller-embedded state, or null.
+   * Validate a requestState for a resuming tool call. By default this also
+   * consumes the token once per process. Callers that need to validate user
+   * input before committing the single-use token can pass `consume: false`,
+   * then call this method again with the default after the input is accepted.
    */
   resumeFromState<T extends Record<string, unknown> = Record<string, unknown>>(
     token: string,
     expectedKind?: string,
+    matchesState?: (data: T) => boolean,
+    options: { consume?: boolean } = {},
   ): { formParams: ElicitRequestFormParams; state: RequestStateContents<T> } | null {
-    const contents = this.readRequestState<{ formParams?: ElicitRequestFormParams } & T>(token);
-    if (!contents) return null;
+    const decoded = this.decodeRequestState<{ formParams?: ElicitRequestFormParams } & T>(token);
+    if (!decoded) return null;
+    const { contents } = decoded;
     if (expectedKind && contents.kind !== expectedKind) return null;
     if (!contents.data?.formParams) return null;
+    if (matchesState && !matchesState(contents.data)) return null;
+
+    const now = Date.now();
+    for (const [id, expiresAt] of consumedRequestStates) {
+      if (expiresAt < now) consumedRequestStates.delete(id);
+    }
+    if (consumedRequestStates.has(decoded.id)) return null;
+    if (options.consume !== false) {
+      consumedRequestStates.set(decoded.id, decoded.expiresAt);
+    }
+
     const { formParams, ...rest } = contents.data;
     return { formParams: formParams!, state: { ...contents, data: rest as T } };
   }

@@ -1236,14 +1236,18 @@ describe('MCPServer', () => {
 
     await server.executeToolWithTracking('page_click', args);
     expect(page.title).toHaveBeenCalledTimes(1);
+    const beforeNavigation = registry.getRevision();
     // 模拟点击返回后才完成的同标签页跳转。
     page.url.mockReturnValue(TEST_URLS.b);
     const response = await server.executeToolWithTracking('page_wait_for_selector', args);
+    const revision = registry.getRevision();
+    expect(revision).toBeGreaterThan(beforeNavigation);
     expect(JSON.parse(response.content[0].text)._tabContext).toEqual({
       url: TEST_URLS.b,
       title: 'B',
       tabIndex: 2,
       pageId,
+      revision,
     });
     const confirmResponse = await server.executeToolWithTracking('page_evaluate', args);
     expect(JSON.parse(confirmResponse.content[0].text)._tabContext).toEqual({
@@ -1251,6 +1255,7 @@ describe('MCPServer', () => {
       title: 'B',
       tabIndex: 2,
       pageId,
+      revision,
     });
     expect(page.title).toHaveBeenCalledTimes(3);
   });

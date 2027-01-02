@@ -51,7 +51,10 @@ function firstHeaderValue(value: string | string[] | undefined): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-export function resolveToolRequestSessionId(extra?: ToolRequestExtra): string | null {
+export function resolveToolRequestSessionId(
+  extra?: ToolRequestExtra,
+  options?: { allowMeta?: boolean },
+): string | null {
   if (typeof extra?.sessionId === 'string' && extra.sessionId.trim().length > 0) {
     return extra.sessionId.trim();
   }
@@ -65,6 +68,9 @@ export function resolveToolRequestSessionId(extra?: ToolRequestExtra): string | 
     return headerSessionId.trim();
   }
 
+  // Only legacy calls can obtain their session from client metadata.
+  if (options?.allowMeta === false) return null;
+
   const meta = extra?.mcpReq?._meta;
   if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return null;
   return firstHeaderValue((meta as Record<string, unknown>)['sessionId'] as string | undefined);
@@ -75,11 +81,12 @@ export function runWithToolRequestContext<T>(
   callback: () => T,
   options?: { isModern?: boolean },
 ): T {
+  const isModern = options?.isModern ?? false;
   return requestContext.run(
     {
-      sessionId: resolveToolRequestSessionId(extra),
+      sessionId: resolveToolRequestSessionId(extra, { allowMeta: !isModern }),
       requestId: extra?.mcpReq?.id ?? null,
-      isModern: options?.isModern ?? false,
+      isModern,
       ...(extra?.mcpReq?.signal ? { signal: extra.mcpReq.signal } : {}),
     },
     callback,

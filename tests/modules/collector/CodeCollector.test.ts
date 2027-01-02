@@ -155,6 +155,20 @@ describe('CodeCollector', () => {
     });
   });
 
+  it('reuses the existing endpoint after a replacement connection fails', async () => {
+    const browser = createBrowserMock();
+    connectMock.mockResolvedValueOnce(browser).mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const collector = new CodeCollector(defaultConfig);
+
+    await collector.connect('ws://127.0.0.1:9222');
+    await expect(collector.connect('ws://127.0.0.1:9223')).rejects.toThrow('ECONNREFUSED');
+    await collector.connect('ws://127.0.0.1:9222');
+
+    expect(collector.getBrowser()).toBe(browser);
+    expect(connectMock).toHaveBeenCalledTimes(2);
+    expect(browser.disconnect).not.toHaveBeenCalled();
+  });
+
   it('coalesces ten concurrent Chrome auto-connect requests into one approval', async () => {
     const browser = createBrowserMock();
     connectMock.mockResolvedValue(browser);

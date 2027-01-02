@@ -5,6 +5,7 @@ import {
   readToolRequestMeta,
   readToolSessionId,
 } from '@server/runtime/tool-request-meta';
+import { runWithToolRequestContext } from '@server/runtime/ToolRequestContext';
 
 describe('tool-request-meta helpers', () => {
   it('returns null when _meta is not a plain object', () => {
@@ -105,5 +106,39 @@ describe('tool-request-meta helpers', () => {
       tool: 'example',
       _meta: { sessionId: 'http-session' },
     });
+  });
+
+  it('drops a client-supplied session id from modern metadata without transport identity', () => {
+    const merged = runWithToolRequestContext(
+      { mcpReq: { _meta: { sessionId: 'spoofed', progressToken: 'p1' } } },
+      () =>
+        attachToolRequestMeta(
+          { tool: 'example' },
+          { mcpReq: { _meta: { sessionId: 'spoofed', progressToken: 'p1' } } },
+        ),
+      { isModern: true },
+    );
+
+    expect(merged).toEqual({ tool: 'example', _meta: { progressToken: 'p1' } });
+  });
+
+  it('removes session-only argument metadata when the modern transport has no id', () => {
+    const merged = runWithToolRequestContext(
+      undefined,
+      () => attachToolRequestMeta({ _meta: { sessionId: 'spoofed' } }),
+      { isModern: true },
+    );
+    expect(merged).toEqual({});
+  });
+
+  it('overwrites client metadata with the modern transport identity', () => {
+    const merged = runWithToolRequestContext(
+      { sessionId: 'transport-session', mcpReq: { _meta: { sessionId: 'spoofed' } } },
+      () =>
+        attachToolRequestMeta({ tool: 'example' }, { mcpReq: { _meta: { sessionId: 'spoofed' } } }),
+      { isModern: true },
+    );
+
+    expect(merged).toEqual({ tool: 'example', _meta: { sessionId: 'transport-session' } });
   });
 });

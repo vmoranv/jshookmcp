@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Browser } from 'rebrowser-puppeteer-core';
 import { PrerequisiteError } from '@errors/PrerequisiteError';
 
 const state = vi.hoisted(() => ({
@@ -207,5 +208,111 @@ describe('BrowserLifecycleManager concurrent dispose', () => {
     await Promise.all([idleDispose, closePromise]);
 
     expect(clearAllData).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('BrowserLifecycleManager connection replacement', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps the existing browser when a candidate connection fails', async () => {
+    const { BrowserLifecycleManager } = await import('@modules/collector/BrowserLifecycleManager');
+    const existing = createBrowser();
+    const manager = new BrowserLifecycleManager(
+      { headless: true, timeout: 30_000 } as any,
+      { width: 1280, height: 720 },
+      vi.fn(),
+      { idleTimeoutMs: 100 },
+    );
+    (manager as any).browser = existing;
+    (manager as any).connectedToExistingBrowser = true;
+    (manager as any).chromePid = 4567;
+
+    const connectWithTimeout = vi.fn(async () => {
+      throw new Error('ECONNREFUSED 127.0.0.1:9222');
+    });
+
+    await expect(
+      manager.connect({ browserURL: 'http://127.0.0.1:9222' }, connectWithTimeout, 'browserURL'),
+    ).rejects.toThrow('ECONNREFUSED');
+
+    expect(manager.getBrowser()).toBe(existing);
+    expect(manager.isExistingBrowserConnection()).toBe(true);
+    expect(manager.getChromePid()).toBe(4567);
+    expect(existing.disconnect).not.toHaveBeenCalled();
+    expect(existing.close).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(existing.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('swaps to a successful candidate after disconnecting the old browser', async () => {
+    const { BrowserLifecycleManager } = await import('@modules/collector/BrowserLifecycleManager');
+    const existing = createBrowser();
+    const candidate = createBrowser();
+    const manager = new BrowserLifecycleManager(
+      { headless: true, timeout: 30_000 } as any,
+      { width: 1280, height: 720 },
+      vi.fn(),
+    );
+    (manager as any).browser = existing;
+    (manager as any).connectedToExistingBrowser = true;
+
+    await manager.connect(
+      { browserURL: 'http://127.0.0.1:9223' },
+      async () => candidate as unknown as Browser,
+      'browserURL',
+    );
+
+    expect(existing.disconnect).toHaveBeenCalledOnce();
+    expect(manager.getBrowser()).toBe(candidate);
+    expect(manager.isExistingBrowserConnection()).toBe(true);
+    expect(candidate.on).toHaveBeenCalledWith('disconnected', expect.any(Function));
+  });
+
+  it('cleans up the candidate and preserves the old browser when teardown fails', async () => {
+    const { BrowserLifecycleManager } = await import('@modules/collector/BrowserLifecycleManager');
+    const existing = createBrowser();
+    const candidate = createBrowser();
+    const teardownError = new Error('old browser disconnect failed');
+    existing.disconnect.mockRejectedValueOnce(teardownError);
+    const manager = new BrowserLifecycleManager(
+      { headless: true, timeout: 30_000 } as any,
+      { width: 1280, height: 720 },
+      vi.fn(),
+      { idleTimeoutMs: 100 },
+    );
+    (manager as any).browser = existing;
+    (manager as any).connectedToExistingBrowser = true;
+    (manager as any).currentHeadless = false;
+    (manager as any).currentLaunchOptions = {
+      executablePath: 'C:/Chrome/chrome.exe',
+      headless: false,
+      args: ['--remote-debugging-port=9222'],
+      v8NativeSyntaxEnabled: true,
+    };
+    const previousLaunchOptions = manager.getCurrentLaunchOptions();
+    (manager as any).chromePid = 4567;
+
+    await expect(
+      manager.connect(
+        { browserURL: 'http://127.0.0.1:9224' },
+        async () => candidate as unknown as Browser,
+        'browserURL',
+      ),
+    ).rejects.toBe(teardownError);
+
+    expect(manager.getBrowser()).toBe(existing);
+    expect(manager.isExistingBrowserConnection()).toBe(true);
+    expect(manager.getCurrentHeadless()).toBe(false);
+    expect(manager.getCurrentLaunchOptions()).toEqual(previousLaunchOptions);
+    expect(manager.getChromePid()).toBe(4567);
+    expect(candidate.disconnect).toHaveBeenCalledOnce();
+    expect(candidate.close).not.toHaveBeenCalled();
   });
 });

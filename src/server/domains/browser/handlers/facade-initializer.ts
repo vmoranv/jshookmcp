@@ -31,6 +31,7 @@ import { TabRegistry } from '@modules/browser/TabRegistry';
 import type { BrowserAttachRuntimeSnapshot } from '@server/runtime/ServerRuntimeState';
 import type { BrowserSessionCoordinator } from '@server/runtime/BrowserSessionCoordinator';
 import type { BrowserFleetRouter } from '@server/runtime/BrowserFleetRouter';
+import type { ElicitationBridge } from '@server/ElicitationBridge';
 
 export interface BrowserHandlerModuleInitDeps {
   collector: CodeCollector;
@@ -54,6 +55,7 @@ export interface BrowserHandlerModuleInitDeps {
   getTabRegistry?: () => TabRegistry;
   sessionCoordinator?: BrowserSessionCoordinator;
   fleetRouter?: BrowserFleetRouter;
+  elicitationBridge?: ElicitationBridge;
   eventBus?: EventBus<ServerEventMap>;
   onBrowserAttachStateChanged?: (snapshot: Partial<BrowserAttachRuntimeSnapshot>) => void;
 }
@@ -112,6 +114,7 @@ export function initializeBrowserHandlerModules(
       getTabRegistry,
       sessionCoordinator: deps.sessionCoordinator,
       fleetRouter: deps.fleetRouter,
+      elicitationBridge: deps.elicitationBridge,
       eventBus: deps.eventBus,
       clearAttachedTargetContext: (context) => targetControl.clearAttachedTargetContext(context),
       onBrowserAttachStateChanged: deps.onBrowserAttachStateChanged,
