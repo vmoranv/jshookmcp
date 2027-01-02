@@ -214,6 +214,9 @@ describe('browser tool definitions', () => {
       expect(schema.properties).toHaveProperty('excludeAddons');
       expect(schema.properties).toHaveProperty('customFontsOnly');
       expect(schema.properties).toHaveProperty('mainWorldEval');
+      const enableCache = getSchemaProperty<Record<string, unknown>>(tool, 'enableCache');
+      expect(enableCache.type).toBe('boolean');
+      expect(enableCache.default).toBe(false);
     });
 
     it('browser_list_cdp_targets omits unused connection parameters', async () => {
@@ -612,10 +615,19 @@ describe('browser tool definitions', () => {
       expect(imageBase64.type).toBe('string');
     });
 
-    it('widget_challenge_solve exposes explicit responseSelector and callbackName fields', async () => {
+    it('widget_challenge_solve exposes explicit taskKind, responseSelector and callbackName fields', async () => {
       const tool = getToolByName(behaviorTools, 'widget_challenge_solve');
+      const taskKind = getSchemaProperty<Record<string, unknown>>(tool, 'taskKind');
       const responseSelector = getSchemaProperty<Record<string, unknown>>(tool, 'responseSelector');
       const callbackName = getSchemaProperty<Record<string, unknown>>(tool, 'callbackName');
+      expect(taskKind.enum).toEqual([
+        'recaptcha_v2',
+        'recaptcha_v3',
+        'hcaptcha',
+        'funcaptcha',
+        'turnstile',
+      ]);
+      expect(taskKind.default).toBe('recaptcha_v2');
       expect(responseSelector.type).toBe('string');
       expect(callbackName.type).toBe('string');
     });

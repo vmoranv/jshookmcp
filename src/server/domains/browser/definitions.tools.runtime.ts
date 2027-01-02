@@ -91,6 +91,7 @@ export const browserRuntimeTools: Tool[] = [
         additionalProperties: true,
       })
       .boolean('mainWorldEval', 'Run page scripts in the main world (camoufox)', { default: true })
+      .boolean('enableCache', 'Enable cache (camoufox)', { default: false })
       .openWorld(),
   ),
   tool('camoufox_server', (t) =>

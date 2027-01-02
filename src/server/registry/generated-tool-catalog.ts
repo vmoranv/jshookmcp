@@ -4153,6 +4153,11 @@ export const GENERATED_TOOL_CATALOG = [
             description: 'Run page scripts in the main world (camoufox)',
             default: true,
           },
+          enableCache: {
+            type: 'boolean',
+            description: 'Enable cache (camoufox)',
+            default: false,
+          },
         },
       },
       annotations: {
@@ -35414,6 +35419,12 @@ export const GENERATED_TOOL_CATALOG = [
       inputSchema: {
         type: 'object',
         properties: {
+          taskKind: {
+            type: 'string',
+            enum: ['recaptcha_v2', 'recaptcha_v3', 'hcaptcha', 'funcaptcha', 'turnstile'],
+            description: 'Explicit widget solver task kind (default: recaptcha_v2)',
+            default: 'recaptcha_v2',
+          },
           siteKey: {
             type: 'string',
             description: 'Widget site key',

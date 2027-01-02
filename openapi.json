@@ -2270,6 +2270,11 @@
             "enum": ["chrome", "camoufox"],
             "type": "string"
           },
+          "enableCache": {
+            "default": false,
+            "description": "Enable cache (camoufox)",
+            "type": "boolean"
+          },
           "enableV8NativesSyntax": {
             "default": true,
             "description": "Enable V8 native syntax for launched Chrome",
@@ -4157,6 +4162,12 @@
           },
           "siteKey": {
             "description": "Widget site key",
+            "type": "string"
+          },
+          "taskKind": {
+            "default": "recaptcha_v2",
+            "description": "Explicit widget solver task kind (default: recaptcha_v2)",
+            "enum": ["recaptcha_v2", "recaptcha_v3", "hcaptcha", "funcaptcha", "turnstile"],
             "type": "string"
           },
           "timeoutMs": {
