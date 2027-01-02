@@ -225,13 +225,20 @@ export function* slidingEntropy(
     const outByte = buf[i - windowSize] as number;
     const inByte = buf[i] as number;
     if (outByte !== inByte) {
+      // Byte values are bounded to 0..255 by the Uint8Array input.
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       const outCount = hist[outByte] as number;
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       const inCount = hist[inByte] as number;
+      // eslint-disable-next-line security/detect-object-injection -- fixed entropy LUT indexed by histogram count
       h -= (lut[outCount] as number) + (lut[inCount] as number);
       const nextOut = outCount - 1;
       const nextIn = inCount + 1;
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       hist[outByte] = nextOut;
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       hist[inByte] = nextIn;
+      // eslint-disable-next-line security/detect-object-injection -- fixed entropy LUT indexed by histogram count
       h += (lut[nextOut] as number) + (lut[nextIn] as number);
     }
 
