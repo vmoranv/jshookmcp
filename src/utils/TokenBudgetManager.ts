@@ -25,6 +25,94 @@ export interface TokenBudgetStats {
 /** Optional cleanup callback invoked during auto-cleanup (e.g., clearing DetailedDataManager). */
 export type ExternalCleanupFn = () => void;
 
+const TRUNCATED_MARKER_FIXED_BYTES = 15; // "...[truncated:]"
+const OBJECT_TRUNCATED_KEYS_ESTIMATE_BYTES = 24; // ',"__truncatedKeys":999'
+
+// Size accounting must not invoke user-defined getters or treat inherited
+// properties as response metadata. Read only the individual fields inspected.
+function ownDataValue(obj: object, key: string | number): unknown {
+  return Object.getOwnPropertyDescriptor(obj, key)?.value;
+}
+
+/**
+ * Count decimal digits of a non-negative integer without string allocation.
+ *
+ * @param value - Non-negative integer to measure.
+ * @returns Number of ASCII decimal digits.
+ */
+function countDecimalDigits(value: number): number {
+  if (value < 10) return 1;
+  if (value < 100) return 2;
+  if (value < 1000) return 3;
+  if (value < 10_000) return 4;
+  if (value < 100_000) return 5;
+  if (value < 1_000_000) return 6;
+  return Math.floor(Math.log10(value)) + 1;
+}
+
+// JSON emits short escapes for these five controls and six-byte
+// Unicode escapes for the remaining controls and unpaired surrogates.
+function jsonControlBytes(code: number): number {
+  return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
+}
+
+/**
+ * Measure UTF-8 byte length of at most `maxChars` UTF-16 code units without
+ * allocating a sliced substring when the input exceeds `maxChars`.
+ *
+ * @param text - Input string to measure.
+ * @param maxChars - Maximum UTF-16 prefix length to inspect.
+ * @param escaped - Account for JSON string escaping, without the enclosing quotes.
+ * @returns UTF-8 byte length of the prefix.
+ */
+function measureUtf8PrefixBytes(text: string, maxChars: number, escaped = false): number {
+  if (!escaped && text.length <= maxChars) {
+    return Buffer.byteLength(text, 'utf8');
+  }
+  let bytes = 0;
+  const end = Math.min(maxChars, text.length);
+  for (let i = 0; i < end; i++) {
+    const code = text.charCodeAt(i);
+    if (escaped && code < 0x20) {
+      bytes += jsonControlBytes(code);
+    } else if (escaped && (code === 0x22 || code === 0x5c)) {
+      bytes += 2;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      const next = code <= 0xdbff && i + 1 < end ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += escaped ? 6 : 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Estimate byte length of a numeric value in JSON without allocating strings
+ * for common integers.
+ *
+ * @param value - Numeric value to estimate.
+ * @returns JSON byte length of the number (`4` for non-finite values serialized as `null`).
+ */
+function estimateNumberBytes(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 4;
+  }
+  if (Number.isInteger(value) && value >= -1_000_000_000 && value <= 1_000_000_000) {
+    return value < 0 ? 1 + countDecimalDigits(-value) : countDecimalDigits(value);
+  }
+  return String(value).length;
+}
+
 export class TokenBudgetManager {
   private static instance: TokenBudgetManager;
 
@@ -99,6 +187,11 @@ export class TokenBudgetManager {
       const totalSize = requestSize + responseSize;
       const estimatedTokens = this.estimateTokens(totalSize);
 
+      // Bound the history: drop over-age records, then make room at the hard
+      // cap (RingBuffer would otherwise silently overwrite the oldest record
+      // and drift the running token total).
+      this.pruneStaleHistory();
+      this.evictForCap();
       this.currentUsage += estimatedTokens;
 
       const record: ToolCallRecord = {
@@ -109,11 +202,6 @@ export class TokenBudgetManager {
         estimatedTokens,
         cumulativeTokens: this.currentUsage,
       };
-      // Bound the history: drop over-age records, then make room at the hard
-      // cap (RingBuffer would otherwise silently overwrite the oldest record
-      // and drift the running token total).
-      this.pruneStaleHistory();
-      this.evictForCap();
       this.toolCallHistory.push(record);
       if (this.headTimestamp === null) {
         this.headTimestamp = record.timestamp;
@@ -138,181 +226,234 @@ export class TokenBudgetManager {
     return value !== null && typeof value === 'object';
   }
 
-  private hasDetailedSummarySize(
-    value: unknown,
-  ): value is { detailId: unknown; summary: { size: number } } {
-    if (!this.isRecord(value) || !('detailId' in value)) {
-      return false;
-    }
+  private getDetailedSummarySize(value: unknown): number | null {
+    if (!this.isRecord(value) || !Object.hasOwn(value, 'detailId')) return null;
 
-    const summary = value.summary;
-    if (!this.isRecord(summary)) {
-      return false;
-    }
+    const summary = ownDataValue(value, 'summary');
+    if (!this.isRecord(summary)) return null;
 
-    const { size } = summary;
-    return typeof size === 'number' && Number.isFinite(size) && size > 0;
+    const size = ownDataValue(summary, 'size');
+    return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : null;
   }
 
   /**
    * Fast path for common MCP tool response envelopes:
-   *   { content: [{ type: 'text', text: string }], isError?: boolean }
+   *   { content: [{ type: 'text', text: string }, ...], isError?: boolean }
    *
-   * Avoids full recursive normalization by estimating size directly from
-   * the text payload with the same truncation semantics.
+   * Accounts for every text item in `content` (falling back to general
+   * estimation if any item is non-text) and avoids full recursive normalization.
+   *
+   * @param data - Candidate tool response payload.
+   * @returns Estimated byte size, or `null` when the payload does not match the text-envelope shape.
    */
   private tryEstimateMcpEnvelope(data: unknown): number | null {
     if (!this.isRecord(data)) return null;
-    const content = data['content'];
+    const content = ownDataValue(data, 'content');
     if (!Array.isArray(content) || content.length === 0) return null;
 
-    const first = content[0] as unknown;
-    if (!this.isRecord(first)) return null;
-    if (first['type'] !== 'text' || typeof first['text'] !== 'string') return null;
+    const baseOverheadBytes = 14 + (ownDataValue(data, 'isError') === true ? 14 : 0);
+    const perItemOverheadBytes = 28;
+    let totalBytes = baseOverheadBytes;
 
-    const text = first['text'] as string;
-    // Apply same string truncation as normalizeForSizeEstimate
-    const truncated =
-      text.length > this.MAX_ESTIMATION_STRING_LENGTH
-        ? `${text.slice(0, this.MAX_ESTIMATION_STRING_LENGTH)}...[truncated:${text.length}]`
-        : text;
+    for (let index = 0; index < content.length; index++) {
+      const item = ownDataValue(content, index);
+      if (!this.isRecord(item) || ownDataValue(item, 'type') !== 'text') return null;
+      const text = ownDataValue(item, 'text');
+      if (typeof text !== 'string') return null;
+      const textBytes = this.estimateCappedStringBytes(text);
 
-    // Build minimal envelope skeleton for size estimation
-    // ~40 bytes overhead for {"content":[{"type":"text","text":""}]}
-    const overhead = 42 + (data['isError'] === true ? 14 : 0);
-    const textBytes = Buffer.byteLength(truncated, 'utf8');
-    return Math.min(overhead + textBytes, this.MAX_ESTIMATION_BYTES);
+      totalBytes += perItemOverheadBytes + textBytes;
+      if (totalBytes >= this.MAX_ESTIMATION_BYTES) {
+        return this.MAX_ESTIMATION_BYTES;
+      }
+    }
+
+    return Math.min(totalBytes, this.MAX_ESTIMATION_BYTES);
+  }
+
+  private estimateCappedStringBytes(text: string, escaped = false): number {
+    const bytes = measureUtf8PrefixBytes(text, this.MAX_ESTIMATION_STRING_LENGTH, escaped);
+    if (text.length <= this.MAX_ESTIMATION_STRING_LENGTH) return bytes;
+    return bytes + TRUNCATED_MARKER_FIXED_BYTES + countDecimalDigits(text.length);
   }
 
   private calculateSize(data: unknown): number {
     try {
-      // Fast path 0: Plain string input
+      // Fast path 0: Plain string input (no slice allocation for oversized strings)
       if (typeof data === 'string') {
-        const truncatedLen = Math.min(data.length, this.MAX_ESTIMATION_STRING_LENGTH);
         return Math.min(
-          Buffer.byteLength(data.slice(0, truncatedLen), 'utf8'),
+          measureUtf8PrefixBytes(data, this.MAX_ESTIMATION_STRING_LENGTH),
           this.MAX_ESTIMATION_BYTES,
         );
       }
 
       // Fast path 1: DetailedDataResponse with pre-computed size
-      if (this.hasDetailedSummarySize(data)) {
-        return Math.min(data.summary.size, this.MAX_ESTIMATION_BYTES);
+      const summarySize = this.getDetailedSummarySize(data);
+      if (summarySize !== null) {
+        return Math.min(summarySize, this.MAX_ESTIMATION_BYTES);
       }
 
       // Fast path 2: Direct pre-measured contentLength attribute
-      if (
-        this.isRecord(data) &&
-        typeof data['contentLength'] === 'number' &&
-        Number.isFinite(data['contentLength'])
-      ) {
-        return Math.min(data['contentLength'] as number, this.MAX_ESTIMATION_BYTES);
+      const length = this.isRecord(data) ? ownDataValue(data, 'contentLength') : undefined;
+      if (typeof length === 'number' && Number.isSafeInteger(length) && length >= 0) {
+        return Math.min(length, this.MAX_ESTIMATION_BYTES);
       }
 
-      // Fast path 3: Common MCP envelope — skip recursive normalization
+      // Fast path 3: Common MCP envelope — skip general traversal
       const mcpSize = this.tryEstimateMcpEnvelope(data);
       if (mcpSize !== null) return mcpSize;
 
-      // Full path: recursive normalization + serialization
-      const normalized = this.normalizeForSizeEstimate(data, 0, new WeakSet<object>());
-      const serialized = JSON.stringify(normalized);
-      if (!serialized) {
-        return 0;
-      }
-      return Math.min(Buffer.byteLength(serialized, 'utf8'), this.MAX_ESTIMATION_BYTES);
+      // Streaming/bounded byte estimator: avoids recursive cloning, WeakSet
+      // allocation on flat objects, and JSON.stringify on every tool call.
+      return this.estimateValueBytes(data, 0, this.MAX_ESTIMATION_BYTES, null);
     } catch (error) {
       logger.warn('Failed to calculate data size:', error);
       return 0;
     }
   }
 
-  private normalizeForSizeEstimate(value: unknown, depth: number, seen: WeakSet<object>): unknown {
-    if (value === null || value === undefined) {
-      return value;
-    }
+  private estimatePrimitiveBytes(value: unknown): number | null {
+    if (value === null) return 4;
+    if (value === undefined) return 0;
 
     const valueType = typeof value;
-    if (valueType === 'boolean' || valueType === 'number') {
-      return value;
-    }
-
+    if (value === true) return 4;
+    if (value === false) return 5;
+    if (valueType === 'number') return estimateNumberBytes(value as number);
     if (valueType === 'string') {
-      const stringValue = value as string;
-      if (stringValue.length <= this.MAX_ESTIMATION_STRING_LENGTH) {
-        return stringValue;
-      }
-
-      const marker = `...[truncated:${stringValue.length}]`;
-      const maxPrefixLength = Math.max(this.MAX_ESTIMATION_STRING_LENGTH - marker.length, 0);
-      return `${stringValue.slice(0, maxPrefixLength)}${marker}`;
+      return 2 + this.estimateCappedStringBytes(value as string, true);
     }
+    if (valueType === 'bigint') return 2 + (value as bigint).toString().length;
+    if (valueType === 'symbol') return 2 + (value as symbol).toString().length;
+    if (valueType === 'function') return 12; // "[Function]"
+    return null;
+  }
 
-    if (valueType === 'bigint') {
-      return value.toString();
-    }
-
-    if (valueType === 'symbol') {
-      return value.toString();
-    }
-
-    if (valueType === 'function') {
-      return '[Function]';
-    }
-
+  private estimateSpecialObjectBytes(value: object): number | null {
     if (value instanceof Error) {
-      return {
-        name: value.name,
-        message: value.message,
-        stack: value.stack?.slice(0, this.MAX_ESTIMATION_STRING_LENGTH),
-      };
+      // {"name":"...","message":"...","stack":"..."}
+      const name = ownDataValue(value, 'name');
+      const message = ownDataValue(value, 'message');
+      const stack = ownDataValue(value, 'stack');
+      let bytes = 26;
+      bytes += this.estimateCappedStringBytes(typeof name === 'string' ? name : 'Error', true);
+      if (typeof message === 'string') bytes += this.estimateCappedStringBytes(message, true);
+      if (typeof stack === 'string') {
+        bytes += 11 + measureUtf8PrefixBytes(stack, this.MAX_ESTIMATION_STRING_LENGTH, true);
+      }
+      return bytes;
+    }
+    if (Buffer.isBuffer(value)) {
+      // Use the typed array's intrinsic length even if the instance shadows it.
+      const byteLength = Reflect.get(Uint8Array.prototype, 'byteLength', value);
+      return 11 + countDecimalDigits(byteLength); // "[Buffer:N]"
+    }
+    return null;
+  }
+
+  private estimateArrayBytes(
+    items: readonly unknown[],
+    depth: number,
+    budget: number,
+    seen: WeakSet<object> | null,
+  ): number {
+    let total = 2; // "[]"
+    let activeSeen = seen;
+    const limit = Math.min(items.length, this.MAX_ESTIMATION_ARRAY_ITEMS);
+    for (let i = 0; i < limit; i++) {
+      if (i > 0) total += 1; // ","
+      const item = ownDataValue(items, i);
+      if (item === undefined) {
+        total += 4; // JSON serializes undefined array elements as null
+      } else {
+        if (activeSeen === null && item !== null && typeof item === 'object') {
+          activeSeen = new WeakSet<object>();
+          activeSeen.add(items);
+        }
+        total += this.estimateValueBytes(item, depth + 1, budget - total, activeSeen);
+      }
+      if (total >= budget) {
+        return budget;
+      }
+    }
+    if (items.length > this.MAX_ESTIMATION_ARRAY_ITEMS) {
+      total += 15 + countDecimalDigits(items.length - this.MAX_ESTIMATION_ARRAY_ITEMS);
+    }
+    return Math.min(total, budget);
+  }
+
+  private estimateObjectBytes(
+    obj: Record<string, unknown>,
+    depth: number,
+    budget: number,
+    seen: WeakSet<object> | null,
+  ): number {
+    let total = 2; // "{}"
+    let count = 0;
+    let activeSeen = seen;
+    for (const key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+        continue;
+      }
+      if (count >= this.MAX_ESTIMATION_OBJECT_KEYS) {
+        total += OBJECT_TRUNCATED_KEYS_ESTIMATE_BYTES;
+        break;
+      }
+      const nestedValue = ownDataValue(obj, key);
+      if (nestedValue === undefined) {
+        count++;
+        continue;
+      }
+      if (total > 2) total += 1; // comma after at least one emitted property
+      total += 3 + measureUtf8PrefixBytes(key, budget - total, true); // '"key":'
+      if (activeSeen === null && nestedValue !== null && typeof nestedValue === 'object') {
+        activeSeen = new WeakSet<object>();
+        activeSeen.add(obj);
+      }
+      total += this.estimateValueBytes(nestedValue, depth + 1, budget - total, activeSeen);
+      count++;
+      if (total >= budget) {
+        return budget;
+      }
+    }
+    return Math.min(total, budget);
+  }
+
+  private estimateValueBytes(
+    value: unknown,
+    depth: number,
+    budget: number,
+    seen: WeakSet<object> | null,
+  ): number {
+    if (budget <= 0) {
+      return 0;
     }
 
-    if (Buffer.isBuffer(value)) {
-      return `[Buffer:${value.byteLength}]`;
+    const primitiveBytes = this.estimatePrimitiveBytes(value);
+    if (primitiveBytes !== null) {
+      return Math.min(primitiveBytes, budget);
+    }
+
+    const obj = value as object;
+    const specialBytes = this.estimateSpecialObjectBytes(obj);
+    if (specialBytes !== null) {
+      return Math.min(specialBytes, budget);
     }
 
     if (depth >= this.MAX_ESTIMATION_DEPTH) {
-      if (Array.isArray(value)) {
-        return `[Array:${value.length}]`;
-      }
-      return '[Object]';
+      const markerBytes = Array.isArray(obj) ? 10 + countDecimalDigits(obj.length) : 10;
+      return Math.min(markerBytes, budget);
     }
 
-    if (Array.isArray(value)) {
-      const limited = value
-        .slice(0, this.MAX_ESTIMATION_ARRAY_ITEMS)
-        .map((item) => this.normalizeForSizeEstimate(item, depth + 1, seen));
-      if (value.length > this.MAX_ESTIMATION_ARRAY_ITEMS) {
-        limited.push(`[truncated:${value.length - this.MAX_ESTIMATION_ARRAY_ITEMS}]`);
-      }
-      return limited;
-    }
-
-    if (valueType === 'object') {
-      /* v8 ignore next 3 */
-      if (!this.isRecord(value)) {
-        return '[Object]';
-      }
-
-      if (seen.has(value)) {
-        return '[Circular]';
-      }
-      seen.add(value);
-
-      const entries = Object.entries(value);
-      const limitedEntries = entries.slice(0, this.MAX_ESTIMATION_OBJECT_KEYS);
-      const out: Record<string, unknown> = {};
-      for (const [key, nestedValue] of limitedEntries) {
-        out[key] = this.normalizeForSizeEstimate(nestedValue, depth + 1, seen);
-      }
-      if (entries.length > this.MAX_ESTIMATION_OBJECT_KEYS) {
-        out.__truncatedKeys = entries.length - this.MAX_ESTIMATION_OBJECT_KEYS;
-      }
-      return out;
-    }
-
-    /* v8 ignore next */
-    return String(value);
+    // Track only the current path. Sibling properties can legitimately
+    // reference the same value, which is serialized once per occurrence.
+    if (seen?.has(obj)) return Math.min(12, budget);
+    seen?.add(obj);
+    const size = Array.isArray(obj)
+      ? this.estimateArrayBytes(obj, depth, budget, seen)
+      : this.estimateObjectBytes(obj as Record<string, unknown>, depth, budget, seen);
+    seen?.delete(obj);
+    return size;
   }
 
   private estimateTokens(bytes: number): number {
@@ -460,25 +601,17 @@ export class TokenBudgetManager {
       return;
     }
 
-    const snapshot = this.toolCallHistory.toArray();
-    let staleCount = 0;
-    while (staleCount < snapshot.length) {
-      const candidate = snapshot[staleCount];
-      if (!candidate || candidate.timestamp > cutoff) {
-        break;
-      }
-      staleCount++;
-    }
-
     let prunedTokens = 0;
-    for (let i = 0; i < staleCount; i++) {
+    let head = this.toolCallHistory.peek();
+    while (head !== undefined && head.timestamp <= cutoff) {
       const evicted = this.toolCallHistory.shift();
       if (evicted) {
         prunedTokens += evicted.estimatedTokens;
       }
+      head = this.toolCallHistory.peek();
     }
     this.currentUsage -= prunedTokens;
-    this.headTimestamp = snapshot[staleCount]?.timestamp ?? null;
+    this.headTimestamp = head?.timestamp ?? null;
   }
 
   /**
@@ -515,7 +648,7 @@ export class TokenBudgetManager {
       .map(([tool, tokens]) => ({
         tool,
         tokens,
-        percentage: Math.round((tokens / this.currentUsage) * 100),
+        percentage: this.currentUsage > 0 ? Math.round((tokens / this.currentUsage) * 100) : 0,
       }))
       .toSorted((a, b) => b.tokens - a.tokens)
       .slice(0, 10);

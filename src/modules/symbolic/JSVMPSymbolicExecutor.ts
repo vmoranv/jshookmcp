@@ -69,9 +69,15 @@ export interface JSVMPSymbolicExecutorResult {
   warnings: string[];
 }
 
+/** Maximum inline symbolic expression length before allocating an SSA temporary symbol. */
+const MAX_SYMBOLIC_EXPRESSION_LENGTH = 96;
+
 export class JSVMPSymbolicExecutor extends SymbolicExecutor {
+  private ssaCounter = 0;
+
   async executeJSVMP(options: JSVMPSymbolicExecutorOptions): Promise<JSVMPSymbolicExecutorResult> {
     const startTime = Date.now();
+    this.ssaCounter = 0;
     const {
       instructions,
       vmType = 'custom',
@@ -315,138 +321,131 @@ export class JSVMPSymbolicExecutor extends SymbolicExecutor {
     return state.stack.pop()!;
   }
 
+  /**
+   * Build a symbolic result for a VM arithmetic/logical operation, compacting
+   * oversized nested expressions into fresh SSA temporary variables (`ssa_<n>`)
+   * so loops containing `DUP` + binary ops cannot trigger O(2^S) string blowup.
+   *
+   * @param state - Active VM symbolic state whose stack receives the result.
+   * @param valueType - Symbolic domain type (`'number'` or `'boolean'`).
+   * @param rawExpression - Uncompacted symbolic expression for this step.
+   */
+  private pushComputedSymbolicValue(
+    state: SymbolicState,
+    valueType: 'number' | 'boolean',
+    rawExpression: string,
+  ): void {
+    const symbolName =
+      rawExpression.length > MAX_SYMBOLIC_EXPRESSION_LENGTH
+        ? `ssa_${++this.ssaCounter}`
+        : rawExpression;
+    const result = this.createSymbolicValue(valueType, symbolName);
+    this.addConstraint(result, 'custom', `${result.name} = ${rawExpression}`, '');
+    state.stack.push(result);
+  }
+
   private executeAdd(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'ADD');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('number', `${a.name} + ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} + ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'number', `${a.name} + ${b.name}`);
   }
 
   private executeSub(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'SUB');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('number', `${a.name} - ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} - ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'number', `${a.name} - ${b.name}`);
   }
 
   private executeMul(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'MUL');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('number', `${a.name} * ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} * ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'number', `${a.name} * ${b.name}`);
   }
 
   private executeDiv(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'DIV');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('number', `${a.name} / ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} / ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'number', `${a.name} / ${b.name}`);
   }
 
   private executeMod(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'MOD');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('number', `${a.name} % ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} % ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'number', `${a.name} % ${b.name}`);
   }
 
   private executeAnd(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'AND');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} && ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} && ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} && ${b.name}`);
   }
 
   private executeOr(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'OR');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} || ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} || ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} || ${b.name}`);
   }
 
   private executeNot(state: SymbolicState): void {
     const a = this.popUnaryOperand(state, 'NOT');
     if (!a) return;
-    const result = this.createSymbolicValue('boolean', `!${a.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = !${a.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `!${a.name}`);
   }
 
   private executeXor(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'XOR');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} ^ ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} ^ ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} ^ ${b.name}`);
   }
 
   private executeEq(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'EQ');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} === ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} === ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} === ${b.name}`);
   }
 
   private executeNe(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'NE');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} !== ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} !== ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} !== ${b.name}`);
   }
 
   private executeLt(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'LT');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} < ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} < ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} < ${b.name}`);
   }
 
   private executeLe(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'LE');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} <= ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} <= ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} <= ${b.name}`);
   }
 
   private executeGt(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'GT');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} > ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} > ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} > ${b.name}`);
   }
 
   private executeGe(state: SymbolicState): void {
     const operands = this.popBinaryOperands(state, 'GE');
     if (!operands) return;
     const { a, b } = operands;
-    const result = this.createSymbolicValue('boolean', `${a.name} >= ${b.name}`);
-    this.addConstraint(result, 'custom', `${result.name} = ${a.name} >= ${b.name}`, '');
-    state.stack.push(result);
+    this.pushComputedSymbolicValue(state, 'boolean', `${a.name} >= ${b.name}`);
   }
 
   private executeJnz(state: SymbolicState, target: number): void {
@@ -542,7 +541,18 @@ export class JSVMPSymbolicExecutor extends SymbolicExecutor {
     return constraints;
   }
 
+  /**
+   * Compute execution confidence as trace coverage ratio, guarded against
+   * empty instruction lists to prevent `0 / 0 = NaN`.
+   *
+   * @param trace - Recorded symbolic states.
+   * @param instructions - Parsed JSVMP instruction list.
+   * @returns Confidence ratio clamped to `[0, 1]`.
+   */
   private calculateConfidence(trace: SymbolicState[], instructions: JSVMPInstruction[]): number {
+    if (instructions.length === 0) {
+      return 0;
+    }
     const coverage = trace.length / instructions.length;
     return Math.min(coverage, 1.0);
   }

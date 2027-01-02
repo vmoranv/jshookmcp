@@ -20,7 +20,7 @@ export const binaryInstrumentTools: Tool[] = [
   tool('frida_attach', (t) =>
     t
       .desc(
-        'Attach Frida to a target and open a session. Defaults to the local device; pass device+host for USB/remote devices. On Android the frida process name is the App Label (not the package name) — use frida_list_processes and attach by pid to avoid name mismatches.',
+        'Attach Frida to a target process and open a session. Defaults to local; pass device+host/id for USB/remote/id devices. On Android use frida_list_processes and attach by pid (App Label differs from package name).',
       )
       .string('target', 'Process name, PID, or binary path to attach to (omit when pid is given)')
       .enum(
@@ -29,6 +29,7 @@ export const binaryInstrumentTools: Tool[] = [
         'Frida device: local (default) / usb (-U) / remote (-H host) / id (-D id)',
       )
       .string('host', 'Device host:port when device=remote, e.g. 192.168.1.11:27042')
+      .string('id', 'Device id when device=id (-D id)')
       .number(
         'pid',
         'Attach by process id — bypasses App Label name mismatches on Android devices',
@@ -46,7 +47,8 @@ export const binaryInstrumentTools: Tool[] = [
         ['local', 'usb', 'remote', 'id'],
         'Frida device: local (default) / usb (-U) / remote (-H host) / id (-D id)',
       )
-      .string('host', 'Device host:port when device=remote, e.g. 192.168.1.11:27042'),
+      .string('host', 'Device host:port when device=remote, e.g. 192.168.1.11:27042')
+      .string('id', 'Device id when device=id (see frida_list_devices)'),
   ),
   tool('frida_enumerate_modules', (t) =>
     t
@@ -199,6 +201,7 @@ export const binaryInstrumentTools: Tool[] = [
         'Frida device: local (default) / usb (-U) / remote (-H host) / id (-D id)',
       )
       .string('host', 'Device host:port when device=remote, e.g. 192.168.1.11:27042')
+      .string('id', 'Device id when device=id (see frida_list_devices)')
       .query(),
   ),
   tool('frida_dex_dump', (t) =>
@@ -215,6 +218,7 @@ export const binaryInstrumentTools: Tool[] = [
         'Device to dump from: local (no flag) / usb (-U) / remote (-H host) / id (-D id). Overrides the usb boolean when provided.',
       )
       .string('host', 'Device host:port when device=remote, e.g. 192.168.1.11:27042')
+      .string('id', 'Device id when device=id (see frida_list_devices)')
       .boolean('usb', 'Use USB device mode (-U). Ignored when device is provided.', {
         default: true,
       })
@@ -538,6 +542,11 @@ export const binaryInstrumentTools: Tool[] = [
       .desc('Call a JNI function in a running Unidbg emulator session.')
       .string('sessionId', 'Session id from unidbg_launch')
       .string('functionName', 'JNI function name to call')
+      .prop('args', {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Optional named arguments object forwarded to the JNI function',
+      })
       .required('sessionId', 'functionName'),
   ),
   tool('unidbg_trace', (t) =>

@@ -8,6 +8,22 @@ import {
   buildBabylonSceneTreeDumpPayload,
   buildBabylonHitTestPayload,
 } from '@server/domains/canvas/adapters/babylon-adapter';
+import {
+  buildCocosHitTestPayload,
+  buildCocosSceneTreeDumpPayload,
+} from '@server/domains/canvas/adapters/cocos-adapter';
+import {
+  buildPhaserHitTestPayload,
+  buildPhaserSceneTreeDumpPayload,
+} from '@server/domains/canvas/adapters/phaser-adapter';
+import {
+  buildPixiHitTestPayload,
+  buildPixiSceneTreeDumpPayload,
+} from '@server/domains/canvas/adapters/pixi-adapter';
+import {
+  buildThreeHitTestPayload,
+  buildThreeSceneTreeDumpPayload,
+} from '@server/domains/canvas/adapters/three-adapter';
 
 function executePayload(script: string, mockWindow: Record<string, unknown>): unknown {
   const mockDocument = {
@@ -204,5 +220,209 @@ describe('babylon directDescendantsOnly — acyclic output unchanged', () => {
       windowWith(sceneWith(root)),
     ) as { candidates: unknown[] };
     expect(pick.candidates.length).toBeLessThan(200);
+  });
+
+  it('terminates cyclic Cocos, Pixi, Phaser, and Three scene graphs and avoids 0/0 NaN on zero-size canvases', () => {
+    const cocosRoot: Record<string, unknown> = {
+      uuid: 'c-root',
+      name: 'CocosRoot',
+      active: true,
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      children: [],
+      parent: null,
+      getBoundingBoxToWorld: () => ({ x: 0, y: 0, width: 100, height: 100 }),
+    };
+    const cocosChild: Record<string, unknown> = {
+      uuid: 'c-child',
+      name: 'CocosChild',
+      active: true,
+      x: 10,
+      y: 10,
+      width: 40,
+      height: 40,
+      children: [cocosRoot],
+      parent: cocosRoot,
+      getBoundingBoxToWorld: () => ({ x: 10, y: 10, width: 40, height: 40 }),
+    };
+    (cocosRoot['children'] as unknown[]).push(cocosChild);
+    cocosRoot['parent'] = cocosChild;
+
+    const cocosWin = {
+      devicePixelRatio: 1,
+      cc: {
+        ENGINE_VERSION: '3.8.0',
+        Scene: function SceneStub() {},
+        director: { getScene: () => cocosRoot },
+      },
+    };
+    const cocosDump = executePayload(
+      buildCocosSceneTreeDumpPayload({ maxDepth: 40 }),
+      cocosWin,
+    ) as { totalNodes: number };
+    expect(cocosDump.totalNodes).toBe(2);
+    const cocosPick = executePayload(buildCocosHitTestPayload({ x: 20, y: 20 }), cocosWin) as {
+      candidates: unknown[];
+    };
+    expect(cocosPick.candidates.length).toBeLessThanOrEqual(2);
+
+    const pixiStage: Record<string, unknown> = {
+      uid: 1,
+      name: 'Stage',
+      visible: true,
+      alpha: 1,
+      children: [],
+      parent: null,
+      getBounds: () => ({ x: 0, y: 0, width: 200, height: 200 }),
+    };
+    const pixiChild: Record<string, unknown> = {
+      uid: 2,
+      name: 'Sprite',
+      visible: true,
+      interactive: true,
+      alpha: 1,
+      children: [pixiStage],
+      parent: pixiStage,
+      getBounds: () => ({ x: 10, y: 10, width: 50, height: 50 }),
+    };
+    (pixiStage['children'] as unknown[]).push(pixiChild);
+    pixiStage['parent'] = pixiChild;
+    const pixiWin = {
+      devicePixelRatio: 1,
+      PIXI: { VERSION: '7.4.0' },
+      __pixiApp: { stage: pixiStage },
+    };
+    const pixiDump = executePayload(buildPixiSceneTreeDumpPayload({ maxDepth: 40 }), pixiWin) as {
+      totalNodes: number;
+    };
+    expect(pixiDump.totalNodes).toBe(2);
+    const pixiPick = executePayload(buildPixiHitTestPayload({ x: 20, y: 20 }), pixiWin) as {
+      candidates: unknown[];
+    };
+    expect(pixiPick.candidates.length).toBeLessThanOrEqual(2);
+
+    const phaserA: Record<string, unknown> = {
+      id: 'p-a',
+      name: 'ContainerA',
+      type: 'Container',
+      visible: true,
+      alpha: 1,
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      list: [],
+      parent: null,
+      getBounds: () => ({ x: 0, y: 0, width: 100, height: 100 }),
+    };
+    const phaserB: Record<string, unknown> = {
+      id: 'p-b',
+      name: 'SpriteB',
+      type: 'Sprite',
+      visible: true,
+      alpha: 1,
+      x: 5,
+      y: 5,
+      width: 40,
+      height: 40,
+      list: [phaserA],
+      parent: phaserA,
+      getBounds: () => ({ x: 5, y: 5, width: 40, height: 40 }),
+    };
+    (phaserA['list'] as unknown[]).push(phaserB);
+    phaserA['parent'] = phaserB;
+    const zeroCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    };
+    const phaserWin = {
+      devicePixelRatio: 1,
+      Phaser: {
+        VERSION: '3.70.0',
+        GAMES: [
+          {
+            canvas: zeroCanvas,
+            scale: { width: 0, height: 0 },
+            scene: {
+              scenes: [{ sys: { settings: { status: 3, key: 'Main' }, displayList: phaserA } }],
+            },
+          },
+        ],
+      },
+    };
+    const phaserDump = executePayload(
+      buildPhaserSceneTreeDumpPayload({ maxDepth: 40 }),
+      phaserWin,
+    ) as { totalNodes: number };
+    expect(phaserDump.totalNodes).toBe(2);
+    const phaserPick = executePayload(buildPhaserHitTestPayload({ x: 10, y: 10 }), phaserWin) as {
+      candidates: unknown[];
+    };
+    expect(phaserPick.candidates.length).toBeLessThanOrEqual(2);
+
+    const threeRoot: Record<string, unknown> = {
+      isScene: true,
+      uuid: 't-root',
+      type: 'Scene',
+      name: 'Scene',
+      visible: true,
+      children: [],
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+    };
+    const threeChild: Record<string, unknown> = {
+      uuid: 't-child',
+      type: 'Mesh',
+      name: 'Box',
+      visible: true,
+      children: [threeRoot],
+      position: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+    };
+    (threeRoot['children'] as unknown[]).push(threeChild);
+    const threeWin = {
+      devicePixelRatio: 1,
+      THREE: {
+        REVISION: '160',
+        Vector3: class {
+          x = 0;
+          y = 0;
+          z = 0;
+        },
+        Quaternion: class {
+          w = 1;
+        },
+        Euler: class {
+          x = 0;
+          y = 0;
+          z = 0;
+          setFromQuaternion(): this {
+            return this;
+          }
+        },
+        Raycaster: class {
+          setFromCamera(): void {}
+          intersectObjects(): [] {
+            return [];
+          }
+        },
+      },
+      scene: threeRoot,
+    };
+    const threeDump = executePayload(
+      buildThreeSceneTreeDumpPayload({ maxDepth: 40 }),
+      threeWin,
+    ) as { totalNodes: number };
+    expect(threeDump.totalNodes).toBe(2);
+    const threePick = executePayload(buildThreeHitTestPayload({ x: 0, y: 0 }), threeWin) as {
+      candidates: unknown[];
+    };
+    expect(Array.isArray(threePick.candidates)).toBe(true);
   });
 });

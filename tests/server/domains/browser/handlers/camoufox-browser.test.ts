@@ -41,6 +41,7 @@ import { CamoufoxBrowserHandlers } from '@server/domains/browser/handlers/camouf
 
 interface CamoufoxServerLaunchResponse {
   success: boolean;
+  config?: { headless: boolean };
   error?: string;
   hint?: string;
   wsEndpoint?: string;
@@ -94,8 +95,17 @@ describe('CamoufoxBrowserHandlers', () => {
 
         expect(body.success).toBe(true);
         expect(body.wsEndpoint).toBe('ws://localhost:9222');
+        expect(body.config?.headless).toBe(true);
         expect(body.message).toContain('Camoufox server launched');
         expect(deps.setCamoufoxManager).toHaveBeenCalledOnce();
+      });
+
+      it('respects an explicit headless override for the server', async () => {
+        handlers = new CamoufoxBrowserHandlers(makeDeps());
+        const body = parseJson<CamoufoxServerLaunchResponse>(
+          await handlers.handleCamoufoxServerLaunch({ headless: false }),
+        );
+        expect(body.config?.headless).toBe(false);
       });
 
       it('passes port and ws_path parameters', async () => {

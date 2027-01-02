@@ -83,6 +83,33 @@ export interface PageScreenshotResponse extends CommonSuccessResponse {
   size: number;
   selector?: string;
   driver?: string;
+  tab?: {
+    driver: string;
+    pageId: string | null;
+    index: number | null;
+    url: string | null;
+    title: string | null;
+    aliases: Array<{ alias: string; pageId: string; index: number | null; stale: boolean }>;
+    staleAliases: string[];
+  } | null;
+  capture?: {
+    mode: 'viewport' | 'fullPage' | 'clip' | 'element' | 'batch';
+    format: 'png' | 'jpeg';
+    quality: number | null;
+    fullPage: boolean;
+    selector: string | null;
+    clip: { x: number; y: number; width: number; height: number } | null;
+    viewport: {
+      width: number;
+      height: number;
+      deviceScaleFactor?: number;
+      isMobile?: boolean;
+      hasTouch?: boolean;
+    } | null;
+    size: number;
+    pathRewritten: boolean;
+    capturedAt: string;
+  };
   mode?: 'single' | 'batch';
   total?: number;
   succeeded?: number;

@@ -55,9 +55,44 @@ export function validateToolArgsAgainstSchema(
   return runParse(toolName, compiled, args);
 }
 
-function runParse(toolName: string, validator: z.ZodType, args: Record<string, unknown>) {
+function extractPreservedMeta(args: Record<string, unknown>): Record<string, unknown> | undefined {
+  const rawMeta = args['_meta'];
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    return undefined;
+  }
+  const entries = new Map<string, unknown>();
+  for (const [key, value] of Object.entries(rawMeta as Record<string, unknown>)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (value !== undefined) {
+      entries.set(key, value);
+    }
+  }
+  return entries.size > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function runParse(
+  toolName: string,
+  validator: z.ZodType,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const preservedMeta = extractPreservedMeta(args);
   try {
-    return validator.parse(args) as Record<string, unknown>;
+    const parsed = validator.parse(args) as Record<string, unknown>;
+    if (preservedMeta !== undefined) {
+      const parsedMeta = parsed['_meta'];
+      if (parsedMeta === undefined) {
+        return { ...parsed, _meta: preservedMeta };
+      }
+      if (typeof parsedMeta === 'object' && parsedMeta !== null && !Array.isArray(parsedMeta)) {
+        // A schema that declares `_meta` as a partial object strips undeclared
+        // request metadata; merge the preserved keys back under the parsed ones.
+        return {
+          ...parsed,
+          _meta: { ...preservedMeta, ...(parsedMeta as Record<string, unknown>) },
+        };
+      }
+    }
+    return parsed;
   } catch (error) {
     if (error instanceof ZodError) {
       throw new Error(`Invalid arguments for "${toolName}": ${normalizeMessage(error)}`, {

@@ -402,10 +402,9 @@ describe('PerformanceMonitor', () => {
       toolName: 'performance-trace',
       ext: 'json',
     });
-    expect(writeState.writeFile).toHaveBeenCalledWith(
-      '/tmp/artifact.json',
-      expect.any(String),
-      'utf-8',
+    expect(writeState.writeFile).toHaveBeenCalledWith('/tmp/artifact.json', expect.any(Buffer));
+    expect((writeState.writeFile.mock.calls[0]?.[1] as Buffer | undefined)?.toString('utf-8')).toBe(
+      '{"traceEvents":[{"ph":"B"}]}',
     );
     expect(trace.artifactPath).toBe('tmp/artifact.json');
     expect(trace.eventCount).toBe(1);
@@ -910,10 +909,9 @@ describe('PerformanceMonitor', () => {
       toolName: 'performance-trace',
       ext: 'json',
     });
-    expect(writeState.writeFile).toHaveBeenCalledWith(
-      '/tmp/artifact.json',
-      expect.any(String),
-      'utf-8',
+    expect(writeState.writeFile).toHaveBeenCalledWith('/tmp/artifact.json', expect.any(Buffer));
+    expect((writeState.writeFile.mock.calls[0]?.[1] as Buffer | undefined)?.toString('utf-8')).toBe(
+      '{"traceEvents":[{"ph":"A"},{"ph":"B"},{"ph":"C"}]}',
     );
     expect(result.artifactPath).toBe('tmp/artifact.json');
     expect(result.eventCount).toBe(3);
@@ -1198,5 +1196,50 @@ describe('PerformanceMonitor', () => {
     expect(() => collectTopHeapAllocations({}, 2.5)).toThrow(RangeError);
     expect(() => collectTopHeapAllocations({}, -1)).toThrow(RangeError);
     expect(collectTopHeapAllocations({}, 0)).toEqual({ sampleCount: 0, topAllocations: [] });
+  });
+
+  it('writes trace Buffer directly without UTF-8 string conversion or copying Uint8Array views', async () => {
+    const { session } = createSession();
+    const { collector, page } = createCollector(session);
+    const payload = new TextEncoder().encode('{"traceEvents":[{"ph":"X"},{"ph":"E"}]}');
+    // Wrap a sliced Uint8Array with non-zero byteOffset to verify zero-copy Buffer.from view.
+    const backing = new Uint8Array(payload.byteLength + 8);
+    backing.set(payload, 4);
+    const sliceView = backing.subarray(4, 4 + payload.byteLength);
+    page.tracing.stop.mockResolvedValue(sliceView as unknown as Buffer<ArrayBuffer>);
+
+    const toStringSpy = vi.spyOn(Buffer.prototype, 'toString');
+    const monitor = new PerformanceMonitor(collector as any);
+
+    await monitor.startTracing();
+    const result = await monitor.stopTracing();
+
+    expect(toStringSpy).not.toHaveBeenCalled();
+    expect(writeState.writeFile).toHaveBeenCalledTimes(1);
+    const writtenBuf = writeState.writeFile.mock.calls[0]?.[1] as Buffer;
+    expect(Buffer.isBuffer(writtenBuf)).toBe(true);
+    expect(writtenBuf.buffer).toBe(backing.buffer);
+    expect(writtenBuf.byteOffset).toBe(4);
+    expect(writtenBuf.byteLength).toBe(payload.byteLength);
+    expect(result.eventCount).toBe(2);
+    expect(result.sizeBytes).toBe(payload.byteLength);
+  });
+
+  it('avoids Buffer.toString during gzip trace export', async () => {
+    const { session } = createSession();
+    const { collector, page } = createCollector(session);
+    const raw = Buffer.from('{"traceEvents":[{"ph":"B"}]}');
+    page.tracing.stop.mockResolvedValue(raw);
+
+    const toStringSpy = vi.spyOn(Buffer.prototype, 'toString');
+    const monitor = new PerformanceMonitor(collector as any);
+    const gzPath = join(tmpdir(), 'jshook-perf-zero-copy-gzip.gz');
+
+    await monitor.startTracing();
+    const result = await monitor.stopTracing({ artifactPath: gzPath });
+
+    expect(toStringSpy).not.toHaveBeenCalled();
+    expect(result.compressed).toBe(true);
+    expect(gunzipSync(readFileSync(gzPath)).toString('utf8')).toBe('{"traceEvents":[{"ph":"B"}]}');
   });
 });

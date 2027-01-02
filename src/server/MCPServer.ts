@@ -13,7 +13,11 @@ import { ElicitationBridge } from '@server/ElicitationBridge';
 import type { ToolProfile } from '@server/ToolCatalog';
 import { ToolExecutionRouter } from '@server/ToolExecutionRouter';
 import { ToolCallContextGuard } from '@server/ToolCallContextGuard';
-import { ToolCircuitBreaker } from '@server/security/ToolCircuitBreaker';
+import {
+  DEFAULT_CIRCUIT_BREAKER_SESSION,
+  ToolCircuitBreaker,
+} from '@server/security/ToolCircuitBreaker';
+import { wireDispatchHandlers } from '@server/activation/toolDispatchWiring';
 import { TaskManager } from '@server/tasks/TaskManager';
 import { TaskStoreAdapter } from '@server/tasks/TaskStoreAdapter';
 import { LargeDataOffloader } from '@server/ToolResponseOffloader';
@@ -174,6 +178,7 @@ export class MCPServer implements MCPServerContext {
    * blocker.
    */
   skillsSourcePromise: Promise<LoadedJshookSkills | null>;
+  resolvedSkillsSource: LoadedJshookSkills | null = null;
   /**
    * Ordered, replayable tool-call trace recorder (P2 — A²E-style action-layer
    * audit). Buffers tool:called events per session; the offline analyzer
@@ -330,7 +335,10 @@ export class MCPServer implements MCPServerContext {
     this.initExecutionPipeline(config);
     this.initMcpServerShell(config);
     // Fire the async skills read now; start() awaits it before connecting.
-    this.skillsSourcePromise = loadJshookSkillsWithSource();
+    this.skillsSourcePromise = loadJshookSkillsWithSource().then((loaded) => {
+      this.resolvedSkillsSource = loaded;
+      return loaded;
+    });
     this.initObservabilityForwarding();
     this.initRuntimeInstances(config, runtimeOptions);
     this.initEventSubscriptions();
@@ -422,6 +430,7 @@ export class MCPServer implements MCPServerContext {
 
     // Context guard: lazily resolves TabRegistry from browser handlers (loaded on demand)
     this.contextGuard = new ToolCallContextGuard(() => {
+      if (!this.enabledDomains.has('browser')) return null;
       const bh = this.handlerDeps.browserHandlers as { getTabRegistry?: () => unknown } | undefined;
       if (bh && typeof bh.getTabRegistry === 'function') {
         return bh.getTabRegistry() as {
@@ -492,8 +501,17 @@ export class MCPServer implements MCPServerContext {
       this.mcpLog.enableFileLogging(configuredLogDir);
     }
 
-    // Circuit breaker: deactivate blocked tools so the model won't attempt them
-    this.circuitBreaker.onChange((event, toolName) => {
+    // Circuit breaker: deactivate blocked tools only for the single-client default
+    // session. Explicit per-session trips (HTTP / /mcp/v2) stay isolated in
+    // ToolCircuitBreaker and are enforced per session in MCPServer.execution.ts so
+    // one failing client cannot strip global router handlers for sibling sessions.
+    this.circuitBreaker.onChange((event, toolName, sessionId) => {
+      if (sessionId !== DEFAULT_CIRCUIT_BREAKER_SESSION) {
+        logger.info(
+          `CircuitBreaker: isolated session ${event} "${toolName}" (global handlers preserved)`,
+        );
+        return;
+      }
       if (event === 'opened') {
         this.circuitBreakerDeactivate(toolName);
       } else {
@@ -737,6 +755,10 @@ export class MCPServer implements MCPServerContext {
     return executeToolWithTrackingImpl(this, name, args);
   }
 
+  public async ensureDomainLoaded(domainName: string): Promise<unknown> {
+    return ensureDomainLoaded(domainName, this.eventBus);
+  }
+
   // ── Lifecycle ──
 
   enterDegradedMode(reason: string): void {
@@ -797,9 +819,20 @@ export class MCPServer implements MCPServerContext {
     }
 
     this.circuitBrokenTools.delete(toolName);
-    const registration = this.registerSingleTool(toolDef);
-    this.activatedRegisteredTools.set(toolName, registration);
+    if (!this.router.has(toolName)) {
+      wireDispatchHandlers(this, [toolName]);
+    }
+    let registration = this.activatedRegisteredTools.get(toolName);
+    if (!registration) {
+      registration = this.registerSingleTool(toolDef);
+      this.activatedRegisteredTools.set(toolName, registration);
+    }
     this.activatedToolNames.add(toolName);
+
+    const extRecord = this.extensionToolsByName.get(toolName);
+    if (extRecord) {
+      extRecord.registeredTool = registration;
+    }
 
     if (this.clientSupportsListChanged) {
       void this.server.sendToolListChanged();
@@ -813,6 +846,7 @@ export class MCPServer implements MCPServerContext {
     // loadJshookSkills never rejects (disabled/missing dir resolve to null), so
     // a skills failure cannot block startup.
     const skillsSource = await this.skillsSourcePromise;
+    this.resolvedSkillsSource = skillsSource;
     if (skillsSource) {
       attachJshookSkills(this.server, skillsSource.catalog);
     }

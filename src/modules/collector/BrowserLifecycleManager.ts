@@ -39,6 +39,7 @@ export class BrowserLifecycleManager {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private closePromise: Promise<void> | null = null;
   private readonly idleTimeoutMs: number;
+  private activeLeases = 0;
 
   private static readonly BROWSER_CLOSE_TIMEOUT_MS = 5000;
 
@@ -57,7 +58,33 @@ export class BrowserLifecycleManager {
 
   /** Mark browser activity and move the idle reclamation deadline. */
   touch(): void {
-    if (!this.browser || this.idleTimeoutMs <= 0 || this.closePromise) return;
+    if (!this.browser || this.idleTimeoutMs <= 0 || this.closePromise || this.activeLeases > 0)
+      return;
+    this.scheduleIdleTimer();
+  }
+
+  /**
+   * Pin the browser for the duration of an in-flight operation so the idle
+   * timer cannot reclaim it mid-flight. The returned release function must be
+   * invoked exactly once (typically in a `finally` block).
+   */
+  acquireActivityLease(): () => void {
+    this.activeLeases += 1;
+    if (this.browser && this.idleTimeoutMs > 0 && !this.closePromise) {
+      this.clearIdleTimer();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.activeLeases = Math.max(0, this.activeLeases - 1);
+      if (this.activeLeases === 0) {
+        this.touch();
+      }
+    };
+  }
+
+  private scheduleIdleTimer(): void {
     this.clearIdleTimer();
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -73,7 +100,7 @@ export class BrowserLifecycleManager {
   }
 
   private async closeIdleBrowser(): Promise<void> {
-    if (!this.browser || this.closePromise) return;
+    if (!this.browser || this.closePromise || this.activeLeases > 0) return;
     const attached = this.connectedToExistingBrowser;
     logger.info(
       `[browser] idle for ${this.idleTimeoutMs}ms; ${attached ? 'disconnecting attached browser' : 'closing launched browser'}`,

@@ -131,7 +131,80 @@ export class BrowserControlHandlers {
   }
 
   private getCurrentSessionId(): string | null {
-    return this.deps.sessionCoordinator?.getCurrentSessionId() ?? null;
+    const coordinator = this.deps.sessionCoordinator as
+      | { getCurrentSessionId?: () => string | null | undefined }
+      | undefined;
+    return typeof coordinator?.getCurrentSessionId === 'function'
+      ? (coordinator.getCurrentSessionId() ?? null)
+      : null;
+  }
+
+  /**
+   * Return the tab context that should accompany browser state responses.
+   * TabRegistry is session-scoped, so this is deliberately resolved for every
+   * call instead of being cached on the handler instance. Older registry mocks
+   * and degraded startup paths only expose getContextMeta, which remains a
+   * valid compact fallback.
+   */
+  private getCurrentTabSnapshot(): {
+    pageId: string | null;
+    index: number | null;
+    url: string | null;
+    title: string | null;
+    aliases: unknown[];
+    staleAliases: string[];
+  } {
+    const registry = this.deps.getTabRegistry();
+    const withSnapshot = registry as unknown as {
+      getCurrentTabInfo?: (driver: 'chrome' | 'camoufox') => {
+        currentPageId?: string | null;
+        currentIndex?: number | null;
+        url?: string | null;
+        title?: string | null;
+        aliases?: unknown[];
+        staleAliases?: string[];
+      };
+    };
+
+    try {
+      if (typeof withSnapshot.getCurrentTabInfo === 'function') {
+        const info = withSnapshot.getCurrentTabInfo(this.deps.getActiveDriver());
+        return {
+          pageId: info.currentPageId ?? null,
+          index: info.currentIndex ?? null,
+          url: info.url ?? null,
+          title: info.title ?? null,
+          aliases: info.aliases ?? [],
+          staleAliases: info.staleAliases ?? [],
+        };
+      }
+
+      const meta = registry.getContextMeta();
+      return {
+        pageId: meta.pageId ?? null,
+        index: meta.tabIndex ?? null,
+        url: meta.url ?? null,
+        title: meta.title ?? null,
+        aliases: [],
+        staleAliases: [],
+      };
+    } catch (error) {
+      logger.debug(
+        `[browser_status] Failed to read current tab context: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return { pageId: null, index: null, url: null, title: null, aliases: [], staleAliases: [] };
+    }
+  }
+
+  private getSelectedPageIndex(): number | null {
+    try {
+      return this.deps.collector.getSelectedPageHandle()?.index ?? null;
+    } catch (error) {
+      logger.debug(
+        `[browser] Failed to read selected page handle: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
   }
 
   /**
@@ -453,16 +526,67 @@ export class BrowserControlHandlers {
   async handleBrowserStatus(_args: Record<string, unknown>): Promise<ToolResponse> {
     try {
       const status = await this.deps.collector.getStatus();
+      const currentTab = this.getCurrentTabSnapshot();
+      const attachedTarget = this.deps.collector.getAttachedTargetInfo();
+      const browserPid = this.deps.collector.getChromePid();
+      const sessionId = this.getCurrentSessionId();
+      const coordinator = this.deps.sessionCoordinator as
+        | {
+            getBrowserLease?: (id: string | null) => unknown;
+            getQueueStats?: () => unknown;
+          }
+        | undefined;
+      const lease =
+        typeof coordinator?.getBrowserLease === 'function'
+          ? coordinator.getBrowserLease(sessionId)
+          : undefined;
+      const statusRecord = status as Record<string, unknown>;
+      const connected =
+        typeof statusRecord.connected === 'boolean'
+          ? statusRecord.connected
+          : typeof statusRecord.running === 'boolean'
+            ? statusRecord.running
+            : null;
+
       return R.ok()
         .merge({
           driver: 'chrome',
           ...status,
-          scheduler: this.deps.sessionCoordinator?.getQueueStats(),
-          fleet: this.deps.fleetRouter?.getStats(),
+          state: connected === null ? 'unknown' : connected ? 'ready' : 'disconnected',
+          stateCheckedAt: new Date().toISOString(),
+          currentTab,
+          attachedTarget,
+          browserPid,
+          browserLease: lease ?? null,
+          recoverable: connected === false,
+          reconnectHint:
+            connected === false
+              ? 'Call browser_launch or browser_attach to restore a browser connection.'
+              : null,
+          scheduler:
+            typeof coordinator?.getQueueStats === 'function'
+              ? coordinator.getQueueStats()
+              : undefined,
+          fleet:
+            typeof this.deps.fleetRouter?.getStats === 'function'
+              ? this.deps.fleetRouter.getStats()
+              : undefined,
         })
         .json();
     } catch (e) {
-      return R.fail(e).json();
+      return R.fail(e)
+        .set('driver', 'chrome')
+        .set('state', 'unavailable')
+        .set('stateCheckedAt', new Date().toISOString())
+        .set('currentTab', this.getCurrentTabSnapshot())
+        .set('attachedTarget', this.deps.collector.getAttachedTargetInfo())
+        .set('browserPid', this.deps.collector.getChromePid())
+        .set('recoverable', true)
+        .set(
+          'reconnectHint',
+          'Call browser_launch or browser_attach to restore a browser connection.',
+        )
+        .json();
     }
   }
 
@@ -476,6 +600,7 @@ export class BrowserControlHandlers {
       const pages = await this.deps.collector.listPages();
       const registry = this.deps.getTabRegistry();
       await this.syncTabRegistryWithCollectorPages('browser_list_tabs');
+      const currentInfo = registry.getContextMeta();
 
       const enrichedPages = pages.map((page: { index: number; url: string; title: string }) => {
         const tab = registry.getTabByIndex(page.index);
@@ -483,10 +608,25 @@ export class BrowserControlHandlers {
           ...page,
           pageId: tab?.pageId ?? null,
           aliases: tab?.aliases ?? [],
+          isCurrent:
+            (tab?.pageId !== undefined && tab?.pageId === currentInfo.pageId) ||
+            (tab?.pageId === undefined && page.index === currentInfo.tabIndex),
         };
       });
 
-      const currentInfo = registry.getContextMeta();
+      const stalePages =
+        typeof (registry as unknown as { listAllTabs?: () => unknown[] }).listAllTabs === 'function'
+          ? (registry as unknown as { listAllTabs: () => Array<Record<string, unknown>> })
+              .listAllTabs()
+              .filter((tab) => tab.stale === true)
+              .map((tab) => ({
+                pageId: tab.pageId ?? null,
+                index: tab.index ?? null,
+                url: tab.url ?? null,
+                title: tab.title ?? null,
+                aliases: tab.aliases ?? [],
+              }))
+          : [];
 
       return R.ok()
         .merge({
@@ -494,6 +634,8 @@ export class BrowserControlHandlers {
           pages: enrichedPages,
           currentPageId: currentInfo.pageId,
           currentIndex: currentInfo.tabIndex,
+          currentTab: this.getCurrentTabSnapshot(),
+          stalePages,
           autoConnect: this.isAutoConnectRequest(connectRequest),
           manualApprovalMayBeRequired: this.isAutoConnectRequest(connectRequest),
           approvalHint: this.getAutoConnectApprovalHint(connectRequest),
@@ -523,9 +665,17 @@ export class BrowserControlHandlers {
       let effectiveIndex = index;
       if (effectiveIndex === undefined && requestedPageId !== undefined) {
         const tabById = registry.getTabById(requestedPageId);
-        if (!tabById) {
-          return R.fail(`Unknown pageId "${requestedPageId}". Call browser_list_tabs first.`)
+        if (!tabById || tabById.stale) {
+          const reason = tabById?.stale ? 'stale' : 'unknown';
+          return R.fail(
+            `${reason === 'stale' ? 'Stale' : 'Unknown'} pageId "${requestedPageId}". Call browser_list_tabs to refresh the tab list.`,
+          )
             .set('availablePages', registry.listTabs())
+            .set('recoverable', true)
+            .set(
+              'reconnectHint',
+              'Refresh tabs with browser_list_tabs, then retry with a current pageId.',
+            )
             .json();
         }
         effectiveIndex = tabById.index;
@@ -534,10 +684,19 @@ export class BrowserControlHandlers {
       if (effectiveIndex !== undefined) {
         const clearedTarget = await this.deps.clearAttachedTargetContext('browser_select_tab');
         await this.deps.collector.selectPage(effectiveIndex);
-        const pages = await this.deps.collector.listPages();
-        await this.syncTabRegistryWithCollectorPages('browser_select_tab');
-        const selected = pages[effectiveIndex];
+        let selectedPages: Array<{ index: number; url: string; title: string }> = [];
+        try {
+          selectedPages = await this.deps.collector.listPages();
+          await this.syncTabRegistryWithCollectorPages('browser_select_tab');
+        } catch (error) {
+          logger.warn(
+            '[browser_select_tab] Selection succeeded but verification snapshot failed: ' +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        }
+        const selected = selectedPages[effectiveIndex];
         const tab = registry.setCurrentByIndex(effectiveIndex);
+        const selectedHandleIndex = this.getSelectedPageIndex();
         if (tab?.pageId || clearedTarget.detached) {
           this.markMonitoringContextChanged('browser_select_tab');
         }
@@ -548,6 +707,8 @@ export class BrowserControlHandlers {
             url: selected?.url,
             title: selected?.title,
             contextSwitched: true,
+            selectionVerified: selectedHandleIndex === effectiveIndex,
+            currentTab: this.getCurrentTabSnapshot(),
             detachedCdpTarget: clearedTarget.detached,
             detachedCdpTargetId: clearedTarget.targetId,
             monitoringBindingDeferred: Boolean(tab?.pageId),
@@ -576,9 +737,19 @@ export class BrowserControlHandlers {
 
       const clearedTarget = await this.deps.clearAttachedTargetContext('browser_select_tab');
       await this.deps.collector.selectPage(matchIndex);
-      await this.syncTabRegistryWithCollectorPages('browser_select_tab');
-      const selected = pages[matchIndex];
+      let selectedPages: Array<{ index: number; url: string; title: string }> = [];
+      try {
+        selectedPages = await this.deps.collector.listPages();
+        await this.syncTabRegistryWithCollectorPages('browser_select_tab');
+      } catch (error) {
+        logger.warn(
+          '[browser_select_tab] Selection succeeded but verification snapshot failed: ' +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      }
+      const selected = selectedPages[matchIndex] ?? pages[matchIndex];
       const tab = registry.setCurrentByIndex(matchIndex);
+      const selectedHandleIndex = this.getSelectedPageIndex();
       if (tab?.pageId || clearedTarget.detached) {
         this.markMonitoringContextChanged('browser_select_tab');
       }
@@ -589,6 +760,8 @@ export class BrowserControlHandlers {
           url: selected?.url,
           title: selected?.title,
           contextSwitched: true,
+          selectionVerified: selectedHandleIndex === matchIndex,
+          currentTab: this.getCurrentTabSnapshot(),
           detachedCdpTarget: clearedTarget.detached,
           detachedCdpTargetId: clearedTarget.targetId,
           monitoringBindingDeferred: Boolean(tab?.pageId),

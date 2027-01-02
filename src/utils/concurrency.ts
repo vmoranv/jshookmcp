@@ -29,6 +29,9 @@ const CDP_CONCURRENCY_DEFAULT = 2;
  */
 const DEFAULT_MAX_QUEUE = 65_536;
 
+/** Head-cursor threshold at which consumed queue slots are compacted via splice. */
+const QUEUE_COMPACT_THRESHOLD = 1024;
+
 /** Rejection thrown when a limiter's wait queue is already at capacity. */
 class ConcurrencyQueueFullError extends Error {
   readonly code = 'CONCURRENCY_QUEUE_FULL';
@@ -39,6 +42,15 @@ class ConcurrencyQueueFullError extends Error {
   }
 }
 
+/**
+ * Create a bounded concurrency limiter with O(1) amortized FIFO dispatch and
+ * eager slot release so sustained non-empty queues cannot retain closures.
+ *
+ * @param concurrency - Maximum number of tasks allowed to execute concurrently.
+ * @param maxQueue - Maximum number of waiting tasks allowed before rejecting.
+ * @returns Limiter wrapper function that schedules async/sync work.
+ * @throws {RangeError} When `concurrency` is not an integer >= 1.
+ */
 function pLimit(concurrency: number, maxQueue: number = Number.POSITIVE_INFINITY): LimitFunction {
   if (!Number.isInteger(concurrency) || concurrency < 1) {
     throw new RangeError('concurrency must be an integer >= 1');
@@ -46,21 +58,29 @@ function pLimit(concurrency: number, maxQueue: number = Number.POSITIVE_INFINITY
 
   let activeCount = 0;
   // Head cursor instead of Array.shift(): shift() is O(n) per dispatch, which
-  // made a full drain of N queued callers O(N^2). The array is reset once the
-  // cursor catches up, so FIFO order is preserved exactly.
-  const queue: Array<() => void> = [];
+  // made a full drain of N queued callers O(N^2). Consumed slots are cleared
+  // immediately to release captured closures, and compacted periodically under
+  // sustained load when the queue never completely drains.
+  const queue: Array<(() => void) | undefined> = [];
   let head = 0;
 
   function next(): void {
     if (head < queue.length && activeCount < concurrency) {
       activeCount++;
-      const resolve = queue[head]!;
+      const idx = head;
+      const startNext = queue.at(idx);
+      queue.fill(undefined, idx, idx + 1);
       head++;
       if (head === queue.length) {
         queue.length = 0;
         head = 0;
+      } else if (head >= QUEUE_COMPACT_THRESHOLD && head * 2 >= queue.length) {
+        queue.splice(0, head);
+        head = 0;
       }
-      resolve();
+      if (startNext) {
+        startNext();
+      }
     }
   }
 

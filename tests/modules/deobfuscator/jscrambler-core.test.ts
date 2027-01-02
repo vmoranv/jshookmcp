@@ -204,4 +204,22 @@ const __out = dec();
       expect(fold(expr)).toBe(expected);
     });
   }
+
+  it('memoizes global string arrays across many decrypt calls (O(M + C))', () => {
+    const entries = Array.from({ length: 400 }, (_, i) => `"str_${i}"`).join(',');
+    const calls = Array.from({ length: 400 }, (_, i) => `const v${i} = _dec(${i});`).join('\n');
+    const code = `var _arr = [${entries}];\nfunction _dec(i) { return _arr[i]; }\n${calls}`;
+
+    const result = core.deobfuscate(code, {
+      removeDeadCode: false,
+      restoreControlFlow: false,
+      decryptStrings: true,
+      simplifyExpressions: false,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.code).toContain('const v0 = "str_0";');
+    expect(result.code).toContain('const v399 = "str_399";');
+    expect(result.transformations).toContain('Decrypted 400 strings');
+  });
 });

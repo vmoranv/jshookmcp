@@ -145,6 +145,40 @@ describe('P2: page_block_script', () => {
     expect(res.rules).toHaveLength(2);
   });
 
+  it('defaults omitted action to list matching schema contract', async () => {
+    const { handlePageBlockScript } = await autoImportCoverage();
+    await handlePageBlockScript({ action: 'add', urlPattern: '/tracker/' });
+
+    const res = parseJson<BlockScriptResponse>(await handlePageBlockScript({}));
+    expect(res.success).toBe(true);
+    expect(res.count).toBe(1);
+    expect(res.rules).toHaveLength(1);
+  });
+
+  it('preserves implicit add for a pattern but never adds for an explicit list', async () => {
+    const { handlePageBlockScript } = await autoImportCoverage();
+    const added = parseJson<BlockScriptResponse>(
+      await handlePageBlockScript({ urlPattern: 'example.js', reason: 'legacy' }),
+    );
+    expect(added.action).toBe('blocked');
+    const list = parseJson<BlockScriptResponse>(
+      await handlePageBlockScript({ action: 'list', urlPattern: 'other.js' }),
+    );
+    expect(list.count).toBe(1);
+    expect(list.rules?.[0]).toMatchObject({ urlPattern: 'example.js', reason: 'legacy' });
+  });
+
+  it('does not add a rule for a malformed action', async () => {
+    const { handlePageBlockScript } = await autoImportCoverage();
+    const bad = parseJson<BlockScriptResponse>(
+      await handlePageBlockScript({ action: 1, urlPattern: 'example.js' }),
+    );
+    expect(bad.success).toBe(false);
+    expect(bad.error).toContain('action');
+    const list = parseJson<BlockScriptResponse>(await handlePageBlockScript({}));
+    expect(list.count).toBe(0);
+  });
+
   it('removes a specific rule by urlPattern', async () => {
     const { handlePageBlockScript } = await autoImportCoverage();
     await handlePageBlockScript({ action: 'add', urlPattern: '/ads/' });

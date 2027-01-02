@@ -13,6 +13,7 @@
  * counts, directions, payloads and requestIds.
  */
 import { StreamingToolHandlers } from '@server/domains/streaming/handlers';
+import { RingBuffer } from '@utils/RingBuffer';
 import type {
   GrpcCallRecord,
   StreamingSharedState,
@@ -131,9 +132,12 @@ const WS_FRAMES: WsFrameRecord[] = [
 function seedWs(state: StreamingSharedState): void {
   for (const f of WS_FRAMES) {
     state.wsFrameOrder.push({ requestId: f.requestId, frame: f });
-    const bucket = state.wsFramesByRequest.get(f.requestId) ?? [];
+    let bucket = state.wsFramesByRequest.get(f.requestId);
+    if (!bucket) {
+      bucket = new RingBuffer<WsFrameRecord>(state.wsConfig.maxFrames);
+      state.wsFramesByRequest.set(f.requestId, bucket);
+    }
     bucket.push(f);
-    state.wsFramesByRequest.set(f.requestId, bucket);
   }
   state.wsConnections.set('ws-1', {
     requestId: 'ws-1',

@@ -144,14 +144,14 @@ export const browserPageSystemTools: Tool[] = [
     t
       .desc(
         'Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. ' +
-          'By default installs a persistent handler that auto-dismisses all dialogs. ' +
-          'Set dismissAll=false for one-shot handling of the next dialog.',
+          'By default handles the next dialog once and then removes the handler. ' +
+          'Set dismissAll=true to install a persistent handler that auto-dismisses future dialogs.',
       )
       .boolean('accept', 'Accept (true) or dismiss (false) the dialog', { default: true })
       .string('promptText', 'Response text for prompt dialogs (accept must be true)')
       .boolean(
         'dismissAll',
-        'Install a persistent handler that auto-dismisses all future dialogs',
+        'Install a persistent handler that auto-dismisses all future dialogs (default false)',
         { default: false },
       )
       .idempotent(),

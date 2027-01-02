@@ -72,6 +72,25 @@ function createTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
+function createIsolatedNpmEnvironment(userConfigPath, globalConfigPath) {
+  const environment = {
+    ...process.env,
+    npm_config_globalconfig: globalConfigPath,
+    npm_config_loglevel: 'warn',
+    npm_config_userconfig: userConfigPath,
+  };
+
+  // npm 12 rejects an inherited allow-scripts value for project-scoped installs.
+  // The verification fixture has its own temporary user and global config, so
+  // persistent policy must not leak into the nested npm processes.
+  delete environment.npm_config_allow_scripts;
+  delete environment.NPM_CONFIG_ALLOW_SCRIPTS;
+  delete environment.NPM_CONFIG_GLOBALCONFIG;
+  delete environment.NPM_CONFIG_USERCONFIG;
+
+  return environment;
+}
+
 function unpackTarball(tarball, outputDir) {
   const tarCommand = process.platform === 'win32' ? 'tar.exe' : 'tar';
   const unpackResult = spawnSync(tarCommand, ['-xzf', tarball, '-C', outputDir], {
@@ -153,13 +172,13 @@ async function removeDirWithRetries(dir, retries = 12, delayMs = 250) {
   );
 }
 
-function run(command, args, cwd) {
+function run(command, args, cwd, environment) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, args, {
       cwd,
       shell: process.platform === 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, npm_config_loglevel: 'warn' },
+      env: environment,
     });
 
     let stdout = '';
@@ -179,13 +198,13 @@ function run(command, args, cwd) {
   });
 }
 
-function smokeExec(command, args, cwd) {
+function smokeExec(command, args, cwd, environment) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, args, {
       cwd,
       shell: process.platform === 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, npm_config_loglevel: 'warn' },
+      env: environment,
     });
 
     let stdout = '';
@@ -248,12 +267,22 @@ const tarballPath = resolveTarballPath(inputPath);
 const installDir = createTempProject('jshook-pack-install-');
 const execDir = createTempProject('jshook-pack-exec-');
 const unpackDir = createTempDir('jshook-pack-unpack-');
+const npmConfigDir = createTempDir('jshook-pack-npm-config-');
+const npmUserConfigPath = join(npmConfigDir, 'user.npmrc');
+const npmGlobalConfigPath = join(npmConfigDir, 'global.npmrc');
+writeFileSync(npmUserConfigPath, '# isolated npm user configuration for release verification\n');
+writeFileSync(
+  npmGlobalConfigPath,
+  '# isolated npm global configuration for release verification\n',
+);
+const npmEnvironment = createIsolatedNpmEnvironment(npmUserConfigPath, npmGlobalConfigPath);
 
 try {
   const installResult = await run(
     npmRunner.command,
     [...npmRunner.prefixArgs, 'install', '--no-audit', '--no-fund', tarballPath],
     installDir,
+    npmEnvironment,
   );
 
   if (installResult.code !== 0) {
@@ -333,13 +362,14 @@ try {
     throw new Error(`Installed executable shim is missing: ${installedBinPath}`);
   }
 
-  const installedSmokeResult = await smokeExec(installedBinPath, [], execDir);
+  const installedSmokeResult = await smokeExec(installedBinPath, [], execDir, npmEnvironment);
   assertSmokeResult('Installed executable shim smoke test', installedSmokeResult);
 
   const npmExecSmokeResult = await smokeExec(
     npmRunner.command,
     [...npmRunner.prefixArgs, 'exec', '--yes', '--package', tarballPath, binName],
     execDir,
+    npmEnvironment,
   );
   assertSmokeResult('npm exec smoke test', npmExecSmokeResult);
 
@@ -348,4 +378,5 @@ try {
   await removeDirWithRetries(installDir);
   await removeDirWithRetries(execDir);
   await removeDirWithRetries(unpackDir);
+  await removeDirWithRetries(npmConfigDir);
 }

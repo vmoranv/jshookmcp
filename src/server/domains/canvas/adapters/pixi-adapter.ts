@@ -19,6 +19,23 @@ import type {
 
 // ── Payload builders ──────────────────────────────────────────────────────────
 
+const DEFAULT_SCENE_MAX_DEPTH = 20;
+const MAX_SCENE_MAX_DEPTH = 200;
+const MAX_SCENE_TRAVERSAL_NODES = 5000;
+
+/**
+ * Sanitize an optional `maxDepth` dump option into a bounded non-negative integer.
+ *
+ * @param raw - Raw caller-supplied `maxDepth`.
+ * @returns Clamped integer depth limit.
+ */
+function sanitizePixiMaxDepth(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return DEFAULT_SCENE_MAX_DEPTH;
+  }
+  return Math.min(Math.trunc(raw), MAX_SCENE_MAX_DEPTH);
+}
+
 /**
  * Generates a self-contained JS string that traverses the PIXI scene graph via DFS
  * and returns a serialisable scene tree with worldBounds computed via getBounds().
@@ -28,9 +45,9 @@ import type {
  * @param opts - Dump options (maxDepth, onlyInteractive, onlyVisible)
  */
 export function buildPixiSceneTreeDumpPayload(opts: DumpOpts): string {
-  const maxDepth = opts.maxDepth ?? 20;
-  const onlyInteractive = opts.onlyInteractive ?? false;
-  const onlyVisible = opts.onlyVisible ?? false;
+  const maxDepth = sanitizePixiMaxDepth(opts.maxDepth);
+  const onlyInteractive = Boolean(opts.onlyInteractive);
+  const onlyVisible = Boolean(opts.onlyVisible);
 
   return `(function() {
   function getChildren(node) {
@@ -75,9 +92,12 @@ export function buildPixiSceneTreeDumpPayload(opts: DumpOpts): string {
   }
 
   var totalNodes = 0;
+  var maxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var dumpVisited = new Set();
 
   function traverse(node, depth, path) {
-    if (!node || depth > ${maxDepth}) return null;
+    if (!node || depth > ${maxDepth} || totalNodes >= maxNodes || dumpVisited.has(node)) return null;
+    dumpVisited.add(node);
     totalNodes++;
 
     var visible = !!(safeProp(node, 'visible', true));
@@ -244,7 +264,9 @@ export function buildPixiHitTestPayload(opts: PickOpts): string {
   function nodePath(node) {
     var parts = [];
     var cur = node;
-    while (cur && cur.parent && cur.parent !== cur) {
+    var parentSeen = new Set();
+    while (cur && cur.parent && cur.parent !== cur && !parentSeen.has(cur)) {
+      parentSeen.add(cur);
       var name = cur.name || nodeId(cur, 0);
       parts.unshift(name);
       cur = cur.parent;
@@ -294,12 +316,16 @@ export function buildPixiHitTestPayload(opts: PickOpts): string {
 
   var stage = app.stage;
 
-  // Screen → canvas
+  // Screen -> canvas
   var canvasX = sx, canvasY = sy;
   if (targetCanvas) {
     var rect = targetCanvas.getBoundingClientRect();
-    canvasX = (sx - rect.left) * ((targetCanvas.width || 1) / (rect.width || 1));
-    canvasY = (sy - rect.top) * ((targetCanvas.height || 1) / (rect.height || 1));
+    var scaleX = rect.width > 0 && targetCanvas.width > 0 ? targetCanvas.width / rect.width : 1;
+    var scaleY = rect.height > 0 && targetCanvas.height > 0 ? targetCanvas.height / rect.height : 1;
+    var rawCanvasX = (sx - rect.left) * scaleX;
+    var rawCanvasY = (sy - rect.top) * scaleY;
+    canvasX = Number.isFinite(rawCanvasX) ? rawCanvasX : sx;
+    canvasY = Number.isFinite(rawCanvasY) ? rawCanvasY : sy;
   }
 
   var candidates = [];
@@ -317,19 +343,28 @@ export function buildPixiHitTestPayload(opts: PickOpts): string {
     } catch(e) {}
   }
 
-  // Recursive DFS hit test (always available; fallback for all versions)
+  // Recursive DFS hit test with cycle protection, depth cap, and node budget
+  var hitTestMaxDepth = ${DEFAULT_SCENE_MAX_DEPTH};
+  var hitTestMaxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var hitTestScanned = 0;
+  var hitTestVisited = new Set();
+
   function hitTestDfs(node, depth, accPath) {
-    if (!node) return;
+    if (!node || depth > hitTestMaxDepth || hitTestScanned >= hitTestMaxNodes || hitTestVisited.has(node)) return;
+    hitTestVisited.add(node);
+    hitTestScanned++;
     var visible = safeProp(node, 'visible', true);
     if (!visible) return;
 
     var wb = getWorldBounds(node, stage);
     var lx = canvasX, ly = canvasY;
 
-    // Convert canvas → node local using parent chain
+    // Convert canvas -> node local using parent chain
     var cur = node;
+    var parentSeen = new Set();
     var screenPt = { x: canvasX, y: canvasY };
-    while (cur) {
+    while (cur && !parentSeen.has(cur)) {
+      parentSeen.add(cur);
       if (typeof cur.worldTransform !== 'undefined') {
         try {
           var wt = cur.worldTransform;

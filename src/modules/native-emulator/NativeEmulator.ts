@@ -62,12 +62,15 @@ export interface NativeLibraryLoadResult {
  * advanced callers that need the raw primitives (mapMemory, writeRegister, …);
  * the methods here cover the common load-and-call workflow.
  *
- * Guest memory layout:
- *   0x00000000 … SO code/data segments (mapped by loadElf)
- *   0x40000000 … Guest heap (nemu_alloc_memory), grows upward to 0x5FFFFFFF
+ * Guest memory layout (strictly non-overlapping arenas):
+ *   0x00000000 … SO code/data segments (mapped by loadElf, deps at 0x10000000..0x3FFFFFFF)
+ *   0x40000000 … Guest heap (nemu_alloc_memory), grows upward to 0x47FFFFFF
+ *   0x48000000 … Bionic libc heap (malloc/calloc/realloc), grows upward to 0x4FFFFFFF
+ *   0x50000000 … Android syscall mmap arena, grows upward to 0x5FFFFFFF
+ *   0x60000000 … JNI tables & stubs (0x60000000..0x67FFFFFF)
  *   0x68000000 … Import stubs (host function trampolines)
  *   0x70000000 … TLS / TPIDR_EL0 block
- *   0x7FFF0000 … Stack (grows down from 0x7FFF0000 + 64KB)
+ *   0x7FFF0000 … Stack (grows down from 0x7FFF0000 + 128KB)
  */
 export class NativeEmulator {
   readonly engine: CpuEngine;
@@ -75,10 +78,12 @@ export class NativeEmulator {
   /** Default bionic libc, auto-wired into loaded `.so` via relocations. */
   private readonly bionic: BionicLibrary;
 
+  /** Base address for the guest heap arena. */
+  static readonly GUEST_HEAP_BASE = 0x4000_0000;
+  /** Hard ceiling for the guest heap (strictly below Bionic heap at 0x4800_0000). */
+  static readonly HEAP_CEIL = 0x4800_0000;
   /** Next allocation address for the guest heap. */
-  private nextAllocAddr = 0x4000_0000; // 1 GB — well above SO segments
-  /** Hard ceiling for the guest heap. */
-  private static readonly HEAP_CEIL = 0x6000_0000; // 1.5 GB
+  private nextAllocAddr = NativeEmulator.GUEST_HEAP_BASE;
   /** Disposal flag: true after dispose() is called. */
   private disposed = false;
 

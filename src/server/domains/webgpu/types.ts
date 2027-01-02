@@ -9,6 +9,15 @@ export interface GPUAdapterInfo {
   description: string;
 }
 
+export interface GPUAdapterCapabilities {
+  features: string[] | null;
+  limits: Record<string, number> | null;
+  deviceFeatures: string[] | null;
+  deviceLimits: Record<string, number> | null;
+  wgslLanguageFeatures: string[] | null;
+  preferredCanvasFormat: string | null;
+}
+
 /**
  * Metadata extracted from a shader (WGSL or SPIR-V).
  *

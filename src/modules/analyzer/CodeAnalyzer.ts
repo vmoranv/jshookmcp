@@ -57,19 +57,21 @@ export class CodeAnalyzer {
 
       // Parse once and share the AST with every sub-analyzer: each of the seven
       // previously re-parsed the identical source (Babel parse is O(n) with a
-      // large constant). On parse failure `sharedAst` stays undefined so every
-      // sub-analyzer re-parses and reports its own warning, exactly as before.
+      // large constant). Track parse failure so CodeAnalyzer's own sub-passes do
+      // not redundantly re-parse syntactically invalid input.
       let sharedAst: File | undefined;
+      let sharedParseFailed = false;
       try {
         sharedAst = parser.parse(code, {
           sourceType: 'module',
           plugins: BABEL_PARSE_PLUGINS,
         });
       } catch (error) {
-        logger.debug('Shared parse failed; sub-analyzers will parse individually', error);
+        sharedParseFailed = true;
+        logger.debug('Shared parse failed; skipping redundant CodeAnalyzer re-parses', error);
       }
 
-      const structure = await this.analyzeStructure(code, sharedAst);
+      const structure = await this.analyzeStructure(code, sharedAst, sharedParseFailed);
       logger.debug('Code structure analyzed');
 
       const aiAnalysis = await this.aiAnalyze(code, focus);
@@ -121,138 +123,147 @@ export class CodeAnalyzer {
     }
   }
 
-  private async analyzeStructure(code: string, sharedAst?: File): Promise<CodeStructure> {
+  private async analyzeStructure(
+    code: string,
+    sharedAst?: File,
+    sharedParseFailed = false,
+  ): Promise<CodeStructure> {
     const functions: FunctionInfo[] = [];
     const classes: ClassInfo[] = [];
 
-    try {
-      // Reuse the caller's AST when available — identical parser options, so the
-      // traversal sees exactly the tree it parsed itself.
-      const ast =
-        sharedAst ??
-        parser.parse(code, {
-          sourceType: 'module',
-          plugins: BABEL_PARSE_PLUGINS,
-        });
-
-      traverse(ast, {
-        FunctionDeclaration: (path) => {
-          const node = path.node;
-          functions.push({
-            name: node.id?.name || 'anonymous',
-            params: node.params.map((p) => (p.type === 'Identifier' ? p.name : 'unknown')),
-            location: {
-              file: 'current',
-              /* istanbul ignore next */
-              line: node.loc?.start.line || 0,
-              column: node.loc?.start.column,
-            },
-            complexity: this.calculateComplexity(path),
+    if (!sharedParseFailed) {
+      try {
+        // Reuse the caller's AST when available — identical parser options, so the
+        // traversal sees exactly the tree it parsed itself.
+        const ast =
+          sharedAst ??
+          parser.parse(code, {
+            sourceType: 'module',
+            plugins: BABEL_PARSE_PLUGINS,
           });
-        },
 
-        FunctionExpression: (path) => {
-          const node = path.node;
-          const parent = path.parent;
-          let name = 'anonymous';
+        traverse(ast, {
+          FunctionDeclaration: (path) => {
+            const node = path.node;
+            functions.push({
+              name: node.id?.name || 'anonymous',
+              params: node.params.map((p) => (p.type === 'Identifier' ? p.name : 'unknown')),
+              location: {
+                file: 'current',
+                /* istanbul ignore next */
+                line: node.loc?.start.line || 0,
+                column: node.loc?.start.column,
+              },
+              complexity: this.calculateComplexity(path),
+            });
+          },
 
-          if (parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier') {
-            name = parent.id.name;
-          } else if (parent.type === 'AssignmentExpression' && parent.left.type === 'Identifier') {
-            name = parent.left.name;
-          }
+          FunctionExpression: (path) => {
+            const node = path.node;
+            const parent = path.parent;
+            let name = 'anonymous';
 
-          functions.push({
-            name,
-            params: node.params.map((p) => {
-              /* istanbul ignore next: AST guarantees this is hit only for specific edge cases */
-              if (p.type !== 'Identifier') return 'unknown';
-              return p.name;
-            }),
-            location: {
-              file: 'current',
-              /* istanbul ignore next */
-              line: node.loc?.start.line || 0,
-              column: node.loc?.start.column,
-            },
-            complexity: this.calculateComplexity(path),
-          });
-        },
+            if (parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier') {
+              name = parent.id.name;
+            } else if (
+              parent.type === 'AssignmentExpression' &&
+              parent.left.type === 'Identifier'
+            ) {
+              name = parent.left.name;
+            }
 
-        ArrowFunctionExpression: (path) => {
-          const node = path.node;
-          const parent = path.parent;
-          let name = 'arrow';
+            functions.push({
+              name,
+              params: node.params.map((p) => {
+                /* istanbul ignore next: AST guarantees this is hit only for specific edge cases */
+                if (p.type !== 'Identifier') return 'unknown';
+                return p.name;
+              }),
+              location: {
+                file: 'current',
+                /* istanbul ignore next */
+                line: node.loc?.start.line || 0,
+                column: node.loc?.start.column,
+              },
+              complexity: this.calculateComplexity(path),
+            });
+          },
 
-          if (parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier') {
-            name = parent.id.name;
-          }
+          ArrowFunctionExpression: (path) => {
+            const node = path.node;
+            const parent = path.parent;
+            let name = 'arrow';
 
-          functions.push({
-            name,
-            params: node.params.map((p) => (p.type === 'Identifier' ? p.name : 'unknown')),
-            location: {
-              file: 'current',
-              /* istanbul ignore next */
-              line: node.loc?.start.line || 0,
-              column: node.loc?.start.column,
-            },
-            complexity: this.calculateComplexity(path),
-          });
-        },
+            if (parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier') {
+              name = parent.id.name;
+            }
 
-        ClassDeclaration(path) {
-          const node = path.node;
-          const methods: FunctionInfo[] = [];
-          const properties: ClassInfo['properties'] = [];
+            functions.push({
+              name,
+              params: node.params.map((p) => (p.type === 'Identifier' ? p.name : 'unknown')),
+              location: {
+                file: 'current',
+                /* istanbul ignore next */
+                line: node.loc?.start.line || 0,
+                column: node.loc?.start.column,
+              },
+              complexity: this.calculateComplexity(path),
+            });
+          },
 
-          path.traverse({
-            ClassMethod(methodPath) {
-              const method = methodPath.node;
-              methods.push({
-                name: method.key.type === 'Identifier' ? method.key.name : 'unknown',
-                params: method.params.map((p) => (p.type === 'Identifier' ? p.name : 'unknown')),
-                location: {
-                  file: 'current',
-                  /* istanbul ignore next */
-                  line: method.loc?.start.line || 0,
-                  column: method.loc?.start.column,
-                },
-                complexity: 1,
-              });
-            },
-            ClassProperty(propertyPath) {
-              const property = propertyPath.node;
-              if (property.key.type === 'Identifier') {
-                properties.push({
-                  name: property.key.name,
-                  type: undefined,
-                  value: undefined,
+          ClassDeclaration(path) {
+            const node = path.node;
+            const methods: FunctionInfo[] = [];
+            const properties: ClassInfo['properties'] = [];
+
+            path.traverse({
+              ClassMethod(methodPath) {
+                const method = methodPath.node;
+                methods.push({
+                  name: method.key.type === 'Identifier' ? method.key.name : 'unknown',
+                  params: method.params.map((p) => (p.type === 'Identifier' ? p.name : 'unknown')),
+                  location: {
+                    file: 'current',
+                    /* istanbul ignore next */
+                    line: method.loc?.start.line || 0,
+                    column: method.loc?.start.column,
+                  },
+                  complexity: 1,
                 });
-              }
-            },
-          });
+              },
+              ClassProperty(propertyPath) {
+                const property = propertyPath.node;
+                if (property.key.type === 'Identifier') {
+                  properties.push({
+                    name: property.key.name,
+                    type: undefined,
+                    value: undefined,
+                  });
+                }
+              },
+            });
 
-          classes.push({
-            name: node.id?.name || 'anonymous',
-            methods,
-            properties,
-            location: {
-              file: 'current',
-              /* istanbul ignore next */
-              line: node.loc?.start.line || 0,
-              column: node.loc?.start.column,
-            },
-          });
-        },
-      });
-    } catch (error) {
-      logger.warn('Failed to parse code structure', error);
+            classes.push({
+              name: node.id?.name || 'anonymous',
+              methods,
+              properties,
+              location: {
+                file: 'current',
+                /* istanbul ignore next */
+                line: node.loc?.start.line || 0,
+                column: node.loc?.start.column,
+              },
+            });
+          },
+        });
+      } catch (error) {
+        logger.warn('Failed to parse code structure', error);
+      }
     }
 
-    const modules = this.analyzeModules(code, sharedAst);
+    const modules = this.analyzeModules(code, sharedAst, sharedParseFailed);
 
-    const callGraph = this.buildCallGraph(functions, code, sharedAst);
+    const callGraph = this.buildCallGraph(functions, code, sharedAst, sharedParseFailed);
 
     return {
       functions,
@@ -335,8 +346,15 @@ export class CodeAnalyzer {
     return businessLogic;
   }
 
-  private analyzeModules(code: string, sharedAst?: File): CodeStructure['modules'] {
+  private analyzeModules(
+    code: string,
+    sharedAst?: File,
+    sharedParseFailed = false,
+  ): CodeStructure['modules'] {
     const modules: CodeStructure['modules'] = [];
+    if (sharedParseFailed) {
+      return modules;
+    }
 
     try {
       // Same options as the shared parse, so reuse is output-identical.
@@ -378,7 +396,23 @@ export class CodeAnalyzer {
     return modules;
   }
 
-  private buildCallGraph(functions: FunctionInfo[], code: string, sharedAst?: File): CallGraph {
+  /**
+   * Build the function call graph using a proper enter/exit function stack so
+   * nested functions restore their enclosing caller on exit, and a Set for O(1)
+   * callee membership checks.
+   *
+   * @param functions - Extracted function metadata list.
+   * @param code - Source code fallback when `sharedAst` is unavailable.
+   * @param sharedAst - Optional pre-parsed Babel AST.
+   * @param sharedParseFailed - Whether the shared parse already failed.
+   * @returns Call graph containing nodes and directed call edges.
+   */
+  private buildCallGraph(
+    functions: FunctionInfo[],
+    code: string,
+    sharedAst?: File,
+    sharedParseFailed = false,
+  ): CallGraph {
     const nodes: CallGraph['nodes'] = functions.map((fn) => ({
       id: fn.name,
       name: fn.name,
@@ -386,6 +420,11 @@ export class CodeAnalyzer {
     }));
 
     const edges: CallGraph['edges'] = [];
+    if (sharedParseFailed) {
+      return { nodes, edges };
+    }
+
+    const knownFunctions = new Set<string>(functions.map((fn) => fn.name));
 
     try {
       // Same options as the shared parse, so reuse is output-identical.
@@ -396,19 +435,45 @@ export class CodeAnalyzer {
           plugins: BABEL_PARSE_PLUGINS,
         });
 
-      let currentFunction = '';
+      const functionStack: string[] = [];
 
       traverse(ast, {
-        FunctionDeclaration(path) {
-          currentFunction = path.node.id?.name || '';
+        FunctionDeclaration: {
+          enter(path) {
+            functionStack.push(path.node.id?.name || '');
+          },
+          exit() {
+            functionStack.pop();
+          },
         },
-        FunctionExpression(path) {
-          const parent = path.parent;
-          if (parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier') {
-            currentFunction = parent.id.name;
-          }
+        FunctionExpression: {
+          enter(path) {
+            const parent = path.parent;
+            const name =
+              parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier'
+                ? parent.id.name
+                : '';
+            functionStack.push(name);
+          },
+          exit() {
+            functionStack.pop();
+          },
+        },
+        ArrowFunctionExpression: {
+          enter(path) {
+            const parent = path.parent;
+            const name =
+              parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier'
+                ? parent.id.name
+                : '';
+            functionStack.push(name);
+          },
+          exit() {
+            functionStack.pop();
+          },
         },
         CallExpression(path) {
+          const currentFunction = functionStack.at(-1) ?? '';
           if (currentFunction) {
             const callee = path.node.callee;
             let calledFunction = '';
@@ -422,7 +487,7 @@ export class CodeAnalyzer {
               calledFunction = callee.property.name;
             }
 
-            if (calledFunction && functions.some((f) => f.name === calledFunction)) {
+            if (calledFunction && knownFunctions.has(calledFunction)) {
               edges.push({
                 from: currentFunction,
                 to: calledFunction,

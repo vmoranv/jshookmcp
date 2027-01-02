@@ -30,23 +30,42 @@ export interface DominatorNode {
 }
 
 /**
- * Compute retained size for a single node.
- * Iterative post-order (explicit stack) — a recursive version overflows the
- * call stack on deep dominator chains (10k+ nodes in large heap snapshots).
- * Moved to module scope since it doesn't capture any outer scope variables.
+ * Compute retained size for a single node and optionally record each node's
+ * computed retained size in `retainedSizes` for O(1) retainer-chain lookup.
+ *
+ * @param node - Dominator tree root node.
+ * @param retainedSizes - Optional map populated with `nodeId -> retainedSize`.
+ * @returns Computed retained size of `node`.
  */
-function computeRetainedSizeRecursive(node: DominatorNode): number {
+function computeRetainedSizeRecursive(
+  node: DominatorNode,
+  retainedSizes?: Map<number, number>,
+): number {
   const order: DominatorNode[] = [];
   const stack: DominatorNode[] = [node];
   while (stack.length > 0) {
-    const cur = stack.pop()!;
+    const cur = stack.pop();
+    if (!cur) continue;
     order.push(cur);
-    stack.push(...cur.children);
+    for (let index = 0; index < cur.children.length; index += 1) {
+      const child = cur.children.at(index);
+      if (child) {
+        stack.push(child);
+      }
+    }
   }
   for (let i = order.length - 1; i >= 0; i--) {
-    const cur = order[i]!;
-    cur.retainedSize =
-      cur.shallowSize + cur.children.reduce((sum, child) => sum + child.retainedSize, 0);
+    const cur = order.at(i);
+    if (!cur) continue;
+    let childrenSum = 0;
+    for (let index = 0; index < cur.children.length; index += 1) {
+      const child = cur.children.at(index);
+      if (child) {
+        childrenSum += child.retainedSize;
+      }
+    }
+    cur.retainedSize = cur.shallowSize + childrenSum;
+    retainedSizes?.set(cur.nodeId, cur.retainedSize);
   }
   return node.retainedSize;
 }
@@ -82,53 +101,72 @@ interface DFSState {
 
 /** State of the link-eval forest used by the semi-NCA variant. */
 interface LinkEvalForest {
-  /** ancestor[v] is v's forest parent; 0 is the "no ancestor" sentinel. */
+  /** `ancestor.get(v)` is `v`'s forest parent; absent (`undefined`) means forest root. */
   ancestor: Map<number, number>;
-  /** label[v] is the min-semi vertex on the compressed path from v upward. */
+  /** `label.get(v)` is the min-semi vertex on the compressed path from `v` upward. */
   label: Map<number, number>;
-  /** semi[v] is v's semi-dominator DFS number. */
+  /** `semi.get(v)` is `v`'s semi-dominator DFS number. */
   semi: Map<number, number>;
   /** Number of DFS-reachable vertices, used as the "infinity" semi value. */
   n: number;
 }
 
 /**
- * compress(v): flatten the path from v up to its forest root and copy the
- * minimum-semi label downward so label[v] becomes the minimum-semi ancestor on
- * the (now compressed) path.
+ * Flatten the path from `v` up to its forest root and propagate minimum-semi
+ * labels downward without colliding with valid `nodeId === 0`.
+ *
+ * @param forest - Link-eval forest state.
+ * @param v - Vertex to compress.
  */
 function compressLinkEval(forest: LinkEvalForest, v: number): void {
   const { ancestor, label, semi, n } = forest;
-  const av = ancestor.get(v) ?? 0;
-  const aav = ancestor.get(av) ?? 0;
-  if (av === 0 || aav === 0) return;
-  // Recurse first so the parent path is already compressed.
-  compressLinkEval(forest, av);
-  // Compare against the parent's label — after the recursion, label[av] is the
-  // min-semi vertex on the path av→root, so this propagates the path minimum
-  // into label[v]. (Previously compared label[aav] against label[av], which is
-  // always false since av→root ⊇ aav→root, so label[v] was never updated —
-  // wrong idom on graphs with cross edges.)
-  if ((semi.get(label.get(av) ?? av) ?? n) < (semi.get(label.get(v) ?? v) ?? n)) {
-    label.set(v, label.get(av) ?? av);
+  const chain: number[] = [];
+  let current = v;
+
+  let nextAncestor = ancestor.get(current);
+  while (nextAncestor !== undefined && ancestor.has(nextAncestor)) {
+    chain.push(current);
+    current = nextAncestor;
+    nextAncestor = ancestor.get(current);
   }
-  ancestor.set(v, ancestor.get(av) ?? 0);
+
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const node = chain.at(index);
+    if (node === undefined) continue;
+    const av = ancestor.get(node);
+    if (av === undefined) continue;
+    const labelAv = label.get(av) ?? av;
+    const labelNode = label.get(node) ?? node;
+    if ((semi.get(labelAv) ?? n) < (semi.get(labelNode) ?? n)) {
+      label.set(node, labelAv);
+    }
+    const grandParent = ancestor.get(av);
+    if (grandParent === undefined) {
+      ancestor.delete(node);
+    } else {
+      ancestor.set(node, grandParent);
+    }
+  }
 }
 
 /**
- * eval(v): return the vertex on the compressed path from v to its forest root
- * whose semi-dominator is minimum — the heart of LT. With ancestor[v] = 0
- * (root) the answer is label[v] = v itself, reproducing the trivial-graph
- * behavior the previous stub relied on, but correct for any graph with
- * cross/forward edges once link()/compress() populate ancestor.
+ * Return the vertex on the compressed path from `v` to its forest root whose
+ * semi-dominator is minimum, safely handling `nodeId === 0`.
+ *
+ * @param forest - Link-eval forest state.
+ * @param v - Vertex to evaluate.
+ * @returns Vertex with minimum semi-dominator on the path from `v`.
  */
 function evalLinkEval(forest: LinkEvalForest, v: number): number {
   const { ancestor, label, semi, n } = forest;
-  if ((ancestor.get(v) ?? 0) === 0) {
+  if (!ancestor.has(v)) {
     return label.get(v) ?? v;
   }
   compressLinkEval(forest, v);
-  const av = ancestor.get(v) ?? 0;
+  const av = ancestor.get(v);
+  if (av === undefined) {
+    return label.get(v) ?? v;
+  }
   const labelV = label.get(v) ?? v;
   const labelAv = label.get(av) ?? av;
   if ((semi.get(labelAv) ?? n) <= (semi.get(labelV) ?? n)) {
@@ -224,6 +262,7 @@ export class DominatorTreeBuilder {
   private outgoingEdges: Map<number, number[]> = new Map();
   private incomingEdges: Map<number, number[]> = new Map();
   private idom: Map<number, number> = new Map();
+  private retainedSizes: Map<number, number> = new Map();
 
   /**
    * Build dominator tree from heap snapshot nodes and edges
@@ -235,9 +274,10 @@ export class DominatorTreeBuilder {
   buildDominatorTree(nodes: ParsedNode[], edges: ParsedEdge[]): DominatorNode {
     this.nodes = new Map(nodes.map((n) => [n.id, n]));
     this.edges = edges;
-    // Each build is independent: stale idom entries from a previous snapshot
+    // Each build is independent: stale idom/retainedSize entries from a previous snapshot
     // would otherwise leak into retainer-chain lookups for the new graph.
     this.idom.clear();
+    this.retainedSizes.clear();
 
     // Build adjacency lists
     this.buildAdjacencyLists();
@@ -258,13 +298,14 @@ export class DominatorTreeBuilder {
   }
 
   /**
-   * Compute retained sizes for all nodes in the dominator tree
-   * Uses post-order traversal to accumulate sizes bottom-up
+   * Compute retained sizes for all nodes in the dominator tree and cache them
+   * for `getRetainerChain` lookups.
    *
-   * @param tree - Root of dominator tree
+   * @param tree - Root of dominator tree.
    */
   computeRetainedSizes(tree: DominatorNode): void {
-    computeRetainedSizeRecursive(tree);
+    this.retainedSizes.clear();
+    computeRetainedSizeRecursive(tree, this.retainedSizes);
   }
 
   /**
@@ -276,41 +317,65 @@ export class DominatorTreeBuilder {
    */
   findLeakCandidates(tree: DominatorNode, minRetainedSize = 1024 * 1024): LeakCandidate[] {
     const candidates: LeakCandidate[] = [];
+    const activePath: string[] = [];
+    const stack: Array<{ node: DominatorNode; entered: boolean }> = [
+      { node: tree, entered: false },
+    ];
 
-    const traverse = (node: DominatorNode, path: string[]): void => {
-      const currentPath = [...path, node.name];
+    while (stack.length > 0) {
+      const frame = stack.at(-1);
+      if (!frame) {
+        stack.pop();
+        continue;
+      }
+      if (frame.entered) {
+        stack.pop();
+        activePath.pop();
+        continue;
+      }
 
-      // Check for detached DOM nodes
-      const detachedDOMCandidate = this.checkDetachedDOM(node, currentPath);
+      frame.entered = true;
+      const { node } = frame;
+      activePath.push(node.name);
+      let pathSnapshot: string[] | null = null;
+      const snapshotPath = (): string[] => {
+        if (!pathSnapshot) {
+          pathSnapshot = activePath.slice();
+        }
+        return pathSnapshot;
+      };
+
+      const detachedDOMCandidate = this.checkDetachedDOM(node, activePath);
       if (detachedDOMCandidate) {
+        detachedDOMCandidate.path = snapshotPath();
         candidates.push(detachedDOMCandidate);
       }
 
-      // Check for large arrays
-      const largeArrayCandidate = this.checkLargeArray(node, currentPath, minRetainedSize);
+      const largeArrayCandidate = this.checkLargeArray(node, activePath, minRetainedSize);
       if (largeArrayCandidate) {
+        largeArrayCandidate.path = snapshotPath();
         candidates.push(largeArrayCandidate);
       }
 
-      // Check for closure leaks
-      const closureLeakCandidate = this.checkClosureLeak(node, currentPath, minRetainedSize);
+      const closureLeakCandidate = this.checkClosureLeak(node, activePath, minRetainedSize);
       if (closureLeakCandidate) {
+        closureLeakCandidate.path = snapshotPath();
         candidates.push(closureLeakCandidate);
       }
 
-      // Check for large retained size
-      const largeRetainedCandidate = this.checkLargeRetained(node, currentPath, minRetainedSize);
+      const largeRetainedCandidate = this.checkLargeRetained(node, activePath, minRetainedSize);
       if (largeRetainedCandidate) {
+        largeRetainedCandidate.path = snapshotPath();
         candidates.push(largeRetainedCandidate);
       }
 
-      // Recurse into children
-      for (const child of node.children) {
-        traverse(child, currentPath);
+      for (let index = node.children.length - 1; index >= 0; index -= 1) {
+        const child = node.children.at(index);
+        if (child) {
+          stack.push({ node: child, entered: false });
+        }
       }
-    };
-
-    traverse(tree, []);
+    }
 
     // Sort by confidence descending, then by retained size descending
     candidates.sort((a, b) => {
@@ -389,7 +454,8 @@ export class DominatorTreeBuilder {
   }
 
   /**
-   * Perform DFS to compute preorder numbering
+   * Perform iterative DFS with an explicit call-frame stack to compute preorder
+   * numbering without overflowing the JS call stack on deep object graphs.
    */
   private doDFS(rootId: number): DFSState {
     const pre = new Map<number, number>();
@@ -398,22 +464,33 @@ export class DominatorTreeBuilder {
     const visited = new Set<number>();
     let counter = 0;
 
-    const dfs = (nodeId: number): void => {
-      visited.add(nodeId);
-      pre.set(nodeId, counter);
-      vertex[counter] = nodeId;
-      counter++;
+    visited.add(rootId);
+    pre.set(rootId, counter);
+    counter += 1;
 
-      const children = this.outgoingEdges.get(nodeId) ?? [];
-      for (const childId of children) {
-        if (!visited.has(childId)) {
-          parent.set(childId, nodeId);
-          dfs(childId);
-        }
+    const stack: Array<{ nodeId: number; edgeIndex: number }> = [{ nodeId: rootId, edgeIndex: 0 }];
+    while (stack.length > 0) {
+      const frame = stack.at(-1);
+      if (!frame) {
+        stack.pop();
+        continue;
       }
-    };
-
-    dfs(rootId);
+      const children = this.outgoingEdges.get(frame.nodeId);
+      if (!children || frame.edgeIndex >= children.length) {
+        stack.pop();
+        continue;
+      }
+      const childId = children.at(frame.edgeIndex);
+      frame.edgeIndex += 1;
+      if (childId !== undefined && !visited.has(childId)) {
+        visited.add(childId);
+        parent.set(childId, frame.nodeId);
+        pre.set(childId, counter);
+        vertex.push(childId);
+        counter += 1;
+        stack.push({ nodeId: childId, edgeIndex: 0 });
+      }
+    }
 
     return { pre, vertex, parent };
   }
@@ -455,7 +532,6 @@ export class DominatorTreeBuilder {
       if (nodeId !== undefined) {
         semi.set(nodeId, i);
         label.set(nodeId, nodeId);
-        ancestor.set(nodeId, 0); // 0 = sentinel "no ancestor"
         bucket.set(nodeId, new Set());
       }
     }
@@ -732,8 +808,10 @@ export class DominatorTreeBuilder {
 
     let current = nodeId;
     let dist = 0;
+    const visited = new Set<number>();
 
-    while (current !== 0 && dist < maxSteps) {
+    while (!visited.has(current) && dist < maxSteps) {
+      visited.add(current);
       const node = this.nodes.get(current);
       if (!node) break;
 
@@ -742,7 +820,10 @@ export class DominatorTreeBuilder {
         name: node.name,
         className: (node as { className?: string }).className ?? node.type ?? 'unknown',
         shallowSize: (node as { shallowSize?: number }).shallowSize ?? node.selfSize,
-        retainedSize: (node as { retainedSize?: number }).retainedSize ?? node.selfSize,
+        retainedSize:
+          this.retainedSizes.get(node.id) ??
+          (node as { retainedSize?: number }).retainedSize ??
+          node.selfSize,
         distance: dist,
       });
 
@@ -803,18 +884,22 @@ export class DominatorTreeBuilder {
   }> {
     const patternLower = pattern.toLowerCase();
     const matches: Array<{ node: DominatorNode }> = [];
+    const stack: DominatorNode[] = [tree];
 
-    const traverse = (node: DominatorNode): void => {
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node) continue;
       const nameLower = node.name.toLowerCase();
       if (nameLower.includes(patternLower) && node.retainedSize >= minRetainedSize) {
         matches.push({ node });
       }
-      for (const child of node.children) {
-        traverse(child);
+      for (let index = node.children.length - 1; index >= 0; index -= 1) {
+        const child = node.children.at(index);
+        if (child) {
+          stack.push(child);
+        }
       }
-    };
-
-    traverse(tree);
+    }
 
     // Sort by retained size descending
     matches.sort((a, b) => b.node.retainedSize - a.node.retainedSize);

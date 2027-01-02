@@ -49,12 +49,131 @@ interface PageEvaluationHandlersDeps {
   detailedDataManager: DetailedDataManager;
   getActiveDriver: () => 'chrome' | 'camoufox';
   getCamoufoxPage: () => Promise<unknown>;
+  /** Resolve the session-scoped tab registry for response identity metadata. */
+  getTabRegistry?: () => {
+    getCurrentTabInfo: (driver: 'chrome' | 'camoufox') => {
+      currentPageId: string | null;
+      currentIndex: number | null;
+      url: string | null;
+      title: string | null;
+      aliases: Array<{ alias: string; pageId: string; index: number | null; stale: boolean }>;
+      staleAliases: string[];
+    };
+  };
 }
+
+type ScreenshotClip = { x: number; y: number; width: number; height: number };
+
+type ScreenshotViewport = {
+  width: number;
+  height: number;
+  deviceScaleFactor?: number;
+  isMobile?: boolean;
+  hasTouch?: boolean;
+};
 
 export class PageEvaluationHandlers {
   private deps: PageEvaluationHandlersDeps;
   constructor(deps: PageEvaluationHandlersDeps) {
     this.deps = deps;
+  }
+
+  private getScreenshotTabIdentity() {
+    try {
+      const info = this.deps.getTabRegistry?.().getCurrentTabInfo(this.deps.getActiveDriver());
+      if (!info) return null;
+      return {
+        driver: this.deps.getActiveDriver(),
+        pageId: info.currentPageId,
+        index: info.currentIndex,
+        url: info.url,
+        title: info.title,
+        aliases: info.aliases,
+        staleAliases: info.staleAliases,
+      };
+    } catch {
+      // Screenshot metadata is best effort and must never mask a successful capture.
+      return null;
+    }
+  }
+
+  private async getScreenshotViewport(page?: unknown): Promise<ScreenshotViewport | null> {
+    if (!page || typeof page !== 'object') return null;
+
+    const candidate = page as {
+      viewport?: () => ScreenshotViewport | null | Promise<ScreenshotViewport | null>;
+      viewportSize?: () => ScreenshotViewport | null | Promise<ScreenshotViewport | null>;
+    };
+
+    for (const method of [candidate.viewport, candidate.viewportSize]) {
+      if (typeof method !== 'function') continue;
+      try {
+        const viewport = await method.call(page);
+        if (
+          viewport &&
+          Number.isFinite(viewport.width) &&
+          Number.isFinite(viewport.height) &&
+          viewport.width > 0 &&
+          viewport.height > 0
+        ) {
+          return viewport;
+        }
+      } catch {
+        // A detached page can reject viewport reads after the image is captured.
+      }
+    }
+    return null;
+  }
+
+  private async getChromeScreenshotViewport(): Promise<ScreenshotViewport | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 300);
+      });
+      const page = await Promise.race([this.deps.pageController.getPage(), timeout]);
+      return await this.getScreenshotViewport(page);
+    } catch {
+      // Viewport enrichment is best effort. A detached or slow page must not
+      // turn a completed screenshot into a failed tool call.
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private buildScreenshotCaptureMetadata(options: {
+    type: 'png' | 'jpeg';
+    quality?: number;
+    selector?: string;
+    clip?: ScreenshotClip;
+    fullPage: boolean;
+    size: number;
+    pathRewritten?: boolean;
+    viewport?: ScreenshotViewport | null;
+    mode?: 'viewport' | 'fullPage' | 'clip' | 'element' | 'batch';
+  }) {
+    const mode =
+      options.mode ??
+      (options.selector
+        ? 'element'
+        : options.clip
+          ? 'clip'
+          : options.fullPage
+            ? 'fullPage'
+            : 'viewport');
+    return {
+      mode,
+      format: options.type,
+      quality: options.quality ?? null,
+      fullPage: options.fullPage,
+      selector: options.selector || null,
+      clip: options.clip || null,
+      viewport: options.viewport || null,
+      size: options.size,
+      pathRewritten: options.pathRewritten ?? false,
+      capturedAt: new Date().toISOString(),
+    };
   }
 
   private resolveEvaluationSource(args: Record<string, unknown>): string | null {
@@ -177,12 +296,14 @@ export class PageEvaluationHandlers {
       if (this.deps.getActiveDriver() === 'camoufox') {
         const page = (await this.deps.getCamoufoxPage()) as CamoufoxPageLike;
         let buffer: Buffer | undefined;
+        let viewport: ScreenshotViewport | null = null;
         if (selector) {
           const element = await page.$(selector);
           if (!element) {
             return R.fail(`Element not found: ${selector}`).build();
           }
           buffer = await element.screenshot({ path: absolutePath, type, quality });
+          viewport = await this.getScreenshotViewport(page);
         } else {
           // Camoufox page.screenshot doesn't expose clip natively; pass what we can
           buffer = await page.screenshot({
@@ -191,7 +312,9 @@ export class PageEvaluationHandlers {
             quality,
             fullPage: clipArg ? false : fullPage,
           });
+          viewport = await this.getScreenshotViewport(page);
         }
+        const size = buffer?.length ?? 0;
         return R.ok().build({
           driver: 'camoufox',
           selector: selector || undefined,
@@ -199,11 +322,23 @@ export class PageEvaluationHandlers {
           message: `Screenshot taken: ${displayPath}`,
           path: displayPath,
           pathRewritten,
-          size: buffer?.length ?? 0,
+          size,
+          tab: this.getScreenshotTabIdentity(),
+          capture: this.buildScreenshotCaptureMetadata({
+            type,
+            quality,
+            selector: selector || undefined,
+            clip: clipArg,
+            fullPage: Boolean(fullPage && !clipArg && !selector),
+            size,
+            pathRewritten,
+            viewport,
+          }),
         });
       }
 
       let buffer: Buffer;
+      let viewport: ScreenshotViewport | null = null;
       if (selector) {
         const page = await this.deps.pageController.getPage();
         const element = await page.$(selector);
@@ -211,6 +346,7 @@ export class PageEvaluationHandlers {
           return R.fail(`Element not found: ${selector}`).build();
         }
         buffer = (await element.screenshot({ path: absolutePath, type, quality })) as Buffer;
+        viewport = await this.getScreenshotViewport(page);
       } else {
         buffer = await this.deps.pageController.screenshot({
           path: absolutePath,
@@ -219,6 +355,7 @@ export class PageEvaluationHandlers {
           fullPage: clipArg ? false : fullPage,
           clip: clipArg,
         });
+        viewport = await this.getChromeScreenshotViewport();
       }
 
       return R.ok().build({
@@ -228,6 +365,17 @@ export class PageEvaluationHandlers {
         path: displayPath,
         pathRewritten,
         size: buffer.length,
+        tab: this.getScreenshotTabIdentity(),
+        capture: this.buildScreenshotCaptureMetadata({
+          type,
+          quality,
+          selector: selector || undefined,
+          clip: clipArg,
+          fullPage: Boolean(fullPage && !clipArg && !selector),
+          size: buffer.length,
+          pathRewritten,
+          viewport,
+        }),
       });
     } catch (e) {
       return R.fail(e).build();
@@ -292,6 +440,15 @@ export class PageEvaluationHandlers {
       total: selectors.length,
       succeeded: results.filter((r) => r.success).length,
       results,
+      tab: this.getScreenshotTabIdentity(),
+      capture: this.buildScreenshotCaptureMetadata({
+        type,
+        quality,
+        fullPage: false,
+        size: results.reduce((total, result) => total + (result.size ?? 0), 0),
+        pathRewritten: false,
+        mode: 'batch',
+      }),
     });
   }
 

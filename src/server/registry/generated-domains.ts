@@ -323,7 +323,7 @@ export const DOMAIN_TOOL_COUNT_MAP: Readonly<Record<string, number>> = {
   'cross-domain': 8,
   'dart-inspector': 16,
   debugger: 21,
-  devtools: 54,
+  devtools: 55,
   encoding: 5,
   'exploit-dev': 21,
   'extension-registry': 7,
@@ -349,7 +349,7 @@ export const DOMAIN_TOOL_COUNT_MAP: Readonly<Record<string, number>> = {
   trace: 10,
   transform: 8,
   'v8-inspector': 35,
-  wasm: 17,
-  webgpu: 10,
+  wasm: 18,
+  webgpu: 11,
   workflow: 13,
 };

@@ -20,6 +20,28 @@ import { ToolError } from '@errors/ToolError';
 import { JADX_SEARCH_RG_MAX_BUFFER_BYTES, JADX_SEARCH_TIMEOUT_MS } from './constants';
 import type { EngineRunOutcome, JadxMatch, NormalizedSearchOptions } from './types';
 
+const MAX_STDERR_BYTES = 64 * 1024;
+const EARLY_STOP_SIGKILL_DELAY_MS = 2_000;
+const STDERR_TRUNCATED_SUFFIX = '...[truncated]';
+
+/**
+ * Append a stderr chunk while capping retained diagnostics to {@link MAX_STDERR_BYTES}
+ * so noisy ripgrep error output cannot accumulate without bound.
+ *
+ * @param current - Previously accumulated stderr text.
+ * @param chunk - Newly received stderr chunk.
+ * @returns Updated bounded stderr buffer.
+ */
+function appendBoundedStderr(current: string, chunk: string): string {
+  if (!chunk) return current;
+  const remaining = MAX_STDERR_BYTES - Buffer.byteLength(current);
+  if (remaining < 0 || current.endsWith(STDERR_TRUNCATED_SUFFIX)) return current;
+  if (Buffer.byteLength(chunk) <= remaining) return current + chunk;
+  const prefix = Buffer.alloc(remaining);
+  const written = prefix.write(chunk, 'utf8');
+  return current + prefix.toString('utf8', 0, written) + STDERR_TRUNCATED_SUFFIX;
+}
+
 interface RgBeginEvent {
   type: 'begin';
   data: { path: { text: string } };
@@ -254,6 +276,21 @@ export class RipgrepEngine {
 
     return new Promise<EngineRunOutcome>((resolve, reject) => {
       let stopped = false;
+      let earlyKillTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearEarlyKillTimer = (): void => {
+        if (earlyKillTimer !== undefined) {
+          clearTimeout(earlyKillTimer);
+          earlyKillTimer = undefined;
+        }
+      };
+      const armEarlyStopKill = (): void => {
+        clearEarlyKillTimer();
+        earlyKillTimer = setTimeout(() => {
+          earlyKillTimer = undefined;
+          child.kill('SIGKILL');
+        }, EARLY_STOP_SIGKILL_DELAY_MS);
+        earlyKillTimer.unref();
+      };
       const stop = (): void => {
         if (stopped) return;
         stopped = true;
@@ -264,6 +301,7 @@ export class RipgrepEngine {
         // arriving before the SIGKILL takes effect are discarded instead of
         // re-entering the buffer guard after the promise already rejected.
         stop();
+        clearEarlyKillTimer();
         child.kill('SIGKILL');
         reject(
           new ToolError('TIMEOUT', `ripgrep timed out after ${JADX_SEARCH_TIMEOUT_MS} ms`, {
@@ -281,6 +319,7 @@ export class RipgrepEngine {
         if (stdoutSize > JADX_SEARCH_RG_MAX_BUFFER_BYTES) {
           child.kill('SIGKILL');
           stop();
+          clearEarlyKillTimer();
           reject(
             new ToolError(
               'RUNTIME',
@@ -290,10 +329,11 @@ export class RipgrepEngine {
           return;
         }
         buf += chunk;
-        let newline = buf.indexOf('\n');
+        let lineStart = 0;
+        let newline = buf.indexOf('\n', lineStart);
         while (newline !== -1) {
-          const raw = buf.slice(0, newline).trimEnd();
-          buf = buf.slice(newline + 1);
+          const raw = buf.slice(lineStart, newline).trimEnd();
+          lineStart = newline + 1;
           if (raw.length > 0) {
             let event: RgEvent | undefined;
             try {
@@ -306,25 +346,29 @@ export class RipgrepEngine {
             if (event) {
               const keepGoing = acceptEvent(event);
               if (!keepGoing) {
-                buf = '';
+                lineStart = buf.length;
                 // Stop event processing immediately so trailing data
-                // buffered before SIGTERM arrives is discarded.
+                // buffered before SIGTERM arrives is discarded, and arm a
+                // SIGKILL fallback in case SIGTERM is ignored.
                 stop();
+                armEarlyStopKill();
                 child.kill('SIGTERM');
                 break;
               }
             }
           }
-          newline = buf.indexOf('\n');
+          newline = buf.indexOf('\n', lineStart);
         }
+        buf = lineStart > 0 ? buf.slice(lineStart) : buf;
       });
 
       child.stderr?.on('data', (chunk: string) => {
-        stderrBuffer += chunk;
+        stderrBuffer = appendBoundedStderr(stderrBuffer, chunk);
       });
 
       child.on('error', (err) => {
         stop();
+        clearEarlyKillTimer();
         reject(
           new ToolError('RUNTIME', `ripgrep spawn failed: ${err.message}`, {
             cause: err as Error,
@@ -334,6 +378,7 @@ export class RipgrepEngine {
 
       child.on('close', (code, signal) => {
         stop();
+        clearEarlyKillTimer();
         // ripgrep exit codes:
         //   0 = matches found
         //   1 = no matches (still success)

@@ -356,5 +356,96 @@ describe('McpLogTransport', () => {
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain('"event":"after_bad_line"');
     });
+
+    it('detach unregisters the process exit listener and releases the attached server', async () => {
+      const onSpy = vi.spyOn(process, 'on');
+      const offSpy = vi.spyOn(process, 'off');
+      try {
+        const mock = createMockMcpServer();
+        transport.attach(mock as never, true);
+        transport.enableFileLogging(tempDir);
+        const registered = onSpy.mock.calls.find(([event]) => event === 'exit')?.[1];
+        expect(registered).toBeTypeOf('function');
+
+        const burstLines = 600;
+        for (let index = 0; index < burstLines; index++) {
+          transport.info('shutdown-burst', { seq: index });
+        }
+        const logPath = transport.getFilePath();
+        expect(logPath).toBeTruthy();
+        await transport.detach();
+
+        const exitOffCalls = offSpy.mock.calls.filter(([event]) => event === 'exit');
+        expect(exitOffCalls).toHaveLength(1);
+        expect(exitOffCalls[0]![1]).toBe(registered);
+        expect(readFileSync(logPath!, 'utf8').split('\n').filter(Boolean)).toHaveLength(burstLines);
+
+        // File logging is disabled on detach so later log lines cannot be
+        // buffered without an exit-time drain.
+        mock.server.sendLoggingMessage.mockClear();
+        transport.info('after-detach', { seq: 999 });
+        expect(mock.server.sendLoggingMessage).not.toHaveBeenCalled();
+        expect(transport.getFilePath()).toBeUndefined();
+        expect(readFileSync(logPath!, 'utf8').split('\n').filter(Boolean)).toHaveLength(burstLines);
+      } finally {
+        onSpy.mockRestore();
+        offSpy.mockRestore();
+      }
+    });
+
+    it('flushPending gives up after its deadline when the flush chain stalls', async () => {
+      vi.useFakeTimers();
+      try {
+        transport.enableFileLogging(tempDir);
+        const internals = transport as unknown as { flushChain: Promise<void> };
+        internals.flushChain = new Promise<void>(() => {});
+        transport.info('stalled', { seq: 1 });
+        const pending = transport.flushPending();
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect(pending).resolves.toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('enforces in-flight byte backpressure when flooded beyond the 4 MiB async flush budget', async () => {
+      transport.enableFileLogging(tempDir);
+      const payloadChunkSize = 64 * 1024;
+      const payloadText = 'x'.repeat(payloadChunkSize);
+      const floodedCount = 96; // ~6 MiB > 4 MiB MAX_INFLIGHT_FLUSH_BYTES
+      const maxInflightBytes = 4 * 1024 * 1024;
+
+      for (let index = 0; index < floodedCount; index++) {
+        transport.info('backpressure', { seq: index, payload: payloadText });
+        const internals = transport as unknown as {
+          inFlightBytes: number;
+          bufferedBytes: number;
+        };
+        expect(internals.inFlightBytes + internals.bufferedBytes).toBeLessThanOrEqual(
+          maxInflightBytes,
+        );
+      }
+
+      await transport.flushPending();
+      const settledInternals = transport as unknown as {
+        inFlightBytes: number;
+        bufferedBytes: number;
+      };
+      expect(settledInternals.inFlightBytes).toBe(0);
+      expect(settledInternals.bufferedBytes).toBe(0);
+
+      const writtenBeforeRecovery = readLines().length;
+      expect(writtenBeforeRecovery).toBeGreaterThan(0);
+      expect(writtenBeforeRecovery).toBeLessThan(floodedCount);
+      // Every shed line is accounted for instead of disappearing silently.
+      expect(transport.getDroppedLineCount()).toBe(floodedCount - writtenBeforeRecovery);
+
+      // Once the in-flight queue drains, new log lines are accepted again.
+      transport.info('backpressure', { event: 'recovered_after_drain' });
+      await transport.flushPending();
+      const finalContents = readFileSync(transport.getFilePath()!, 'utf8');
+      expect(finalContents).toContain('"event":"recovered_after_drain"');
+      await transport.detach();
+    });
   });
 });

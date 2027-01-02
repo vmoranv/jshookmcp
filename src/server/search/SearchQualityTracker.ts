@@ -1,5 +1,6 @@
 import { RingBuffer } from '@utils/RingBuffer';
 import type { SnapshotSource } from '@server/persistence/RuntimeSnapshotScheduler';
+import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
 import {
   getGlobalInstrumentation,
   MetricNames,
@@ -107,18 +108,51 @@ function percentile(sorted: number[], p: number): number {
   return sorted[Math.max(0, idx)] ?? 0;
 }
 
+/** Default LRU cap on distinct session IDs tracked for `associateLastSearch`. */
+export const DEFAULT_MAX_SEARCH_SESSIONS = 256;
+
+/** Fallback session key used when calls execute outside a session-scoped `ToolRequestContext`. */
+const DEFAULT_SEARCH_SESSION_BUCKET = '';
+
+/** Ring-buffer capacity for recent search query records. */
+const MAX_SEARCH_HISTORY = 1000;
+
 export class SearchQualityTracker implements SnapshotSource {
-  private readonly MAX_HISTORY = 1000;
+  private readonly MAX_HISTORY = MAX_SEARCH_HISTORY;
   private readonly records = new RingBuffer<SearchQueryRecord>(this.MAX_HISTORY);
+  private readonly lastRecordIdBySession = new Map<string, string>();
+  private readonly maxTrackedSessions: number;
   private lastRecordId: string | undefined;
   private dirty = false;
 
+  /**
+   * Create a search-quality tracker with bounded per-session last-search correlation.
+   *
+   * @param options - Optional capacity override for tracked concurrent sessions.
+   */
+  constructor(options: { maxTrackedSessions?: number } = {}) {
+    this.maxTrackedSessions = Math.max(
+      1,
+      Math.trunc(options.maxTrackedSessions ?? DEFAULT_MAX_SEARCH_SESSIONS) || 1,
+    );
+  }
+
+  /**
+   * Record a tool-search query and bind its ID to the active caller session.
+   *
+   * @param query - Raw search query string.
+   * @param returnedTools - Ordered tool names returned by the search engine.
+   * @param returnedScores - Corresponding relevance scores.
+   * @param latencyMs - Search execution latency in milliseconds.
+   * @param options - Optional pre-generated ID, BM25 top score, or explicit session override.
+   * @returns Identifier of the recorded search entry.
+   */
   recordSearch(
     query: string,
     returnedTools: string[],
     returnedScores: number[],
     latencyMs: number,
-    options?: { id?: string; bm25TopScore?: number },
+    options?: { id?: string; bm25TopScore?: number; sessionId?: string },
   ): string {
     const id = options?.id ?? generateId();
     const record: SearchQueryRecord = {
@@ -131,7 +165,9 @@ export class SearchQualityTracker implements SnapshotSource {
       ...(options?.bm25TopScore !== undefined ? { bm25TopScore: options.bm25TopScore } : {}),
     };
     this.records.push(record);
-    this.lastRecordId = id;
+    const sessionKey = this.resolveSessionKey(options?.sessionId);
+    this.setSessionLastRecordId(sessionKey, id);
+    if (sessionKey === DEFAULT_SEARCH_SESSION_BUCKET) this.lastRecordId = id;
     this.dirty = true;
     return id;
   }
@@ -154,21 +190,28 @@ export class SearchQualityTracker implements SnapshotSource {
   }
 
   /**
-   * Associate a tool call with the most recent search record.
+   * Associate a tool call with the caller session's most recent search record.
    * Returns the 0-based rank the tool held in that search's results when the
-   * association landed, or undefined when it did not (no last record, or the
-   * tool was not in the returned set). On a successful association the
-   * search_feedback_used metric is emitted through the process-global
-   * instrumentation — living HERE (not on the engine wrapper) because the
-   * production execution path calls this tracker directly, bypassing the
-   * engine; the metric must fire on both paths.
+   * association landed, or undefined when it did not (no last record for this
+   * session, or the tool was not in the returned set). On a successful
+   * association the search_feedback_used metric is emitted through the
+   * process-global instrumentation.
+   *
+   * @param toolName - Name of the executed tool.
+   * @param ok - Optional execution outcome flag.
+   * @param sessionId - Optional explicit caller session ID override.
+   * @returns 0-based rank of `toolName` in the session's last search, or `undefined`.
    */
-  associateLastSearch(toolName: string, ok?: boolean): number | undefined {
-    if (!this.lastRecordId) return undefined;
+  associateLastSearch(toolName: string, ok?: boolean, sessionId?: string): number | undefined {
+    const sessionKey = this.resolveSessionKey(sessionId);
+    const targetRecordId = this.lastRecordIdBySession.get(sessionKey);
+    if (!targetRecordId) return undefined;
+    this.lastRecordIdBySession.delete(sessionKey);
+    this.lastRecordIdBySession.set(sessionKey, targetRecordId);
     // This is on the tool-execution path: scanning the ring directly avoids
     // copying all 1000 records per tool call, and the newest record matches
     // almost immediately.
-    const record = this.records.findLast((r) => r.id === this.lastRecordId);
+    const record = this.records.findLast((r) => r.id === targetRecordId);
     if (!record) return undefined;
     const rank = record.returnedTools.indexOf(toolName);
     if (rank >= 0) {
@@ -350,8 +393,7 @@ export class SearchQualityTracker implements SnapshotSource {
     this.records.clear();
     for (const record of restored) this.records.push(record);
 
-    this.lastRecordId =
-      typeof snapshot.lastRecordId === 'string' ? snapshot.lastRecordId : undefined;
+    this.restoreLastSearch(snapshot.lastRecordId);
 
     // The module-level id counter (`sq-<ts>-<n>`) is shared across tracker
     // instances, so a restored record's id can in principle collide with one
@@ -365,5 +407,38 @@ export class SearchQualityTracker implements SnapshotSource {
     if (maxSuffix > recordCounter) recordCounter = maxSuffix;
 
     this.dirty = false;
+  }
+
+  private restoreLastSearch(id: unknown): void {
+    this.lastRecordIdBySession.clear();
+    this.lastRecordId = typeof id === 'string' ? id : undefined;
+    if (this.lastRecordId !== undefined) {
+      this.setSessionLastRecordId(DEFAULT_SEARCH_SESSION_BUCKET, this.lastRecordId);
+    }
+  }
+
+  /**
+   * Resolve the session bucket key from an explicit override or active `ToolRequestContext`.
+   */
+  private resolveSessionKey(explicitSessionId?: string): string {
+    const explicit = explicitSessionId?.trim();
+    if (explicit) return explicit;
+    const fromContext = getToolRequestContext()?.sessionId?.trim();
+    return fromContext ? fromContext : DEFAULT_SEARCH_SESSION_BUCKET;
+  }
+
+  /**
+   * Store `recordId` under `sessionKey` with LRU eviction beyond `maxTrackedSessions`.
+   */
+  private setSessionLastRecordId(sessionKey: string, recordId: string): void {
+    if (this.lastRecordIdBySession.has(sessionKey)) {
+      this.lastRecordIdBySession.delete(sessionKey);
+    } else if (this.lastRecordIdBySession.size >= this.maxTrackedSessions) {
+      const oldestKey = this.lastRecordIdBySession.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.lastRecordIdBySession.delete(oldestKey);
+      }
+    }
+    this.lastRecordIdBySession.set(sessionKey, recordId);
   }
 }

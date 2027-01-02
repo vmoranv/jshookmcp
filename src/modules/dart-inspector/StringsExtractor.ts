@@ -59,6 +59,11 @@ function keyOf(encoding: 'ascii' | 'utf16le', value: string): string {
   return `${encoding}\u0000${value}`;
 }
 
+/** Hard cap on unique extracted strings retained in `merged` to prevent Map OOM on large binaries. */
+export const DART_MAX_UNIQUE_STRINGS = 100_000;
+
+const MIN_CHUNK_BYTES = 256;
+
 interface ResolvedExtractConfig {
   minLength: number;
   includeRaw: boolean;
@@ -67,6 +72,7 @@ interface ResolvedExtractConfig {
   maxChunkBytes: number;
   overlapBytes: number;
   maxOffsetsPerString: number;
+  maxUniqueStrings: number;
   rules: readonly CategoryRule[];
   windowStart: number;
   windowEnd: number;
@@ -100,17 +106,32 @@ async function statFileWithinLimit(filePath: string): Promise<number> {
   return fileSize;
 }
 
+/**
+ * Validate and normalize `scanWindow` and `scanStride` bounds, rejecting `NaN`
+ * or non-finite numeric values that would otherwise bypass `<` / `<=` checks.
+ *
+ * @param opts - Caller-supplied string extraction options.
+ * @returns Validated window start, window end, and stride.
+ */
 function resolveScanBounds(opts: ExtractOptions): {
   windowStart: number;
   windowEnd: number;
   scanStride: number;
 } {
   const windowStart = opts.scanWindow?.start ?? 0;
-  const windowEnd = opts.scanWindow?.end ?? Number.POSITIVE_INFINITY;
-  if (windowStart < 0 || windowEnd < 0 || windowEnd <= windowStart) {
+  const rawWindowEnd = opts.scanWindow?.end;
+  const windowEnd = rawWindowEnd ?? Number.POSITIVE_INFINITY;
+  const invalidEnd = rawWindowEnd !== undefined && !Number.isFinite(rawWindowEnd);
+  if (
+    !Number.isFinite(windowStart) ||
+    invalidEnd ||
+    windowStart < 0 ||
+    windowEnd < 0 ||
+    windowEnd <= windowStart
+  ) {
     throw new ToolError(
       'VALIDATION',
-      `scanWindow must satisfy 0 <= start < end (got start=${windowStart}, end=${opts.scanWindow?.end ?? 'Infinity'})`,
+      `scanWindow must satisfy 0 <= start < end (got start=${windowStart}, end=${rawWindowEnd ?? 'Infinity'})`,
     );
   }
   const scanStride = opts.scanStride ?? 1;
@@ -123,17 +144,56 @@ function resolveScanBounds(opts: ExtractOptions): {
   return { windowStart, windowEnd, scanStride };
 }
 
+/**
+ * Validate and resolve all extraction options, enforcing 2-byte even overlap
+ * alignment so UTF-16LE scanning never shifts byte-pair parity across chunks.
+ *
+ * @param defaultRules - Base category rules configured on the extractor.
+ * @param opts - Caller-supplied string extraction options.
+ * @returns Fully normalized extraction configuration.
+ */
 function resolveExtractConfig(
   defaultRules: readonly CategoryRule[],
   opts: ExtractOptions,
 ): ResolvedExtractConfig {
   const minLength = opts.minLength ?? DART_MIN_LENGTH;
+  if (!Number.isInteger(minLength) || minLength < 1) {
+    throw new ToolError(
+      'VALIDATION',
+      `minLength must be a positive integer (got ${opts.minLength})`,
+    );
+  }
+
+  const rawMaxChunkBytes = opts.maxChunkBytes ?? DART_MAX_CHUNK_BYTES;
+  if (!Number.isInteger(rawMaxChunkBytes) || rawMaxChunkBytes < 1) {
+    throw new ToolError(
+      'VALIDATION',
+      `maxChunkBytes must be a positive integer (got ${opts.maxChunkBytes})`,
+    );
+  }
+
+  const maxOffsetsPerString = opts.maxOffsetsPerString ?? DART_MAX_OFFSETS_PER_STRING;
+  if (!Number.isInteger(maxOffsetsPerString) || maxOffsetsPerString < 0) {
+    throw new ToolError(
+      'VALIDATION',
+      `maxOffsetsPerString must be a non-negative integer (got ${opts.maxOffsetsPerString})`,
+    );
+  }
+
+  const maxUniqueStrings = opts.maxUniqueStrings ?? DART_MAX_UNIQUE_STRINGS;
+  if (!Number.isInteger(maxUniqueStrings) || maxUniqueStrings < 1) {
+    throw new ToolError(
+      'VALIDATION',
+      `maxUniqueStrings must be a positive integer (got ${opts.maxUniqueStrings})`,
+    );
+  }
+
   const includeRaw = opts.includeRaw ?? false;
   const includeOffsets = opts.includeOffsets ?? true;
   const encoding: EncodingMode = (opts.encoding ?? DART_DEFAULT_ENCODING) as EncodingMode;
-  const maxChunkBytes = Math.max(opts.maxChunkBytes ?? DART_MAX_CHUNK_BYTES, 256);
-  const overlapBytes = Math.min(DART_CHUNK_OVERLAP_BYTES, maxChunkBytes - 1);
-  const maxOffsetsPerString = opts.maxOffsetsPerString ?? DART_MAX_OFFSETS_PER_STRING;
+  const maxChunkBytes = Math.max(rawMaxChunkBytes, MIN_CHUNK_BYTES);
+  const rawOverlap = Math.min(DART_CHUNK_OVERLAP_BYTES, maxChunkBytes - 1);
+  const overlapBytes = rawOverlap - (rawOverlap % 2);
   const rules = mergeRules(defaultRules, opts.customRules, opts.ruleMode ?? 'append');
   const bounds = resolveScanBounds(opts);
 
@@ -145,6 +205,7 @@ function resolveExtractConfig(
     maxChunkBytes,
     overlapBytes,
     maxOffsetsPerString,
+    maxUniqueStrings,
     rules,
     ...bounds,
     regexTimeoutMs: opts.regexTimeoutMs,
@@ -188,10 +249,15 @@ async function scanFileHits(
       for (const hit of scanUtf16le(combined, pendingStart, config.minLength)) recordHit(hit);
     }
 
-    // Keep the trailing `overlapBytes` as the next iteration's prefix.
+    // Keep the trailing `overlapBytes` as the next iteration's prefix, preserving
+    // 2-byte even alignment on `pendingStart` for UTF-16LE pair scanning and copying
+    // into a standalone Buffer so the previous chunk buffer can be garbage-collected.
     nextChunkAbsolute += chunkBuf.length;
-    const keep = Math.min(combined.length, config.overlapBytes);
-    pending = combined.subarray(combined.length - keep);
+    let keep = Math.min(combined.length, config.overlapBytes);
+    if ((nextChunkAbsolute - keep) % 2 !== 0) {
+      keep = keep > 0 ? keep - 1 : 0;
+    }
+    pending = Buffer.from(combined.subarray(combined.length - keep));
     pendingStart = nextChunkAbsolute - keep;
   }
 }
@@ -243,25 +309,32 @@ export class StringsExtractor {
     const recordHit = (hit: Hit) => {
       if (!isOffsetEligible(hit.offset)) return;
       const k = keyOf(hit.encoding, hit.value);
-      let seen = seenOffsetsByKey.get(k);
-      if (!seen) {
-        seen = new Set();
-        seenOffsetsByKey.set(k, seen);
-      }
-      if (seen.has(hit.offset)) return;
-
       const existing = merged.get(k);
       if (!existing) {
-        seen.add(hit.offset);
-        merged.set(k, {
-          value: hit.value,
-          offsets: [hit.offset],
-          encoding: hit.encoding,
-        });
+        if (merged.size >= config.maxUniqueStrings) return;
+        const seen = new Set<number>();
+        seenOffsetsByKey.set(k, seen);
+        if (config.maxOffsetsPerString > 0) {
+          seen.add(hit.offset);
+          merged.set(k, {
+            value: hit.value,
+            offsets: [hit.offset],
+            encoding: hit.encoding,
+          });
+        } else {
+          merged.set(k, {
+            value: hit.value,
+            offsets: [],
+            encoding: hit.encoding,
+            truncated: true,
+          });
+        }
         return;
       }
+      const seen = seenOffsetsByKey.get(k);
+      if (seen?.has(hit.offset)) return;
       if (existing.offsets.length < config.maxOffsetsPerString) {
-        seen.add(hit.offset);
+        seen?.add(hit.offset);
         // Insert keeping ascending order. Since we may receive offsets out of
         // order (rare but possible across chunk reflow), use binary insert.
         insertSortedUnique(existing.offsets, hit.offset);
