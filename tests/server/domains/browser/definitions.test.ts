@@ -627,6 +627,7 @@ describe('browser tool definitions', () => {
         'funcaptcha',
         'turnstile',
       ]);
+      expect(taskKind.default).toBe('recaptcha_v2');
       expect(responseSelector.type).toBe('string');
       expect(callbackName.type).toBe('string');
     });

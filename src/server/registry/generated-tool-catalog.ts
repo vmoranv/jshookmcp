@@ -35402,6 +35402,7 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             enum: ['recaptcha_v2', 'recaptcha_v3', 'hcaptcha', 'funcaptcha', 'turnstile'],
             description: 'Explicit widget solver task kind (default: recaptcha_v2)',
+            default: 'recaptcha_v2',
           },
           siteKey: {
             type: 'string',

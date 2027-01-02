@@ -6,6 +6,19 @@ import { handleSafe, type ToolResponse } from '@server/domains/shared/ResponseBu
 import { emitBusEvent, type EventBus, type ServerEventMap } from '@server/EventBus';
 import { extractCamoufoxConfig } from './camoufox-config';
 
+function isDisplayUnavailableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /headed browser without.*(?:xserver|x server|display)/i.test(message) ||
+    /(?:no|missing|cannot|can't|failed to|unable to).{0,80}(?:display|xserver|x server)/i.test(
+      message,
+    ) ||
+    /(?:display|xserver|x server).{0,80}(?:not running|not available|missing|cannot|failed|unavailable)/i.test(
+      message,
+    )
+  );
+}
+
 export type CamoufoxWaitUntil = PageNavigationWaitUntil;
 
 export type CamoufoxPage = Awaited<ReturnType<CamoufoxBrowserManager['newPage']>> & {
@@ -29,8 +42,9 @@ export async function handleCamoufoxLaunchFlow(
   args: Record<string, unknown>,
 ): Promise<ToolResponse> {
   return handleSafe(async () => {
-    const config = extractCamoufoxConfig(args, false);
+    let config = extractCamoufoxConfig(args, false);
     const mode = argString(args, 'mode', 'launch');
+    const hasExplicitHeadless = Object.prototype.hasOwnProperty.call(args, 'headless');
 
     if (mode === 'connect') {
       const wsEndpoint = argString(args, 'wsEndpoint');
@@ -55,8 +69,18 @@ export async function handleCamoufoxLaunchFlow(
       };
     }
 
-    const manager = new CamoufoxBrowserManager(config);
-    await manager.launch();
+    let manager = new CamoufoxBrowserManager(config);
+    try {
+      await manager.launch();
+    } catch (error) {
+      if (hasExplicitHeadless || config.headless !== false || !isDisplayUnavailableError(error)) {
+        throw error;
+      }
+
+      config = { ...config, headless: true };
+      manager = new CamoufoxBrowserManager(config);
+      await manager.launch();
+    }
     context.setCamoufoxManager(manager);
     context.setActiveDriver('camoufox');
     context.clearCamoufoxPage();

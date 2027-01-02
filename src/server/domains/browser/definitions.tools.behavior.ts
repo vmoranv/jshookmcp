@@ -92,6 +92,7 @@ export const behaviorTools: Tool[] = [
         'taskKind',
         ['recaptcha_v2', 'recaptcha_v3', 'hcaptcha', 'funcaptcha', 'turnstile'],
         'Explicit widget solver task kind (default: recaptcha_v2)',
+        { default: 'recaptcha_v2' },
       )
       .string('siteKey', 'Widget site key')
       .string('pageUrl', 'Page URL')

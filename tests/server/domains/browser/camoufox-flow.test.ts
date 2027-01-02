@@ -85,6 +85,67 @@ describe('camoufox-flow', () => {
       expect(ctx.setCamoufoxManager).toHaveBeenCalled();
     });
 
+    it('falls back to headless only when the default headed launch has no X server', async () => {
+      mockManager.launch
+        .mockRejectedValueOnce(
+          new Error(
+            'browserType.launch: Looks like you launched a headed browser without having a XServer running.',
+          ),
+        )
+        .mockResolvedValueOnce(undefined);
+      const ctx = makeContext();
+
+      const result = await handleCamoufoxLaunchFlow(ctx, {});
+      const body = parseJson<BrowserLaunchResponse>(result);
+
+      expect(body.success).toBe(true);
+      expect(mockManager.constructorArgs).toHaveLength(2);
+      expect(mockManager.constructorArgs[0]).toMatchObject({ headless: false });
+      expect(mockManager.constructorArgs[1]).toMatchObject({ headless: true });
+      expect(ctx.setCamoufoxManager).toHaveBeenCalledOnce();
+    });
+
+    it('does not retry a display error when headless is explicitly false', async () => {
+      const displayError = new Error('headed browser without an X server');
+      mockManager.launch.mockRejectedValueOnce(displayError);
+      const ctx = makeContext();
+
+      const result = await handleCamoufoxLaunchFlow(ctx, { headless: false });
+      const body = parseJson<BrowserLaunchResponse>(result);
+
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('headed browser without an X server');
+      expect(mockManager.constructorArgs).toHaveLength(1);
+      expect(mockManager.launch).toHaveBeenCalledOnce();
+    });
+
+    it('does not retry a display error when headless is explicitly true', async () => {
+      const displayError = new Error('no DISPLAY environment variable specified');
+      mockManager.launch.mockRejectedValueOnce(displayError);
+      const ctx = makeContext();
+
+      const result = await handleCamoufoxLaunchFlow(ctx, { headless: true });
+      const body = parseJson<BrowserLaunchResponse>(result);
+
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('no DISPLAY environment variable specified');
+      expect(mockManager.constructorArgs).toHaveLength(1);
+      expect(mockManager.launch).toHaveBeenCalledOnce();
+    });
+
+    it('does not retry non-display launch errors when headless is omitted', async () => {
+      mockManager.launch.mockRejectedValueOnce(new Error('Camoufox executable is missing'));
+      const ctx = makeContext();
+
+      const result = await handleCamoufoxLaunchFlow(ctx, {});
+      const body = parseJson<BrowserLaunchResponse>(result);
+
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('Camoufox executable is missing');
+      expect(mockManager.constructorArgs).toHaveLength(1);
+      expect(mockManager.launch).toHaveBeenCalledOnce();
+    });
+
     it('passes camoufox 0.10.2 config fields to CamoufoxBrowserManager', async () => {
       const ctx = makeContext();
       const result = await handleCamoufoxLaunchFlow(ctx, {
