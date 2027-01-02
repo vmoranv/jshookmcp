@@ -14,6 +14,8 @@ export interface RoutingState {
   hasActivePage: boolean;
   networkEnabled: boolean;
   capturedRequestCount: number;
+  /** Whether a live CDP session is attached to the browser or a managed target. */
+  cdpSessionActive?: boolean;
 }
 
 // ── Lazy Tool Index ──
@@ -150,10 +152,45 @@ export function probeCapturedRequests(ctx: MCPServerContext): number {
   }
 }
 
+/**
+ * Probe for a live CDP connection without treating an available page as proof
+ * of attachment. Network monitoring and managed target sessions expose the
+ * same status flag, so either path can satisfy CDP-backed prerequisites.
+ */
+export function probeCdpSessionActive(ctx: MCPServerContext): boolean {
+  if (ctx.consoleMonitor && typeof ctx.consoleMonitor.getNetworkStatus === 'function') {
+    try {
+      if (ctx.consoleMonitor.getNetworkStatus().cdpSessionActive) return true;
+    } catch {
+      /* probe failure → try the collector state below */
+    }
+  }
+
+  const collector = ctx.collector;
+  if (collector && typeof collector.getBrowserTargetSessionManager === 'function') {
+    try {
+      if (collector.getBrowserTargetSessionManager().getStatus().cdpSessionActive) return true;
+    } catch {
+      /* probe failure → try the attached target fallback below */
+    }
+  }
+
+  if (collector && typeof collector.getAttachedTargetSession === 'function') {
+    try {
+      return collector.getAttachedTargetSession() !== null;
+    } catch {
+      /* probe failure → report no active CDP session */
+    }
+  }
+
+  return false;
+}
+
 export async function getRoutingState(ctx: MCPServerContext): Promise<RoutingState> {
   return {
     hasActivePage: await probeActivePage(ctx),
     networkEnabled: probeNetworkEnabled(ctx),
     capturedRequestCount: probeCapturedRequests(ctx),
+    cdpSessionActive: probeCdpSessionActive(ctx),
   };
 }

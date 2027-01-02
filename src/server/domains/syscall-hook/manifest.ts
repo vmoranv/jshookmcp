@@ -165,8 +165,8 @@ const manifest = {
   },
   toolDependencies: [
     {
-      from: 'memory',
-      to: 'syscall-hook',
+      from: 'memory_first_scan',
+      to: 'syscall_start_monitor',
       relation: 'uses',
       weight: 0.5,
     },

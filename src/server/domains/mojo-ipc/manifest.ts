@@ -120,8 +120,8 @@ const manifest: DomainManifest<typeof DEP_KEY, MojoIPCHandlers, typeof DOMAIN> =
   },
   toolDependencies: [
     {
-      from: 'browser',
-      to: 'mojo-ipc',
+      from: 'browser_launch',
+      to: 'mojo_monitor',
       relation: 'uses',
       weight: 0.8,
     },

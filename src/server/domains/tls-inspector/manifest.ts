@@ -241,8 +241,8 @@ const manifest = {
   },
   toolDependencies: [
     {
-      from: 'network',
-      to: 'tls-inspector',
+      from: 'network_enable',
+      to: 'tls_keylog_enable',
       relation: 'uses',
       weight: 0.8,
     },

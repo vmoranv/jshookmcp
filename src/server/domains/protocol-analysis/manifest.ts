@@ -212,8 +212,8 @@ const manifest = {
       weight: 0.8,
     },
     {
-      from: 'network',
-      to: 'protocol-analysis',
+      from: 'network_get_requests',
+      to: 'proto_auto_detect',
       relation: 'uses',
       weight: 0.7,
     },
