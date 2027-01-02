@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { shannonEntropy, slidingEntropy } from '@modules/binary-secrets/entropy';
+import {
+  scanSlidingEntropy,
+  shannonEntropy,
+  slidingEntropy,
+} from '@modules/binary-secrets/entropy';
 
 describe('shannonEntropy', () => {
   it('returns 0 for an all-zero buffer', () => {
@@ -82,5 +86,47 @@ describe('slidingEntropy', () => {
     }
     expect(bestOffset).toBe(48);
     expect(bestEntropy).toBeCloseTo(5, 5);
+  });
+
+  it('maintains < 1e-12 drift across the 65536-byte periodic resync boundary', () => {
+    const len = 70_000;
+    const buf = new Uint8Array(len);
+    let state = 0x9e37_79b9;
+    for (let i = 0; i < len; i++) {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      buf[i] = state & 0xff;
+    }
+
+    const w = 32;
+    const checkedOffsets = new Set([0, 1024, 65_535, 65_536, 65_537, len - w]);
+    for (const [offset, e] of slidingEntropy(buf, w)) {
+      if (checkedOffsets.has(offset)) {
+        const exact = shannonEntropy(buf, offset, w);
+        expect(Math.abs(e - exact)).toBeLessThan(1e-12);
+      }
+    }
+  });
+});
+
+describe('scanSlidingEntropy', () => {
+  it('matches slidingEntropy threshold filtering exactly without missing hits', () => {
+    const buf = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) buf[i] = (i * 53 + 7) & 0xff;
+    const w = 16;
+    const minEntropy = 3.7;
+
+    const fromGenerator = [...slidingEntropy(buf, w)].filter(([, e]) => e >= minEntropy);
+    const fromScanner: Array<readonly [number, number]> = [];
+    scanSlidingEntropy(buf, w, minEntropy, (offset, entropy) => {
+      fromScanner.push([offset, entropy]);
+    });
+
+    expect(fromScanner).toHaveLength(fromGenerator.length);
+    for (let i = 0; i < fromGenerator.length; i++) {
+      expect(fromScanner[i]![0]).toBe(fromGenerator[i]![0]);
+      expect(fromScanner[i]![1]).toBeCloseTo(fromGenerator[i]![1], 12);
+    }
   });
 });

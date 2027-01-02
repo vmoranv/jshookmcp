@@ -188,6 +188,37 @@ describe('KeyExtractor — option filtering', () => {
     expect(aes!.context!.before.length).toBeLessThanOrEqual(16); // 8 bytes hex = 16 chars
     expect(aes!.context!.beforeAscii.length).toBeLessThanOrEqual(8);
   });
+
+  it('reuses a single FileHandle to materialize accurate before/after context for multiple hits', async () => {
+    const p = join(workDir, 'multi-context.bin');
+    const prefix = Buffer.from('BEFORE01', 'ascii');
+    const key1 = Buffer.alloc(16);
+    for (let i = 0; i < 16; i++) key1[i] = (i * 19 + 5) & 0xff;
+    const middle = Buffer.from('MIDDLE02', 'ascii');
+    const key2 = Buffer.alloc(16);
+    for (let i = 0; i < 16; i++) key2[i] = (i * 29 + 11) & 0xff;
+    const suffix = Buffer.from('AFTER003', 'ascii');
+    const full = Buffer.concat([prefix, key1, middle, key2, suffix]);
+    await writeFile(p, full);
+
+    const extractor = new KeyExtractor();
+    const result = await extractor.extractFromFile(p, {
+      keyLengths: [16],
+      formats: ['raw'],
+      minEntropy: 3.9,
+      contextBytes: 8,
+      maxResults: 100,
+    });
+
+    const hit1 = result.candidates.find((c) => c.offset === prefix.length);
+    const hit2 = result.candidates.find(
+      (c) => c.offset === prefix.length + key1.length + middle.length,
+    );
+    expect(hit1?.context?.beforeAscii).toBe('BEFORE01');
+    expect(hit1?.context?.afterAscii).toBe('MIDDLE02');
+    expect(hit2?.context?.beforeAscii).toBe('MIDDLE02');
+    expect(hit2?.context?.afterAscii).toBe('AFTER003');
+  });
 });
 
 describe('KeyExtractor — cross-chunk and large input', () => {
