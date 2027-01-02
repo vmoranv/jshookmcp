@@ -404,18 +404,46 @@ export class BrowserLifecycleManager {
     ) => Promise<Browser>,
     target: string,
   ): Promise<void> {
-    if (this.browser) {
-      await this.disposeCurrentBrowser(false, async () => {});
-    }
     logger.info(`Connecting to existing browser: ${target}`);
-    this.browser = await connectWithTimeout(connectOptions, target);
-    this.connectedToExistingBrowser = true;
-    this.currentLaunchOptions = null;
-    const browser = this.browser;
-    browser.on('disconnected', () => {
-      this.handleBrowserDisconnected(browser);
-    });
-    this.touch();
-    logger.success('Connected to existing browser successfully');
+    // Keep the current browser alive while Chrome waits for approval.
+    const release = this.acquireActivityLease();
+    try {
+      const candidate = await connectWithTimeout(connectOptions, target);
+      const previous = this.browser;
+      if (candidate === previous) return;
+      if (previous) {
+        const previousState = {
+          connectedToExistingBrowser: this.connectedToExistingBrowser,
+          chromePid: this.chromePid,
+          currentHeadless: this.currentHeadless,
+          currentLaunchOptions: this.currentLaunchOptions,
+        };
+        try {
+          await this.disposeCurrentBrowser(false, async () => {});
+        } catch (error) {
+          if (!this.browser && previous.connected !== false) {
+            this.browser = previous;
+            this.connectedToExistingBrowser = previousState.connectedToExistingBrowser;
+            this.chromePid = previousState.chromePid;
+            this.currentHeadless = previousState.currentHeadless;
+            this.currentLaunchOptions = previousState.currentLaunchOptions;
+          }
+          // The candidate belongs to the user. Only detach our CDP client.
+          try {
+            await candidate.disconnect();
+          } catch (cleanupError) {
+            logger.warn('Failed to disconnect candidate after browser swap failure:', cleanupError);
+          }
+          throw error;
+        }
+      }
+      this.browser = candidate;
+      this.connectedToExistingBrowser = true;
+      this.currentLaunchOptions = null;
+      candidate.on('disconnected', () => this.handleBrowserDisconnected(candidate));
+      logger.success('Connected to existing browser successfully');
+    } finally {
+      release();
+    }
   }
 }

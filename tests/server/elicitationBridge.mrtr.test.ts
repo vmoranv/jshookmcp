@@ -31,6 +31,37 @@ describe('ElicitationBridge — MRTR (InputRequiredResult) support', () => {
     expect(decoded?.data.pageUrl).toBe(buildTestUrl('x'));
   });
 
+  it('does not consume a token when it is only read', () => {
+    const { bridge } = makeBridge();
+    const token = bridge.createRequestState(
+      { formParams: { message: 'x', requestedSchema: { type: 'object', properties: {} } } },
+      { kind: 'captcha_manual', ttlMs: 60_000 },
+    );
+
+    expect(bridge.readRequestState(token)).not.toBeNull();
+    expect(bridge.readRequestState(token)).not.toBeNull();
+    expect(bridge.resumeFromState(token, 'captcha_manual')).not.toBeNull();
+    expect(bridge.readRequestState(token)).not.toBeNull();
+  });
+
+  it('consumes a resume token once, including concurrent resume attempts', async () => {
+    const { bridge } = makeBridge();
+    const token = bridge.createRequestState(
+      { formParams: { message: 'x', requestedSchema: { type: 'object', properties: {} } } },
+      { kind: 'captcha_manual', ttlMs: 60_000 },
+    );
+
+    const attempts = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        Promise.resolve().then(() => bridge.resumeFromState(token, 'captcha_manual')),
+      ),
+    );
+    expect(attempts.filter((attempt) => attempt !== null)).toHaveLength(1);
+    expect(bridge.resumeFromState(token, 'captcha_manual')).toBeNull();
+    expect(makeBridge().bridge.resumeFromState(token, 'captcha_manual')).toBeNull();
+    expect(bridge.resumeFromState(token + '=', 'captcha_manual')).toBeNull();
+  });
+
   it('requestState rejects tampered ciphertext and wrong version prefixes', () => {
     const { bridge } = makeBridge();
     const token = bridge.createRequestState({ a: 1 });
@@ -87,6 +118,7 @@ describe('ElicitationBridge — MRTR (InputRequiredResult) support', () => {
       { kind: 'other_flow' },
     );
     expect(bridge.resumeFromState(token, 'captcha_manual')).toBeNull();
+    expect(bridge.resumeFromState(token, 'other_flow')).not.toBeNull();
   });
 
   it('requestInputAndAwait resumes the executor on accept (elicitation-capable client)', async () => {

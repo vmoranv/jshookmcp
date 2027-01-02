@@ -61,8 +61,26 @@ interface BrowserControlHandlersDeps {
 
 export class BrowserControlHandlers {
   private deps: BrowserControlHandlersDeps;
+  private connectOperation: Promise<void> = Promise.resolve();
+
   constructor(deps: BrowserControlHandlersDeps) {
     this.deps = deps;
+  }
+
+  /** Serialize the full connect-and-select transaction against the shared collector. */
+  private async runSerializedConnect<T>(operation: () => Promise<T>): Promise<T> {
+    const predecessor = this.connectOperation;
+    let release!: () => void;
+    this.connectOperation = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await predecessor;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
   }
 
   private pickPreferredAttachPage(
@@ -350,9 +368,22 @@ export class BrowserControlHandlers {
 
   private isChromeApprovalError(error: unknown): boolean {
     const message = error instanceof Error ? error.message : String(error);
-    return /click Allow|remote debugging approval|manual approval|DevToolsActivePort/i.test(
-      message,
-    );
+    // An explicit approval prompt takes precedence even when the connection
+    // attempt also reports a timeout or handshake failure.
+    if (/remote debugging approval|manual approval|click Allow/i.test(message)) {
+      return true;
+    }
+
+    // Generic transport failures do not establish that Chrome displayed an
+    // approval prompt.
+    if (
+      /DevToolsActivePort|ECONNREFUSED|timed?\s*out|CDP handshake|handshake did not complete/i.test(
+        message,
+      )
+    ) {
+      return false;
+    }
+    return false;
   }
 
   private serializeChromeConnectRequest(request: ChromeConnectRequest): string {
@@ -387,18 +418,23 @@ export class BrowserControlHandlers {
           .set('approvalHint', approvalHint)
           .json();
       }
+      const currentSessionId = this.getCurrentSessionId() ?? 'default';
+      const matchesApprovalState = (state: {
+        connectRequest?: ChromeConnectRequest;
+        sessionId?: string;
+      }) =>
+        state.sessionId === currentSessionId &&
+        !!state.connectRequest &&
+        this.serializeChromeConnectRequest(state.connectRequest) ===
+          this.serializeChromeConnectRequest(request);
+
+      // Validate the token before looking at the user response, but defer the
+      // single-use commit until approval is explicitly confirmed.
       const decoded = bridge.resumeFromState<{
         connectRequest?: ChromeConnectRequest;
         sessionId?: string;
-      }>(resumeToken, 'chrome_connect_approval');
-      const currentSessionId = this.getCurrentSessionId() ?? 'default';
-      if (
-        !decoded ||
-        decoded.state.data.sessionId !== currentSessionId ||
-        !decoded.state.data.connectRequest ||
-        this.serializeChromeConnectRequest(decoded.state.data.connectRequest) !==
-          this.serializeChromeConnectRequest(request)
-      ) {
+      }>(resumeToken, 'chrome_connect_approval', matchesApprovalState, { consume: false });
+      if (!decoded) {
         return R.fail(
           'resumeToken is invalid, expired, bound to another session, or from a different Chrome approval flow. Retry the attach call.',
         )
@@ -410,6 +446,21 @@ export class BrowserControlHandlers {
       if (responses.approved !== true) {
         return R.fail('Chrome connection approval was not confirmed by the user.')
           .set('inputResult', responses.approved === false ? 'declined' : 'incomplete')
+          .set('approvalHint', approvalHint)
+          .json();
+      }
+
+      // Re-validate and atomically consume after approval. A concurrent or
+      // later retry can therefore not reuse the token after a failed connect.
+      const consumed = bridge.resumeFromState(
+        resumeToken,
+        'chrome_connect_approval',
+        matchesApprovalState,
+      );
+      if (!consumed) {
+        return R.fail(
+          'resumeToken is invalid, expired, bound to another session, or already used. Retry the attach call.',
+        )
           .set('approvalHint', approvalHint)
           .json();
       }
@@ -505,10 +556,15 @@ export class BrowserControlHandlers {
   }
 
   async handleBrowserLaunch(args: Record<string, unknown>): Promise<ToolResponse> {
+    return this.runSerializedConnect(() => this.handleBrowserLaunchInner(args));
+  }
+
+  private async handleBrowserLaunchInner(args: Record<string, unknown>): Promise<ToolResponse> {
+    let claimedLease: { alreadyOwned: boolean; totalOwners: number } | undefined;
+    const sessionId = this.getCurrentSessionId() ?? '';
     try {
       const driver = this.parseBrowserDriver(args);
       const mode = this.parseBrowserLaunchMode(args);
-      const sessionId = this.getCurrentSessionId() ?? '';
       const lease = this.deps.sessionCoordinator?.getBrowserLease(sessionId);
 
       const leaseBlock = browserLaunchLeaseBlock(mode, lease);
@@ -519,18 +575,26 @@ export class BrowserControlHandlers {
       }
 
       if (mode === 'connect') {
-        return this.connectChromeBrowser(args, sessionId);
+        return await this.connectChromeBrowser(args, sessionId);
       }
 
       const launchRequest = this.parseChromeLaunchRequest(args);
       try {
         const launch = await this.deps.collector.launch(launchRequest);
+        // Claim immediately after a successful launch. Tab discovery and
+        // registry synchronization below can fail, so keep the claim in scope
+        // for rollback by the outer catch.
+        claimedLease = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
         if (launch.action === 'relaunched') {
           this.markMonitoringContextChanged('browser_launch_relaunch');
         }
 
         // Auto-select the first tab so page_navigate / page_evaluate work immediately after launch.
-        const { pages, claim, currentPage } = await this.finishLaunch('browser_launch', sessionId);
+        const { pages, claim, currentPage } = await this.finishLaunch(
+          'browser_launch',
+          sessionId,
+          claimedLease,
+        );
 
         const status = await this.deps.collector.getStatus();
 
@@ -559,6 +623,10 @@ export class BrowserControlHandlers {
         if (!this.shouldAttemptLinuxHeadfulFallback(launchRequest.headless, error)) {
           throw error;
         }
+        if (claimedLease && !claimedLease.alreadyOwned) {
+          this.deps.sessionCoordinator?.releaseBrowserLease(sessionId);
+        }
+        claimedLease = undefined;
 
         const reason = error instanceof Error ? error.message : String(error);
         logger.warn(`Headful launch failed on Linux, fallback to headless=true: ${reason}`);
@@ -567,9 +635,11 @@ export class BrowserControlHandlers {
           ...launchRequest,
           headless: true,
         });
+        claimedLease = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
         const { pages, claim, currentPage } = await this.finishLaunch(
           'browser_launch_fallback',
           sessionId,
+          claimedLease,
         );
         const fallbackStatus = await this.deps.collector.getStatus();
 
@@ -599,6 +669,9 @@ export class BrowserControlHandlers {
           .json();
       }
     } catch (error) {
+      if (claimedLease && !claimedLease.alreadyOwned) {
+        this.deps.sessionCoordinator?.releaseBrowserLease(sessionId);
+      }
       return R.fail(error).json();
     }
   }
@@ -695,8 +768,6 @@ export class BrowserControlHandlers {
               ? this.deps.fleetRouter.getStats()
               : undefined,
           tabRevision: this.getTabRevision(),
-          scheduler: this.deps.sessionCoordinator?.getQueueStats(),
-          fleet: this.deps.fleetRouter?.getStats(),
         })
         .json();
     } catch (e) {
@@ -717,8 +788,13 @@ export class BrowserControlHandlers {
   }
 
   async handleBrowserListTabs(args: Record<string, unknown>): Promise<ToolResponse> {
-    const connectRequest = this.parseChromeConnectRequest(args);
+    return this.runSerializedConnect(() => this.handleBrowserListTabsInner(args));
+  }
+
+  private async handleBrowserListTabsInner(args: Record<string, unknown>): Promise<ToolResponse> {
+    let connectRequest: ChromeConnectRequest = {};
     try {
+      connectRequest = this.parseChromeConnectRequest(args);
       if (this.hasChromeConnectRequest(connectRequest)) {
         const approvalResponse = await this.connectChromeWithApproval(connectRequest, args);
         if (approvalResponse) return approvalResponse;
@@ -906,7 +982,13 @@ export class BrowserControlHandlers {
   }
 
   async handleBrowserAttach(args: Record<string, unknown>): Promise<ToolResponse> {
+    return this.runSerializedConnect(() => this.handleBrowserAttachInner(args));
+  }
+
+  private async handleBrowserAttachInner(args: Record<string, unknown>): Promise<ToolResponse> {
     let connectRequest: ChromeConnectRequest | null = null;
+    let claimedLease: { alreadyOwned: boolean; totalOwners: number } | undefined;
+    const sessionId = this.getCurrentSessionId();
     try {
       connectRequest = this.parseChromeConnectRequest(args);
 
@@ -916,10 +998,13 @@ export class BrowserControlHandlers {
         ).json();
       }
 
-      const sessionId = this.getCurrentSessionId();
       const existingLease = this.deps.sessionCoordinator?.getBrowserLease(sessionId);
       const approvalResponse = await this.connectChromeWithApproval(connectRequest, args);
       if (approvalResponse) return approvalResponse;
+      // Claim immediately after collector.connect succeeds. The remaining
+      // tab/monitor setup is then owned by this session and can be rolled back
+      // cleanly if any setup step fails.
+      claimedLease = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
       const clearedTarget = await this.deps.clearAttachedTargetContext('browser_attach');
 
       const { pageIndexProvided, requestedIndex } = parseAttachPageIndex(args);
@@ -950,7 +1035,6 @@ export class BrowserControlHandlers {
       }
 
       const status = await this.deps.collector.getStatus();
-      const claim = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
       const attachedTargetInfo = this.deps.collector.getAttachedTargetInfo();
       this.deps.onBrowserAttachStateChanged?.({
         endpoint: this.describeChromeConnectRequest(connectRequest),
@@ -982,7 +1066,7 @@ export class BrowserControlHandlers {
             pageIndexProvided,
             existingLease,
           ),
-          browserSessionOwners: claim?.totalOwners ?? 1,
+          browserSessionOwners: claimedLease?.totalOwners ?? 1,
           contextSwitched: pages.length > 0,
           detachedCdpTarget: clearedTarget.detached,
           detachedCdpTargetId: clearedTarget.targetId,
@@ -1002,6 +1086,9 @@ export class BrowserControlHandlers {
         })
         .json();
     } catch (error) {
+      if (claimedLease && !claimedLease.alreadyOwned) {
+        this.deps.sessionCoordinator?.releaseBrowserLease(sessionId);
+      }
       this.deps.onBrowserAttachStateChanged?.({
         endpoint: connectRequest ? this.describeChromeConnectRequest(connectRequest) : null,
       });
@@ -1016,17 +1103,18 @@ export class BrowserControlHandlers {
   private async finishLaunch(
     registrySyncTag: string,
     sessionId: string,
+    preclaimedLease?: { totalOwners?: number } | null,
   ): Promise<{
     pages: Awaited<ReturnType<CodeCollector['listPages']>>;
     claim: { totalOwners?: number } | null | undefined;
     currentPage: Awaited<ReturnType<CodeCollector['listPages']>>[number] | undefined;
   }> {
+    const claim = preclaimedLease ?? this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
     const pages = await this.deps.collector.listPages();
     if (pages.length > 0) {
       await this.deps.collector.selectPage(0);
       await this.syncTabRegistryWithCollectorPages(registrySyncTag);
     }
-    const claim = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
     const currentPage = pages[0];
     this.deps.onBrowserAttachStateChanged?.({
       endpoint: null,
@@ -1060,56 +1148,66 @@ export class BrowserControlHandlers {
       ).json();
     }
 
+    const existingLease = this.deps.sessionCoordinator?.getBrowserLease(sessionId);
     const approvalResponse = await this.connectChromeWithApproval(connectRequest, args);
     if (approvalResponse) return approvalResponse;
-    const existingLease = this.deps.sessionCoordinator?.getBrowserLease(sessionId);
-    const clearedTarget = await this.deps.clearAttachedTargetContext('browser_launch_connect');
-    const { pages, isolatedTabCreated, selectedIndex } = await this.selectAttachPage(
-      false,
-      0,
-      existingLease,
-    );
-    const registry = this.deps.getTabRegistry();
-    const syncedPageId = await this.syncTabRegistryWithCollectorPages('browser_launch_connect');
-    const actualIndex = pages.length > 0 ? Math.min(selectedIndex, pages.length - 1) : 0;
-    const tab =
-      syncedPageId && typeof (registry as { getTabById?: unknown }).getTabById === 'function'
-        ? registry.getTabById(syncedPageId)
-        : pages.length > 0
-          ? registry.setCurrentByIndex(actualIndex)
-          : null;
-    const selected = pages[actualIndex];
-    const claim = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
-    const status = await this.deps.collector.getStatus();
+    // Claim immediately after collector.connect succeeds. The remaining
+    // target, tab, registry, and status setup can fail and must roll back a
+    // newly-created lease instead of leaving the browser unowned.
+    const claimedLease = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
+    try {
+      const clearedTarget = await this.deps.clearAttachedTargetContext('browser_launch_connect');
+      const { pages, isolatedTabCreated, selectedIndex } = await this.selectAttachPage(
+        false,
+        0,
+        existingLease,
+      );
+      const registry = this.deps.getTabRegistry();
+      const syncedPageId = await this.syncTabRegistryWithCollectorPages('browser_launch_connect');
+      const actualIndex = pages.length > 0 ? Math.min(selectedIndex, pages.length - 1) : 0;
+      const tab =
+        syncedPageId && typeof (registry as { getTabById?: unknown }).getTabById === 'function'
+          ? registry.getTabById(syncedPageId)
+          : pages.length > 0
+            ? registry.setCurrentByIndex(actualIndex)
+            : null;
+      const selected = pages[actualIndex];
+      const status = await this.deps.collector.getStatus();
 
-    this.emitBrowserLaunched('connect');
+      this.emitBrowserLaunched('connect');
 
-    return R.ok()
-      .merge({
-        driver: 'chrome',
-        mode: 'connect',
-        endpoint: this.describeChromeConnectRequest(connectRequest),
-        autoConnect: this.isAutoConnectRequest(connectRequest),
-        channel: connectRequest.channel ?? null,
-        userDataDir: connectRequest.userDataDir ?? null,
-        manualApprovalMayBeRequired: this.isAutoConnectRequest(connectRequest),
-        approvalHint: this.getAutoConnectApprovalHint(connectRequest),
-        message: 'Connected to existing Chrome browser successfully',
-        selectedIndex: pages.length > 0 ? actualIndex : null,
-        selectedPageId: tab?.pageId ?? null,
-        currentUrl: selected?.url ?? null,
-        currentTitle: selected?.title ?? null,
-        totalPages: pages.length,
-        sessionIsolation: resolveSessionIsolation(isolatedTabCreated, false, existingLease),
-        contextSwitched: pages.length > 0,
-        detachedCdpTarget: clearedTarget.detached,
-        detachedCdpTargetId: clearedTarget.targetId,
-        tabRevision: this.getTabRevision(),
-        manualApprovalCompleted: Boolean(argString(args, 'resumeToken')),
-        browserSessionOwners: claim?.totalOwners ?? 1,
-        status,
-      })
-      .json();
+      return R.ok()
+        .merge({
+          driver: 'chrome',
+          mode: 'connect',
+          endpoint: this.describeChromeConnectRequest(connectRequest),
+          autoConnect: this.isAutoConnectRequest(connectRequest),
+          channel: connectRequest.channel ?? null,
+          userDataDir: connectRequest.userDataDir ?? null,
+          manualApprovalMayBeRequired: this.isAutoConnectRequest(connectRequest),
+          approvalHint: this.getAutoConnectApprovalHint(connectRequest),
+          message: 'Connected to existing Chrome browser successfully',
+          selectedIndex: pages.length > 0 ? actualIndex : null,
+          selectedPageId: tab?.pageId ?? null,
+          currentUrl: selected?.url ?? null,
+          currentTitle: selected?.title ?? null,
+          totalPages: pages.length,
+          sessionIsolation: resolveSessionIsolation(isolatedTabCreated, false, existingLease),
+          contextSwitched: pages.length > 0,
+          detachedCdpTarget: clearedTarget.detached,
+          detachedCdpTargetId: clearedTarget.targetId,
+          tabRevision: this.getTabRevision(),
+          manualApprovalCompleted: Boolean(argString(args, 'resumeToken')),
+          browserSessionOwners: claimedLease?.totalOwners ?? 1,
+          status,
+        })
+        .json();
+    } catch (error) {
+      if (claimedLease && !claimedLease.alreadyOwned) {
+        this.deps.sessionCoordinator?.releaseBrowserLease(sessionId);
+      }
+      throw error;
+    }
   }
 
   /** Attach target selection: isolated tab when joining a shared browser, else

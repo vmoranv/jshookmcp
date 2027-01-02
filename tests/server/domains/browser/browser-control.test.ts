@@ -34,6 +34,8 @@ vi.mock('@src/config/env-bootstrap', () => ({
 }));
 
 import { BrowserControlHandlers } from '@server/domains/browser/handlers/browser-control';
+import { ElicitationBridge } from '@server/ElicitationBridge';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { BrowserSessionCoordinator } from '@server/runtime/BrowserSessionCoordinator';
 
 interface CollectorMock {
@@ -189,6 +191,30 @@ describe('BrowserControlHandlers – handleBrowserLaunch', () => {
     expect(body.success).toBe(true);
     expect(body.mode).toBe('connect');
     expect(body.endpoint).toBe('http://127.0.0.1:9222');
+  });
+
+  it('releases a newly claimed lease when connect setup fails', async () => {
+    const m = createMocks();
+    const coordinator = new BrowserSessionCoordinator(() => m.collector as any);
+    const sessionHandlers = new BrowserControlHandlers({
+      ...m.deps,
+      sessionCoordinator: coordinator,
+    });
+    m.collector.listPages.mockRejectedValueOnce(new Error('tab discovery failed'));
+
+    let body: any;
+    await coordinator.runExclusive('session-connect-failure', async () => {
+      body = parseJson(
+        await sessionHandlers.handleBrowserLaunch({
+          mode: 'connect',
+          browserURL: 'http://127.0.0.1:9222',
+        }),
+      );
+    });
+
+    expect(body.success).toBe(false);
+    expect(body.error).toBe('tab discovery failed');
+    expect(coordinator.getBrowserLease('session-connect-failure').totalOwners).toBe(0);
   });
 
   it('requires browser_attach when a new session joins an owned connection', async () => {
@@ -1060,6 +1086,27 @@ describe('BrowserControlHandlers – handleBrowserAttach', () => {
     expect(body.error).toBe('connection refused');
   });
 
+  it('releases a newly claimed attach lease when tab setup fails', async () => {
+    const m = createMocks();
+    const coordinator = new BrowserSessionCoordinator(() => m.collector as any);
+    const sessionHandlers = new BrowserControlHandlers({
+      ...m.deps,
+      sessionCoordinator: coordinator,
+    });
+    m.deps.clearAttachedTargetContext.mockRejectedValueOnce(new Error('target cleanup failed'));
+
+    let body: any;
+    await coordinator.runExclusive('session-attach-failure', async () => {
+      body = parseJson(
+        await sessionHandlers.handleBrowserAttach({ browserURL: 'http://127.0.0.1:9222' }),
+      );
+    });
+
+    expect(body.success).toBe(false);
+    expect(body.error).toBe('target cleanup failed');
+    expect(coordinator.getBrowserLease('session-attach-failure').totalOwners).toBe(0);
+  });
+
   it('attaches without takeover when the selected tab does not expose a stable page handle', async () => {
     collector.listPages.mockResolvedValueOnce([
       { index: 0, url: testUrls.TEST_URLS.root, title: 'Example' },
@@ -1219,6 +1266,7 @@ describe('BrowserControlHandlers – target context clearing', () => {
 describe('BrowserControlHandlers – Chrome approval suspension', () => {
   function createApprovalBridge() {
     let savedState: Record<string, unknown> | null = null;
+    let consumed = false;
     const bridge = {
       buildInputRequiredSuspension: vi.fn(
         (
@@ -1244,20 +1292,80 @@ describe('BrowserControlHandlers – Chrome approval suspension', () => {
       suspensionToResponse: vi.fn((suspension: Record<string, unknown>) => ({
         content: [{ type: 'text', text: JSON.stringify(suspension) }],
       })),
-      resumeFromState: vi.fn(() =>
-        savedState
-          ? {
-              formParams: {},
-              state: {
-                kind: 'chrome_connect_approval',
-                data: savedState,
-              },
-            }
-          : null,
+      resumeFromState: vi.fn(
+        (
+          _token: string,
+          _kind: string,
+          matchesState?: (state: Record<string, unknown>) => boolean,
+          options: { consume?: boolean } = {},
+        ) => {
+          if (!savedState || consumed || (matchesState && !matchesState(savedState))) {
+            return null;
+          }
+          if (options.consume !== false) consumed = true;
+          return {
+            formParams: {},
+            state: {
+              kind: 'chrome_connect_approval',
+              data: savedState,
+            },
+          };
+        },
       ),
     };
     return bridge;
   }
+
+  it.each([
+    'DevToolsActivePort may be stale.',
+    'ECONNREFUSED. Retry after the browser is ready.',
+    'CDP timeout without an approval prompt.',
+    'Timed out waiting for Chrome.',
+    'The CDP handshake did not complete in time.',
+  ])('keeps the original connection error for %s', async (message) => {
+    const m = createMocks();
+    const bridge = createApprovalBridge();
+    m.deps.elicitationBridge = bridge as any;
+    m.collector.connect.mockRejectedValueOnce(new Error(message));
+
+    const handlers = new BrowserControlHandlers(m.deps);
+    const body = parseJson<any>(await handlers.handleBrowserAttach({ autoConnect: true }));
+
+    expect(body.success).toBe(false);
+    expect(body.error).toContain(message);
+    expect(bridge.buildInputRequiredSuspension).not.toHaveBeenCalled();
+    expect(m.deps.clearAttachedTargetContext).not.toHaveBeenCalled();
+  });
+
+  it('allows just one matching retry and preserves the target if that retry fails', async () => {
+    const m = createMocks();
+    const handlers = new BrowserControlHandlers({
+      ...m.deps,
+      elicitationBridge: new ElicitationBridge({} as McpServer),
+    });
+    m.collector.connect.mockRejectedValueOnce(new Error('remote debugging approval required'));
+    const suspended = parseJson<any>(await handlers.handleBrowserAttach({ autoConnect: true }));
+    const args = {
+      autoConnect: true,
+      resumeToken: suspended.requestState,
+      resumeResponses: { approved: true },
+    };
+    const mismatch = parseJson<any>(
+      await handlers.handleBrowserAttach({ ...args, channel: 'beta' }),
+    );
+    expect(mismatch.error).toContain('resumeToken');
+
+    m.collector.connect.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const results = await Promise.all([
+      handlers.handleBrowserAttach(args),
+      handlers.handleBrowserAttach(args),
+    ]);
+    const errors = results.map((response) => parseJson<any>(response).error);
+    expect(errors).toContainEqual(expect.stringContaining('ECONNREFUSED'));
+    expect(errors).toContainEqual(expect.stringContaining('resumeToken'));
+    expect(m.collector.connect).toHaveBeenCalledTimes(2);
+    expect(m.deps.clearAttachedTargetContext).not.toHaveBeenCalled();
+  });
 
   it('suspends before clearing the existing target when Chrome asks for Allow', async () => {
     const m = createMocks();
@@ -1297,6 +1405,37 @@ describe('BrowserControlHandlers – Chrome approval suspension', () => {
     expect(resumed.success).toBe(true);
     expect(m.collector.connect).toHaveBeenCalledTimes(2);
     expect(m.deps.clearAttachedTargetContext).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the resume token usable when approval is not confirmed', async () => {
+    const m = createMocks();
+    const bridge = createApprovalBridge();
+    m.deps.elicitationBridge = bridge as any;
+    m.collector.connect.mockRejectedValueOnce(new Error('remote debugging approval required'));
+
+    const handlers = new BrowserControlHandlers(m.deps);
+    const suspended = parseJson<any>(await handlers.handleBrowserAttach({ autoConnect: true }));
+    const declined = parseJson<any>(
+      await handlers.handleBrowserAttach({
+        autoConnect: true,
+        resumeToken: suspended.requestState,
+        resumeResponses: { approved: false },
+      }),
+    );
+
+    expect(declined.success).toBe(false);
+    expect(declined.inputResult).toBe('declined');
+    expect(m.collector.connect).toHaveBeenCalledOnce();
+
+    const resumed = parseJson<any>(
+      await handlers.handleBrowserAttach({
+        autoConnect: true,
+        resumeToken: suspended.requestState,
+        resumeResponses: { approved: true },
+      }),
+    );
+    expect(resumed.success).toBe(true);
+    expect(m.collector.connect).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a token that cannot be resumed without retrying the connection', async () => {

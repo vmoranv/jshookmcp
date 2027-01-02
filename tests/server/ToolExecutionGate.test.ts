@@ -456,6 +456,20 @@ describe('runToolExecutionGate (shared meta-tool gate entry)', () => {
     });
   });
 
+  it('uses the modern transport identity for denied tool telemetry', () => {
+    const { bus, emitted } = recordingBus();
+    const host: ToolExecutionGateHost = {
+      config: { toolExecution: { allowTools: [], rules: denyActivateTools } },
+      eventBus: bus,
+    };
+    runWithToolRequestContext(
+      { sessionId: 'transport' },
+      () => runToolExecutionGate(host, 'activate_tools', { _meta: { sessionId: 'spoofed' } }),
+      { isModern: true },
+    );
+    expect(emitted[0]!.payload.sessionId).toBe('transport');
+  });
+
   it('applies rule patterns against the stable args JSON', () => {
     const host: ToolExecutionGateHost = {
       config: {

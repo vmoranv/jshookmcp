@@ -743,16 +743,6 @@ export class CodeCollector {
   async connect(endpointOrOptions: string | ChromeConnectOptions): Promise<void> {
     this.explicitlyClosed = false;
     const requestKey = chromeConnectRequestKey(endpointOrOptions);
-    const existingBrowser = this.lifecycleManager.getBrowser();
-    if (
-      requestKey === this.currentConnectRequestKey &&
-      existingBrowser &&
-      existingBrowser.connected
-    ) {
-      this.lifecycleManager.touch();
-      return;
-    }
-
     if (this.connectGuard) {
       if (this.connectGuardKey === requestKey) return await this.connectGuard;
       // A predecessor connect to a *different* endpoint must not fail this
@@ -761,13 +751,18 @@ export class CodeCollector {
       return await this.connect(endpointOrOptions);
     }
 
+    const existingBrowser = this.lifecycleManager.getBrowser();
+    if (requestKey === this.currentConnectRequestKey && existingBrowser?.connected) {
+      this.lifecycleManager.touch();
+      return;
+    }
+
     const connectRun = (async () => {
       const connectOptions = await this.resolveConnectOptions(endpointOrOptions);
       const target =
         connectOptions.browserWSEndpoint ??
         connectOptions.browserURL ??
         'auto-detected Chrome debugging endpoint';
-      this.currentConnectRequestKey = null;
       await this.lifecycleManager.connect(
         connectOptions,
         (opts, tgt) => this.connectWithTimeout(opts, tgt, endpointOrOptions),

@@ -64,6 +64,7 @@ import {
 import { BrowserFleetLeaseError, type BrowserFleetRoute } from '@server/runtime/BrowserFleetRouter';
 import type { SpanLike } from '@server/observability/InstrumentationContract';
 import { getToolRequestContext } from '@server/runtime/ToolRequestContext';
+import { resolveCallSessionId } from '@server/runtime/tool-request-meta';
 import { SessionScopedResourcePoolCapacityError } from '@server/runtime/SessionScopedResourcePool';
 import {
   shouldCollectExecutionMetrics,
@@ -83,16 +84,6 @@ function finitePositiveNumber(value: unknown): number | null {
 
 /** Max characters of an error message carried on execution events (metadata only). */
 const EXECUTION_EVENT_ERROR_SUMMARY_MAX_CHARS = 200;
-
-/**
- * Resolve the MCP session id attached to a tool call for event metadata:
- * explicit `_meta.sessionId` wins over the per-request AsyncLocalStorage scope.
- */
-function resolveCallSessionId(args: ToolArgs): string | null {
-  const explicit = (args['_meta'] as { sessionId?: unknown } | undefined)?.sessionId;
-  if (typeof explicit === 'string' && explicit.trim().length > 0) return explicit.trim();
-  return getToolRequestContext()?.sessionId ?? null;
-}
 
 /** Truncate an error message for `tool.execution.finished.errorSummary` (no payloads). */
 function truncateErrorSummary(error: unknown): string {
@@ -829,10 +820,7 @@ function emitToolCallTelemetry(
   void ctx.eventBus.emit('tool:called', {
     toolName: name,
     domain: getToolDomain(name) ?? null,
-    sessionId:
-      typeof (args['_meta'] as { sessionId?: unknown } | undefined)?.sessionId === 'string'
-        ? (args['_meta'] as { sessionId: string }).sessionId.trim() || null
-        : (getToolRequestContext()?.sessionId ?? null),
+    sessionId: resolveCallSessionId(args),
     timestamp: new Date().toISOString(),
     success: toolResultSuccess,
     durationMs: toolDurationMs,
@@ -950,11 +938,7 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
       toolDomain === 'browser' || ctx.contextGuard.isContextSensitive(name)
         ? getTypedDomain(ctx, 'browserSessionCoordinator')
         : null;
-    const explicitSessionId = (args['_meta'] as { sessionId?: unknown } | undefined)?.sessionId;
-    const sessionId =
-      typeof explicitSessionId === 'string' && explicitSessionId.trim().length > 0
-        ? explicitSessionId.trim()
-        : (getToolRequestContext()?.sessionId ?? null);
+    const sessionId = resolveCallSessionId(args);
     const fleetRouter = browserCoordinator ? getTypedDomain(ctx, 'browserFleetRouter') : null;
     // MCP 2.0 modern requests are stateless by design. Stateful browser
     // resources are admitted into a shared fleet keyed by session; silently
@@ -970,7 +954,7 @@ async function executeWithSessionScope(ctx: MCPServerContext, P: SessionScopePar
           success: false,
           error: 'Explicit session identity required for stateful browser tools on /mcp/v2',
           hint:
-            'Provide a session via the mcp-session-id header or _meta.sessionId. ' +
+            'Provide a session via the mcp-session-id header or transport session. ' +
             'The modern endpoint does not fall back to a shared default session.',
         }),
         true,
