@@ -77,66 +77,86 @@ export class FrameTimingHandler {
             const gpuTimesMs: number[] = [];
             let prevFrameStart: number | null = null;
 
-            for (let i = 0; i < _frameCount; i++) {
-              const frameStart = performance.now();
-              await new Promise((resolve) => requestAnimationFrame(resolve));
-
-              frameTimesMs.push(
-                prevFrameStart !== null
-                  ? performance.now() - prevFrameStart
-                  : performance.now() - frameStart,
-              );
-              prevFrameStart = frameStart;
-
-              if (querySet) {
-                // A minimal pass whose begin/end timestamps bracket the GPU
-                // work of this frame.
-                const beginIdx = i * 2;
-                const endIdx = i * 2 + 1;
-                const encoder = device.createCommandEncoder();
-                const pass = encoder.beginRenderPass({
-                  colorAttachments: [],
-                  timestampWrites: {
-                    querySet,
-                    beginningOfPassWriteIndex: beginIdx,
-                    endOfPassWriteIndex: endIdx,
-                  },
-                });
-                pass.end();
-                device.queue.submit([encoder.finish()]);
-                await device.queue.onSubmittedWorkDone();
-              }
-            }
-
-            // Resolve timestamps into a mapped buffer and convert ticks → ns.
-            if (querySet) {
-              const dst = device.createBuffer({
-                size: _frameCount * 2 * 8,
-                usage:
-                  ((globalThis as any).GPUBufferUsage?.COPY_DST || 0) |
-                  ((globalThis as any).GPUBufferUsage?.MAP_READ || 0),
-              });
-              device.queue.resolveQuerySet(querySet, 0, _frameCount * 2, dst, 0);
-              await device.queue.onSubmittedWorkDone();
-              await dst.mapAsync((globalThis as any).GPUMapMode?.READ || 0);
-
-              const arr = new BigUint64Array(dst.getMappedRange());
+            try {
               for (let i = 0; i < _frameCount; i++) {
-                const startTicks = Number(arr[i * 2] ?? 0n);
-                const endTicks = Number(arr[i * 2 + 1] ?? 0n);
-                const startNs = startTicks * timestampPeriod;
-                const endNs = endTicks * timestampPeriod;
-                gpuTimesMs.push(Math.max(0, endNs - startNs) / 1e6);
-              }
-              dst.destroy();
-            }
+                const frameStart = performance.now();
+                await new Promise((resolve) => requestAnimationFrame(resolve));
 
-            return {
-              frameTimesMs,
-              gpuTimesMs,
-              timestampSupported,
-              timestampPeriod,
-            };
+                frameTimesMs.push(
+                  prevFrameStart !== null
+                    ? performance.now() - prevFrameStart
+                    : performance.now() - frameStart,
+                );
+                prevFrameStart = frameStart;
+
+                if (querySet) {
+                  // A minimal pass whose begin/end timestamps bracket the GPU
+                  // work of this frame.
+                  const beginIdx = i * 2;
+                  const endIdx = i * 2 + 1;
+                  const encoder = device.createCommandEncoder();
+                  const pass = encoder.beginRenderPass({
+                    colorAttachments: [],
+                    timestampWrites: {
+                      querySet,
+                      beginningOfPassWriteIndex: beginIdx,
+                      endOfPassWriteIndex: endIdx,
+                    },
+                  });
+                  pass.end();
+                  device.queue.submit([encoder.finish()]);
+                  await device.queue.onSubmittedWorkDone();
+                }
+              }
+
+              // Resolve timestamps into a mapped buffer and convert ticks → ns.
+              if (querySet) {
+                const dst = device.createBuffer({
+                  size: _frameCount * 2 * 8,
+                  usage:
+                    ((globalThis as any).GPUBufferUsage?.COPY_DST || 0) |
+                    ((globalThis as any).GPUBufferUsage?.MAP_READ || 0),
+                });
+                try {
+                  device.queue.resolveQuerySet(querySet, 0, _frameCount * 2, dst, 0);
+                  await device.queue.onSubmittedWorkDone();
+                  await dst.mapAsync((globalThis as any).GPUMapMode?.READ || 0);
+
+                  const arr = new BigUint64Array(dst.getMappedRange());
+                  for (let i = 0; i < _frameCount; i++) {
+                    const startTicks = Number(arr[i * 2] ?? 0n);
+                    const endTicks = Number(arr[i * 2 + 1] ?? 0n);
+                    const startNs = startTicks * timestampPeriod;
+                    const endNs = endTicks * timestampPeriod;
+                    gpuTimesMs.push(Math.max(0, endNs - startNs) / 1e6);
+                  }
+                } finally {
+                  try {
+                    dst.unmap?.();
+                  } catch {
+                    // The buffer may already be unmapped or invalid after a device loss.
+                  }
+                  try {
+                    dst.destroy?.();
+                  } catch {
+                    // Best-effort cleanup must not mask the timing failure.
+                  }
+                }
+              }
+
+              return {
+                frameTimesMs,
+                gpuTimesMs,
+                timestampSupported,
+                timestampPeriod,
+              };
+            } finally {
+              try {
+                querySet?.destroy?.();
+              } catch {
+                // Best-effort cleanup must not mask the timing result or error.
+              }
+            }
           },
           { _frameCount: frameCount },
         );

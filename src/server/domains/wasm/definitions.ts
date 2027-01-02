@@ -193,4 +193,21 @@ export const wasmTools: Tool[] = [
       .string('inputPath', 'Path to the .wasm file to inspect')
       .required('inputPath'),
   ),
+  tool('wasm_feature_matrix', (t) =>
+    t
+      .desc(
+        'Inspect a local WebAssembly module for structural features, compiler declarations, and Node validation results. Optionally check external tool versions.',
+      )
+      .string('inputPath', 'Path to the .wasm file to inspect')
+      .boolean('probeRuntime', 'Validate the whole module with Node WebAssembly.validate', {
+        default: true,
+      })
+      .boolean(
+        'includeExternalTools',
+        'Run version checks for WABT, Binaryen, Wasmtime and Wasmer without passing the module',
+        { default: false },
+      )
+      .required('inputPath')
+      .query(),
+  ),
 ];

@@ -4,6 +4,59 @@ import type {
   EmulationCode,
 } from '@internal-types/index';
 
+const VALID_JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * Format a JS property access expression, falling back to bracket notation
+ * for non-identifier property segments (e.g. hyphenated or spaced keys).
+ *
+ * @param base - Left-hand expression string.
+ * @param prop - Property segment name.
+ * @returns Valid JavaScript property access expression.
+ */
+function formatPropertyAccess(base: string, prop: string): string {
+  if (VALID_JS_IDENTIFIER_RE.test(prop)) {
+    return `${base}.${prop}`;
+  }
+  return `${base}[${JSON.stringify(prop)}]`;
+}
+
+/**
+ * Emit ancestor initializers and the leaf assignment for a dotted manifest path.
+ *
+ * @param lines - Output JS line buffer.
+ * @param path - Dotted manifest path (e.g. `window.a.b.c`).
+ * @param value - Property value to serialize.
+ */
+function emitManifestPathAssignment(lines: string[], path: string, value: unknown): void {
+  const parts = path.split('.');
+  if (parts.length < 2) {
+    return;
+  }
+
+  const rootName = parts.at(0);
+  if (!rootName || !VALID_JS_IDENTIFIER_RE.test(rootName)) {
+    return;
+  }
+
+  let currentExpr = rootName;
+  for (let i = 1; i < parts.length - 1; i += 1) {
+    const segment = parts.at(i);
+    if (segment === undefined) {
+      return;
+    }
+    currentExpr = formatPropertyAccess(currentExpr, segment);
+    lines.push(`if (!${currentExpr}) ${currentExpr} = {};`);
+  }
+
+  const lastSegment = parts.at(parts.length - 1);
+  if (lastSegment === undefined) {
+    return;
+  }
+  const targetExpr = formatPropertyAccess(currentExpr, lastSegment);
+  lines.push(`${targetExpr} = ${formatValueForJS(value)};`);
+}
+
 /** Escape text interpolated into the Python triple-quoted `env_code` string. */
 function escapeForPython(text: string): string {
   return text.replace(/\\/g, '\\\\').replace(/"""/g, '\\"\\"\\"');
@@ -123,20 +176,7 @@ export function generateNodeJSCode(
     }
 
     for (const [path, value] of vars) {
-      const parts = path.split('.');
-      if (parts.length === 1) continue;
-
-      const objName = parts[0];
-      const propPath = parts.slice(1).join('.');
-
-      if (parts.length === 2) {
-        lines.push(`${objName}.${propPath} = ${formatValueForJS(value)};`);
-      } else {
-        const parentPath = parts.slice(0, -1).join('.');
-        const lastProp = parts[parts.length - 1];
-        lines.push(`if (!${parentPath}) ${parentPath} = {};`);
-        lines.push(`${parentPath}.${lastProp} = ${formatValueForJS(value)};`);
-      }
+      emitManifestPathAssignment(lines, path, value);
     }
 
     lines.push('');

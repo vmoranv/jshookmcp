@@ -41,8 +41,21 @@
 
 // ── Wire-format primitives ──
 
-/** Append a base-128 varint (little-endian, 7 bits per byte, MSB = continuation). */
-function appendVarint(buf: number[], value: number): void {
+/**
+ * Append a base-128 unsigned varint (little-endian, 7 bits per byte, MSB = continuation).
+ * Rejects non-finite inputs (`NaN`, `Infinity`, `-Infinity`) up front to prevent
+ * infinite loop OOM.
+ *
+ * @param buf - Destination byte buffer.
+ * @param value - Finite number to encode as a non-negative integer varint.
+ * @throws {RangeError} When `value` is not a finite number.
+ */
+export function appendVarint(buf: number[], value: number): void {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(
+      `PerfettoEncoder.appendVarint expected a finite integer/number, got ${String(value)}`,
+    );
+  }
   let v = Math.floor(value);
   if (v < 0) v = 0;
   do {

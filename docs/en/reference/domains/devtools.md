@@ -21,7 +21,7 @@ Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emula
 - debugger + devtools
 - network + devtools
 
-## Full tool list (54)
+## Full tool list (55)
 
 | Tool | Description |
 | --- | --- |
@@ -77,5 +77,6 @@ Chrome DevTools semantic layer: accessibility tree and uid addressing, the Emula
 | `devtools_bluetooth` | Emulate the Web Bluetooth environment through BluetoothEmulation. enable takes the simulated central state and LE support; simulate_central changes the central state; simulate_peripheral registers a preconnected peripheral; advertisement injects a scan entry; gatt_service adds/removes a service (remove=true selects removeService); gatt_characteristic adds/removes a characteristic or descriptor; gatt_operation simulates the response for a GATT, characteristic or descriptor operation. Every response names the CDP method used; unsupported builds fail with PREREQUISITE. |
 | `devtools_smart_card` | Answer SmartCardEmulation requests from the browser. enable/disable toggle the domain; establish/connect/transmit/disconnect/cancel/release report the result of the matching PC/SC call (SCardEstablishContext, SCardConnect, SCardTransmit, SCardDisconnect, SCardCancel, SCardReleaseContext) for a requestId. Transmit data is base64-encoded. Requires a Chrome build with the experimental SmartCardEmulation domain. |
 | `devtools_device_access` | Handle DeviceAccess permission prompts. enable/disable toggle the domain, select_prompt answers a DeviceAccess.deviceRequestPrompted event with a chosen device id, and cancel_prompt dismisses it. set_preference is rejected with PREREQUISITE because this protocol version exposes no preference setter. |
+| `devtools_gpu_info` | Inspect browser GPU devices, graphics feature status, driver workarounds and video codec capabilities via CDP SystemInfo. Reports unavailable and truncated fields. |
 | `devtools_resize_page` | Resize the real Chrome browser window via the browser target (Browser.setWindowBounds), then read back the window bounds and layout viewport. This is not viewport emulation: the OS window actually changes size. Width/height are ignored by Chrome when windowState is maximized or fullscreen. |
 | `devtools_service_workers` | Inspect extension and page service workers (and, with "includeWorkers", dedicated workers) as independent CDP targets. Action "list" returns stable ids ("sw-1", "sw-2", …) with target id, type, url and title. "attach" opens the worker session and starts buffering console and network activity (up to 500 entries each); "console" and "network" read those buffers; "evaluate" runs an expression in the worker global scope; "detach" stops buffering while keeping the id and history. A worker id is required for every action except "list". |

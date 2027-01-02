@@ -23,7 +23,7 @@ import {
   truncateName,
   type ByteSizeRange,
 } from './heap-args';
-import { getSnapshot } from './heap-snapshot';
+import { loadParsedHeapSnapshot } from './heap-parser-cache';
 
 const DIRECTIONS = new Set(['out', 'in'] as const);
 type EdgeDirection = 'out' | 'in';
@@ -70,12 +70,6 @@ interface IncomingEdgeRow {
   /** Referring node's class/constructor name. */
   fromClassName: string;
   type: string;
-}
-
-interface LoadedGraph {
-  parser: HeapSnapshotParserType;
-  nodes: ParsedNode[];
-  edges: ParsedEdge[];
 }
 
 interface StringGroup {
@@ -220,39 +214,7 @@ function buildEdgeRow(
   };
 }
 
-/**
- * Parsed-parser cache keyed by the snapshot's `chunks` array identity.
- *
- * Bounded by construction: a WeakMap entry dies with the array it is keyed on,
- * and that array is only ever reachable from the snapshot cache entry. When
- * `enforceSnapshotCacheRetention` / `enforceSnapshotRetention` / release evict a
- * snapshot, its chunks array becomes unreachable and the parsed parser goes with
- * it — so a cached parser can never outlive its snapshot or exceed the cache's
- * count/byte budget. `heap-snapshot.ts` re-`set`s an entry after persistence
- * with a spread that keeps the same `chunks` reference, so the cache survives
- * that refresh.
- */
-const parserCache = new WeakMap<string[], HeapSnapshotParserType>();
-
-async function loadGraph(snapshotId: string): Promise<LoadedGraph> {
-  const snapshot = getSnapshot(snapshotId);
-  if (!snapshot) {
-    throw new ToolError('NOT_FOUND', `Snapshot ${snapshotId} not found`, {
-      details: { snapshotId },
-    });
-  }
-
-  let parser = parserCache.get(snapshot.chunks);
-  if (!parser) {
-    // Lazy: the parser is only needed once a snapshotId resolves, matching the
-    // domain's convention of keeping heavy parser wiring out of the boot path.
-    const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
-    parser = new HeapSnapshotParser();
-    parser.feedChunk(snapshot.chunks);
-    parserCache.set(snapshot.chunks, parser);
-  }
-  return { parser, nodes: parser.parseNodes(), edges: parser.parseEdges() };
-}
+const loadGraph = loadParsedHeapSnapshot;
 
 function requireNode(
   byId: ReadonlyMap<number, ParsedNode>,

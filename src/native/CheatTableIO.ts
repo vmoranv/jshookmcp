@@ -68,8 +68,24 @@ export function mapCEToValueType(ceType: string): string {
 
 // ── Export ──
 
+const XML_LT = String.fromCharCode(0x3c);
+const XML_GT = String.fromCharCode(0x3e);
+const CHEAT_ENTRY_OPEN_TAG = `${XML_LT}cheatentry`;
+const CHEAT_ENTRY_CLOSE_TAG = `${XML_LT}/cheatentry${XML_GT}`;
+const CHEAT_ENTRIES_OPEN_TAG = `${XML_LT}cheatentries`;
+const CHEAT_ENTRIES_CLOSE_TAG = `${XML_LT}/cheatentries${XML_GT}`;
+const MAX_CHEAT_TABLE_NESTING_DEPTH = 64;
+const UNSUPPORTED_CHILD_TAGS = ['luascript', 'hotkeys', 'disableassemblerscript'] as const;
+const MODULE_OFFSET_RE = /"([^"]+)"\s*\+\s*([0-9A-Fa-f]+)/;
+const BARE_HEX_ADDRESS_RE = /^[0-9A-Fa-f]+$/;
+const GROUP_HEADER_ENABLED = '1';
+
 /**
  * Generate a .CT XML string from an array of entries.
+ *
+ * @param entries - Cheat entries to serialize.
+ * @param version - Cheat Engine table format version.
+ * @returns Serialized `.CT` XML document string.
  */
 export function exportCheatTable(entries: CheatEntry[], version = 45): string {
   const entryElements = entries
@@ -79,9 +95,19 @@ export function exportCheatTable(entries: CheatEntry[], version = 45): string {
         `      <ID>${i}</ID>\n` +
         `      <Description>${xmlEscape(entry.description)}</Description>\n` +
         `      <VariableType>${xmlEscape(entry.variableType)}</VariableType>\n` +
-        // Address is NOT xmlEscape'd: CE .CT files use literal quotes in
-        // module-relative addresses like "game.exe"+00123456
-        `      <Address>${entry.address}</Address>\n` +
+        // Preserve literal quotes in CE module-relative addresses like "game.exe"+00123456
+        // while escaping XML structural characters (&, <, >) to keep output well-formed.
+        [
+          '      ',
+          XML_LT,
+          'Address',
+          XML_GT,
+          xmlEscapeAddress(entry.address),
+          XML_LT,
+          '/Address',
+          XML_GT,
+          '\n',
+        ].join('') +
         `    </CheatEntry>`,
     )
     .join('\n');
@@ -98,6 +124,10 @@ export function exportCheatTable(entries: CheatEntry[], version = 45): string {
 
 /**
  * Build a module-relative address string: "game.exe"+00123456
+ *
+ * @param moduleName - Target module filename (e.g. `game.exe`).
+ * @param offset - Hex offset from module base, with or without `0x`.
+ * @returns Formatted CE module-relative address string.
  */
 export function formatModuleAddress(moduleName: string, offset: string): string {
   // Strip 0x prefix from offset for CE module+offset format
@@ -118,70 +148,18 @@ export interface ImportResult {
 }
 
 /**
- * Parse a .CT XML string and extract CheatEntry elements.
+ * Parse a .CT XML string and extract CheatEntry elements, recursively flattening
+ * nested `<CheatEntries>` groups without mispairing outer/inner tags.
  *
- * This is a regex-based parser that handles the subset of XML used by CE .CT
- * files. It does NOT load a full XML DOM — it uses targeted regex patterns
- * to extract CheatEntry blocks and their fields.
+ * @param xml - Raw Cheat Engine `.CT` XML document.
+ * @returns Parsed flat list of address entries and skip warnings.
  */
 export function importCheatTable(xml: string): ImportResult {
   const entries: CheatEntry[] = [];
   const skippedAutoAssembler: string[] = [];
   const skippedOther: string[] = [];
 
-  // Find version: CheatEngineTableVersion="N"
-  // Not critical for parsing, just informational
-
-  // Extract CheatEntry blocks — match from <CheatEntry> to </CheatEntry>
-  // Use a non-greedy approach: find each </CheatEntry> and work backwards
-  const entryRegex = /<CheatEntry>([\s\S]*?)<\/CheatEntry>/gi;
-  let entryMatch: RegExpExecArray | null;
-
-  while ((entryMatch = entryRegex.exec(xml)) !== null) {
-    const block = entryMatch[1]!;
-
-    // Check for Auto Assembler scripts — skip those entries
-    if (/<AssemblerScript>[\s\S]*?<\/AssemblerScript>/i.test(block)) {
-      const desc = extractTagValue(block, 'Description') ?? '(unnamed)';
-      skippedAutoAssembler.push(desc);
-      continue;
-    }
-
-    // Check for other unsupported child elements
-    if (/<(?:LuaScript|Hotkeys|DisableAssemblerScript)[\s>]/i.test(block)) {
-      const desc = extractTagValue(block, 'Description') ?? '(unnamed)';
-      skippedOther.push(desc);
-      continue;
-    }
-
-    const description = extractTagValue(block, 'Description') ?? '';
-    const variableType = extractTagValue(block, 'VariableType') ?? '4 Bytes';
-    let address = xmlUnescape(extractTagValue(block, 'Address') ?? '');
-
-    // Parse address: could be hex ("0x...") or module+offset ("module.exe"+OFFSET)
-    let moduleName: string | undefined;
-    let offset: string | undefined;
-
-    const moduleOffsetRegex = /"([^"]+)"\s*\+\s*([0-9A-Fa-f]+)/;
-    const moMatch = moduleOffsetRegex.exec(address);
-    if (moMatch) {
-      moduleName = moMatch[1]!;
-      offset = `0x${moMatch[2]!.toUpperCase()}`;
-    }
-
-    // Normalize hex address
-    if (!moduleName && address && /^[0-9A-Fa-f]+$/.test(address)) {
-      address = `0x${address}`;
-    }
-
-    entries.push({
-      description,
-      address,
-      variableType,
-      moduleName,
-      offset,
-    });
-  }
+  collectCheatEntries(xml, 0, entries, skippedAutoAssembler, skippedOther);
 
   return {
     entries,
@@ -194,12 +172,283 @@ export function importCheatTable(xml: string): ImportResult {
 
 // ── Helpers ──
 
-function extractTagValue(xml: string, tag: string): string | null {
-  const regex = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i');
-  const match = regex.exec(xml);
-  return match ? match[1]!.trim() : null;
+/**
+ * Recursively scan balanced `<CheatEntry>...</CheatEntry>` blocks and collect
+ * leaf/addressable entries while flattening nested `<CheatEntries>` groups.
+ *
+ * @param xmlFragment - XML fragment containing zero or more `<CheatEntry>` elements.
+ * @param depth - Current nesting depth for recursion bounding.
+ * @param entries - Accumulator for parsed address entries.
+ * @param skippedAutoAssembler - Accumulator for skipped Auto Assembler entry descriptions.
+ * @param skippedOther - Accumulator for other unsupported entry descriptions.
+ */
+function collectCheatEntries(
+  xmlFragment: string,
+  depth: number,
+  entries: CheatEntry[],
+  skippedAutoAssembler: string[],
+  skippedOther: string[],
+): void {
+  if (depth > MAX_CHEAT_TABLE_NESTING_DEPTH) {
+    return;
+  }
+
+  const blocks = extractBalancedTagBlocks(xmlFragment, CHEAT_ENTRY_OPEN_TAG, CHEAT_ENTRY_CLOSE_TAG);
+  for (const block of blocks) {
+    const childGroups = extractBalancedTagBlocks(
+      block,
+      CHEAT_ENTRIES_OPEN_TAG,
+      CHEAT_ENTRIES_CLOSE_TAG,
+    );
+    const ownXml =
+      childGroups.length > 0
+        ? stripBalancedTagBlocks(block, CHEAT_ENTRIES_OPEN_TAG, CHEAT_ENTRIES_CLOSE_TAG)
+        : block;
+
+    parseSingleCheatEntry(ownXml, entries, skippedAutoAssembler, skippedOther);
+
+    for (const childGroup of childGroups) {
+      collectCheatEntries(childGroup, depth + 1, entries, skippedAutoAssembler, skippedOther);
+    }
+  }
 }
 
+/**
+ * Parse the direct (non-nested) XML fields of a single `<CheatEntry>` element.
+ * Pure group headers (`<GroupHeader>1</GroupHeader>` with no `<Address>`) are skipped.
+ *
+ * @param ownXml - Entry XML with nested `<CheatEntries>` blocks already removed.
+ * @param entries - Accumulator for valid address entries.
+ * @param skippedAutoAssembler - Accumulator for skipped Auto Assembler descriptions.
+ * @param skippedOther - Accumulator for other unsupported entry descriptions.
+ */
+function parseSingleCheatEntry(
+  ownXml: string,
+  entries: CheatEntry[],
+  skippedAutoAssembler: string[],
+  skippedOther: string[],
+): void {
+  const lowerOwnXml = ownXml.toLowerCase();
+  if (
+    findNextOpenTag(lowerOwnXml, `${XML_LT}assemblerscript`, 0) !== null &&
+    lowerOwnXml.includes(`${XML_LT}/assemblerscript${XML_GT}`)
+  ) {
+    const desc = xmlUnescape(extractTagValue(ownXml, 'Description') ?? '(unnamed)');
+    skippedAutoAssembler.push(desc);
+    return;
+  }
+
+  if (
+    UNSUPPORTED_CHILD_TAGS.some(
+      (tag) => findNextOpenTag(lowerOwnXml, `${XML_LT}${tag}`, 0) !== null,
+    )
+  ) {
+    const desc = xmlUnescape(extractTagValue(ownXml, 'Description') ?? '(unnamed)');
+    skippedOther.push(desc);
+    return;
+  }
+
+  const rawAddress = extractTagValue(ownXml, 'Address');
+  let address = xmlUnescape(rawAddress ?? '');
+  const groupHeader = extractTagValue(ownXml, 'GroupHeader');
+
+  // Skip pure group folder headers that hold no address of their own.
+  if (groupHeader === GROUP_HEADER_ENABLED && address.length === 0) {
+    return;
+  }
+
+  const description = xmlUnescape(extractTagValue(ownXml, 'Description') ?? '');
+  const variableType = xmlUnescape(extractTagValue(ownXml, 'VariableType') ?? '4 Bytes');
+
+  let moduleName: string | undefined;
+  let offset: string | undefined;
+
+  const moMatch = MODULE_OFFSET_RE.exec(address);
+  const matchedModule = moMatch?.at(1);
+  const matchedOffset = moMatch?.at(2);
+  if (matchedModule && matchedOffset) {
+    moduleName = matchedModule;
+    offset = `0x${matchedOffset.toUpperCase()}`;
+  }
+
+  if (!moduleName && address.length > 0 && BARE_HEX_ADDRESS_RE.test(address)) {
+    address = `0x${address}`;
+  }
+
+  entries.push({
+    description,
+    address,
+    variableType,
+    moduleName,
+    offset,
+  });
+}
+
+/**
+ * Locate the next valid XML opening tag boundary starting at or after `fromIndex`.
+ * Ensures `<tag` is followed by `>` or whitespace so `<CheatEntry` never matches `<CheatEntries>`.
+ *
+ * @param lowerXml - Lowercased XML string.
+ * @param openTag - Lowercased opening tag prefix (e.g. `<cheatentry`).
+ * @param fromIndex - Search start index.
+ * @returns Opening start index and closing `>` index, or `null` if not found.
+ */
+function findNextOpenTag(
+  lowerXml: string,
+  openTag: string,
+  fromIndex: number,
+): { start: number; tagEnd: number } | null {
+  let cursor = fromIndex;
+  while (cursor < lowerXml.length) {
+    const idx = lowerXml.indexOf(openTag, cursor);
+    if (idx === -1) {
+      return null;
+    }
+    const boundaryPos = idx + openTag.length;
+    const boundaryChar = lowerXml.charAt(boundaryPos);
+    if (
+      boundaryChar === '>' ||
+      boundaryChar === ' ' ||
+      boundaryChar === '\t' ||
+      boundaryChar === '\r' ||
+      boundaryChar === '\n'
+    ) {
+      const tagEnd = lowerXml.indexOf('>', boundaryPos);
+      if (tagEnd === -1) {
+        return null;
+      }
+      return { start: idx, tagEnd };
+    }
+    cursor = boundaryPos;
+  }
+  return null;
+}
+
+/**
+ * Scan balanced top-level `<tag>...</tag>` spans using an explicit nesting depth counter.
+ *
+ * @param xml - Source XML text.
+ * @param openTag - Lowercased opening tag prefix (e.g. `<cheatentry`).
+ * @param closeTag - Lowercased closing tag literal (e.g. `</cheatentry>`).
+ * @returns Top-level matched spans with outer and inner character offsets.
+ */
+function findBalancedTagSpans(
+  xml: string,
+  openTag: string,
+  closeTag: string,
+): Array<{ outerStart: number; innerStart: number; innerEnd: number; outerEnd: number }> {
+  const lowerXml = xml.toLowerCase();
+  const spans: Array<{
+    outerStart: number;
+    innerStart: number;
+    innerEnd: number;
+    outerEnd: number;
+  }> = [];
+  let cursor = 0;
+
+  while (cursor < lowerXml.length) {
+    const firstOpen = findNextOpenTag(lowerXml, openTag, cursor);
+    if (!firstOpen) {
+      break;
+    }
+
+    const outerStart = firstOpen.start;
+    const innerStart = firstOpen.tagEnd + 1;
+    let depth = 1;
+    let scanPos = innerStart;
+
+    while (depth > 0 && scanPos < lowerXml.length) {
+      const nextOpen = findNextOpenTag(lowerXml, openTag, scanPos);
+      const nextClose = lowerXml.indexOf(closeTag, scanPos);
+      if (nextClose === -1) {
+        return spans;
+      }
+
+      if (nextOpen !== null && nextOpen.start < nextClose) {
+        depth += 1;
+        scanPos = nextOpen.tagEnd + 1;
+      } else {
+        depth -= 1;
+        if (depth === 0) {
+          const outerEnd = nextClose + closeTag.length;
+          spans.push({ outerStart, innerStart, innerEnd: nextClose, outerEnd });
+          cursor = outerEnd;
+        } else {
+          scanPos = nextClose + closeTag.length;
+        }
+      }
+    }
+  }
+
+  return spans;
+}
+
+/**
+ * Extract the inner XML strings of all top-level balanced `<tag>...</tag>` blocks.
+ *
+ * @param xml - Source XML string.
+ * @param openTag - Lowercased opening tag prefix.
+ * @param closeTag - Lowercased closing tag literal.
+ * @returns Array of inner XML substrings for each balanced top-level block.
+ */
+function extractBalancedTagBlocks(xml: string, openTag: string, closeTag: string): string[] {
+  return findBalancedTagSpans(xml, openTag, closeTag).map((span) =>
+    xml.slice(span.innerStart, span.innerEnd),
+  );
+}
+
+/**
+ * Remove all top-level balanced `<tag>...</tag>` blocks from an XML fragment.
+ *
+ * @param xml - Source XML string.
+ * @param openTag - Lowercased opening tag prefix.
+ * @param closeTag - Lowercased closing tag literal.
+ * @returns XML string with all top-level matching blocks removed.
+ */
+function stripBalancedTagBlocks(xml: string, openTag: string, closeTag: string): string {
+  const spans = findBalancedTagSpans(xml, openTag, closeTag);
+  if (spans.length === 0) {
+    return xml;
+  }
+
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    parts.push(xml.slice(cursor, span.outerStart));
+    cursor = span.outerEnd;
+  }
+  parts.push(xml.slice(cursor));
+  return parts.join('');
+}
+
+/**
+ * Extract the trimmed text content of the first matching `<tag>...</tag>` element
+ * without constructing dynamic regular expressions.
+ *
+ * @param xml - Source XML fragment.
+ * @param tag - Element tag name to locate case-insensitively.
+ * @returns Trimmed tag inner text, or `null` when absent.
+ */
+function extractTagValue(xml: string, tag: string): string | null {
+  const lowerXml = xml.toLowerCase();
+  const lowerTag = tag.toLowerCase();
+  const openMatch = findNextOpenTag(lowerXml, `<${lowerTag}`, 0);
+  if (!openMatch) {
+    return null;
+  }
+  const closeIdx = lowerXml.indexOf(`</${lowerTag}>`, openMatch.tagEnd + 1);
+  if (closeIdx === -1) {
+    return null;
+  }
+  return xml.slice(openMatch.tagEnd + 1, closeIdx).trim();
+}
+
+/**
+ * Escape XML text characters for general element bodies.
+ *
+ * @param text - Raw text to escape.
+ * @returns XML-safe text string.
+ */
 function xmlEscape(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -209,6 +458,23 @@ function xmlEscape(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
+/**
+ * Escape XML structural characters in `<Address>` while preserving literal quotes
+ * required by Cheat Engine module-relative syntax (e.g. `"game.exe"+00123456`).
+ *
+ * @param address - Raw address expression.
+ * @returns XML-safe address text with literal quotes preserved.
+ */
+function xmlEscapeAddress(address: string): string {
+  return address.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Unescape XML character entities back to literal text.
+ *
+ * @param text - XML-escaped string.
+ * @returns Unescaped literal string.
+ */
 function xmlUnescape(text: string): string {
   return text
     .replace(/&apos;/g, "'")

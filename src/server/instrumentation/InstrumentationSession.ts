@@ -27,6 +27,32 @@ export const MAX_SESSIONS = 64;
 /** Hard cap on retained read-only archives of destroyed sessions (LRU). */
 export const MAX_ARCHIVED_SESSIONS = 8;
 
+/** Hard cap on operations retained within a single instrumentation session. */
+export const MAX_OPERATIONS_PER_SESSION = 512;
+
+/** Hard cap on captured artifacts retained within a single instrumentation session. */
+export const MAX_ARTIFACTS_PER_SESSION = 1024;
+
+/** Maximum UTF-8 JSON byte size of a single operation configuration payload (256 KiB). */
+export const MAX_OPERATION_PAYLOAD_BYTES = 256 * 1024;
+
+/** Maximum UTF-8 JSON byte size of a single recorded artifact payload (512 KiB). */
+export const MAX_ARTIFACT_PAYLOAD_BYTES = 512 * 1024;
+
+/** Optional per-instance resource bounds for {@link InstrumentationSessionManager}. */
+export interface InstrumentationSessionManagerOptions {
+  /** Maximum active sessions allowed concurrently. */
+  maxSessions?: number;
+  /** Maximum operations retained per session. */
+  maxOperationsPerSession?: number;
+  /** Maximum artifacts retained per session. */
+  maxArtifactsPerSession?: number;
+  /** Maximum UTF-8 JSON size in bytes for a single operation `config`. */
+  maxOperationPayloadBytes?: number;
+  /** Maximum UTF-8 JSON size in bytes for a single artifact `data` payload. */
+  maxArtifactPayloadBytes?: number;
+}
+
 interface HookPresetInvoker {
   handleHookPreset(args: Record<string, unknown>): Promise<ToolResponse>;
 }
@@ -90,6 +116,29 @@ function getStringArray(value: unknown): string[] {
     : [];
 }
 
+/**
+ * Validate that a payload can be JSON-serialized and does not exceed `maxBytes` UTF-8 bytes.
+ *
+ * @param payload - Arbitrary structured payload to measure.
+ * @param maxBytes - Maximum allowed UTF-8 byte length.
+ * @param label - Human-readable payload label for error messages.
+ */
+function assertPayloadBytesWithinLimit(payload: unknown, maxBytes: number, label: string): void {
+  let serialized: unknown;
+  try {
+    serialized = JSON.stringify(payload);
+  } catch (error) {
+    throw new Error(
+      `${label} is not JSON-serializable: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  const byteLength = typeof serialized === 'string' ? Buffer.byteLength(serialized, 'utf8') : 0;
+  if (byteLength > maxBytes) {
+    throw new Error(`${label} exceeds maximum payload size (${byteLength} > ${maxBytes} bytes)`);
+  }
+}
+
 export class InstrumentationSessionManager {
   /** All sessions (including destroyed). */
   private readonly sessions = new Map<string, SessionInfo>();
@@ -103,6 +152,36 @@ export class InstrumentationSessionManager {
   private readonly archivedSessions = new Map<string, InstrumentationSessionSnapshot>();
   /** Optional evidence graph bridge for auto-population (EVID-04). */
   private evidenceBridge?: EvidenceGraphBridge;
+  private readonly maxSessions: number;
+  private readonly maxOperationsPerSession: number;
+  private readonly maxArtifactsPerSession: number;
+  private readonly maxOperationPayloadBytes: number;
+  private readonly maxArtifactPayloadBytes: number;
+
+  /**
+   * Create an instrumentation session manager with bounded per-session collections.
+   *
+   * @param options - Optional capacity and payload-size overrides.
+   */
+  constructor(options: InstrumentationSessionManagerOptions = {}) {
+    this.maxSessions = Math.max(1, Math.trunc(options.maxSessions ?? MAX_SESSIONS) || 1);
+    this.maxOperationsPerSession = Math.max(
+      1,
+      Math.trunc(options.maxOperationsPerSession ?? MAX_OPERATIONS_PER_SESSION) || 1,
+    );
+    this.maxArtifactsPerSession = Math.max(
+      1,
+      Math.trunc(options.maxArtifactsPerSession ?? MAX_ARTIFACTS_PER_SESSION) || 1,
+    );
+    this.maxOperationPayloadBytes = Math.max(
+      1,
+      Math.trunc(options.maxOperationPayloadBytes ?? MAX_OPERATION_PAYLOAD_BYTES) || 1,
+    );
+    this.maxArtifactPayloadBytes = Math.max(
+      1,
+      Math.trunc(options.maxArtifactPayloadBytes ?? MAX_ARTIFACT_PAYLOAD_BYTES) || 1,
+    );
+  }
 
   /** Set the evidence graph bridge for auto-populating evidence nodes. */
   setEvidenceBridge(bridge: EvidenceGraphBridge): void {
@@ -111,10 +190,16 @@ export class InstrumentationSessionManager {
 
   // ── Session lifecycle ──
 
+  /**
+   * Create a new active instrumentation session.
+   *
+   * @param name - Optional human-readable session name.
+   * @returns Newly created session descriptor.
+   */
   createSession(name?: string): SessionInfo {
-    if (this.sessions.size >= MAX_SESSIONS) {
+    if (this.sessions.size >= this.maxSessions) {
       throw new Error(
-        `Instrumentation session limit reached (${MAX_SESSIONS}). Destroy existing sessions before creating new ones.`,
+        `Instrumentation session limit reached (${this.maxSessions}). Destroy existing sessions before creating new ones.`,
       );
     }
     const id = uid('sess');
@@ -174,6 +259,19 @@ export class InstrumentationSessionManager {
 
   // ── Operation management ──
 
+  /**
+   * Register a bounded instrumentation operation under an active session.
+   *
+   * Enforces `maxOperationPayloadBytes` on `config` and `maxOperationsPerSession`
+   * on the session's operation list (evicting the oldest terminal operation when
+   * possible, or throwing when all slots are occupied by active/paused operations).
+   *
+   * @param sessionId - Target session identifier.
+   * @param type - Instrumentation category.
+   * @param target - Target expression, URL pattern, or preset identifier.
+   * @param config - Structured operation configuration.
+   * @returns Registered operation record.
+   */
   registerOperation(
     sessionId: string,
     type: InstrumentationType,
@@ -184,6 +282,29 @@ export class InstrumentationSessionManager {
     if (!session) throw new Error(`Session "${sessionId}" not found`);
     if (session.status === 'destroyed') {
       throw new Error(`Session "${sessionId}" is destroyed — cannot register new operations`);
+    }
+    assertPayloadBytesWithinLimit(config, this.maxOperationPayloadBytes, 'Operation config');
+
+    const ops = this.operations.get(sessionId);
+    if (!ops) {
+      throw new Error(`Session "${sessionId}" operations store missing`);
+    }
+    while (ops.length >= this.maxOperationsPerSession) {
+      const settledIdx = ops.findIndex(
+        (existing) =>
+          existing.status === 'completed' ||
+          existing.status === 'failed' ||
+          existing.status === 'cancelled',
+      );
+      if (settledIdx === -1) {
+        throw new Error(
+          `Session "${sessionId}" operation limit reached (${this.maxOperationsPerSession}). Stop existing operations before registering new ones.`,
+        );
+      }
+      const evicted = ops.splice(settledIdx, 1).at(0);
+      if (evicted !== undefined) {
+        this.operationIndex.delete(evicted.id);
+      }
     }
 
     const id = uid('op');
@@ -197,7 +318,6 @@ export class InstrumentationSessionManager {
       status: 'active',
     };
 
-    const ops = this.operations.get(sessionId)!;
     ops.push(op);
     this.operationIndex.set(id, sessionId);
     session.operationCount = ops.length;
@@ -232,6 +352,16 @@ export class InstrumentationSessionManager {
 
   // ── Artifact recording ──
 
+  /**
+   * Record a captured artifact for an existing operation with payload and count bounds.
+   *
+   * Enforces `maxArtifactPayloadBytes` on `data` and ring-evicts the oldest
+   * session artifacts when `maxArtifactsPerSession` is reached.
+   *
+   * @param operationId - Identifier of the operation producing the artifact.
+   * @param data - Captured artifact data payload.
+   * @returns Recorded artifact record.
+   */
   recordArtifact(operationId: string, data: InstrumentationArtifactData): InstrumentationArtifact {
     const sessionId = this.operationIndex.get(operationId);
     if (!sessionId) throw new Error(`Operation "${operationId}" not found`);
@@ -240,6 +370,8 @@ export class InstrumentationSessionManager {
     const ops = this.operations.get(sessionId) ?? [];
     const op = ops.find((o) => o.id === operationId);
     if (!op) throw new Error(`Operation "${operationId}" metadata missing`);
+
+    assertPayloadBytesWithinLimit(data, this.maxArtifactPayloadBytes, 'Artifact payload');
 
     const artifact: InstrumentationArtifact = {
       operationId,
@@ -250,6 +382,9 @@ export class InstrumentationSessionManager {
     };
 
     const sessionArtifacts = this.artifacts.get(sessionId)!;
+    if (sessionArtifacts.length >= this.maxArtifactsPerSession) {
+      sessionArtifacts.splice(0, sessionArtifacts.length - this.maxArtifactsPerSession + 1);
+    }
     sessionArtifacts.push(artifact);
 
     const session = this.sessions.get(sessionId)!;

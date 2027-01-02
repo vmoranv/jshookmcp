@@ -32,14 +32,20 @@ import { fileURLToPath } from 'node:url';
 import { body, type BenchSuite, type BenchSuiteResult } from './harness';
 import { classify, emptyBuckets, type ToolBuckets } from './classification';
 import { loadHoldoutByTool, renderHoldoutMrr, type HoldoutEvidence } from './loaders';
+import { DOMAIN_TOOL_COUNT_MAP } from '@server/registry/generated-domains';
+
+const EXPECTED_TOOL_COUNT = Object.values(DOMAIN_TOOL_COUNT_MAP).reduce(
+  (sum, count) => sum + count,
+  0,
+);
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const COVERAGE_FILE = join(ROOT, 'coverage', 'coverage-final.json');
 const E2E_RESULTS_FILE = join(ROOT, 'artifacts/benchmarks/e2e-results.json');
 const RETRIEVAL_FILE = join(ROOT, 'artifacts/benchmarks/retrieval-metrics.json');
 
-// Preferred per-tool evidence source: the registry-corpus benchmark (841
-// tools, real descriptions + expansion). Falls back to the legacy
+// Preferred per-tool evidence source: the registry-corpus benchmark (current
+// registry tool set, real descriptions + expansion). Falls back to the legacy
 // has not been executed yet.
 const RETRIEVAL_PER_TOOL_EVIDENCE_FILE = join(
   ROOT,
@@ -304,7 +310,7 @@ interface PerToolRetrievalEvidence {
 }
 
 function loadPerToolRetrievalEvidence(): Record<string, PerToolRetrievalEvidence> | null {
-  // Registry-corpus evidence first (841 tools, real descriptions); fall back
+  // Registry-corpus evidence first (current registry tool set, real descriptions); fall back
   // to the legacy search-quality evidence when the registry run has not been
   // executed in this checkout yet.
   for (const file of [RETRIEVAL_PER_TOOL_EVIDENCE_FILE, LEGACY_RETRIEVAL_PER_TOOL_EVIDENCE_FILE]) {
@@ -694,7 +700,7 @@ export function renderPerToolScorecardFrom(metrics: readonly ToolMetrics[]): {
   const fullyMeasured = metrics.filter((m) => m.evaluation === 'all layers measured').length;
 
   const lines: string[] = [
-    '# Per-Tool Benchmark Scorecard — native metrics (841 tools)',
+    `# Per-Tool Benchmark Scorecard — native metrics (${metrics.length} tools)`,
     '',
     `Generated: ${new Date().toISOString()}`,
     '',
@@ -767,7 +773,7 @@ export function createPerToolScorecardSuite(
         name: 'per-tool/complete-coverage',
         tool: '*all*',
         origin: 'homemade',
-        reference: 'registry 841 tools × native-metric columns',
+        reference: `registry ${EXPECTED_TOOL_COUNT} tools × native-metric columns`,
         run: async () => {
           refreshMeasurements();
           const metrics = perToolMetrics();
@@ -783,7 +789,8 @@ export function createPerToolScorecardSuite(
         validate: (v) => {
           const b = body(v);
           const total = Number(b.total ?? 0);
-          if (total !== 841) return `expected exactly 841 scored tools, got ${total}`;
+          if (total !== EXPECTED_TOOL_COUNT)
+            return `expected exactly ${EXPECTED_TOOL_COUNT} scored tools, got ${total}`;
           const orphans = (b.orphans ?? []) as string[];
           return orphans.length === 0
             ? true
@@ -841,8 +848,7 @@ export function createPerToolScorecardSuite(
         name: 'per-tool/scorecard-written',
         tool: '*all*',
         origin: 'homemade',
-        reference:
-          '841-row native-metric scorecard persisted to artifacts/benchmarks/per-tool-scorecard.{md,json}',
+        reference: `${EXPECTED_TOOL_COUNT}-row native-metric scorecard persisted to artifacts/benchmarks/per-tool-scorecard.{md,json}`,
         run: async () => {
           const { md, stats } = renderPerToolScorecard();
           const outDir = join(ROOT, 'artifacts/benchmarks');
@@ -857,9 +863,11 @@ export function createPerToolScorecardSuite(
         validate: (v) => {
           const b = body(v);
           const rows = Number(b.rows ?? 0);
-          if (rows < 841) return `scorecard has ${rows} tool rows, expected 841`;
+          if (rows !== EXPECTED_TOOL_COUNT)
+            return `scorecard has ${rows} tool rows, expected ${EXPECTED_TOOL_COUNT}`;
           const stats = b.stats as Record<string, number> | undefined;
-          if (!stats || Number(stats.total ?? 0) !== 841) return 'stats block missing/incorrect';
+          if (!stats || Number(stats.total ?? 0) !== EXPECTED_TOOL_COUNT)
+            return `stats block missing/incorrect, expected total ${EXPECTED_TOOL_COUNT}`;
           return true;
         },
       },

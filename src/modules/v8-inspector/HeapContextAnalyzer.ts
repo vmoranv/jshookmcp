@@ -203,9 +203,12 @@ function normalizeHeapSnapshot(value: unknown): RawHeapSnapshot {
 
 /** Parse a `.heapsnapshot` JSON document and validate its core structure. */
 function parseHeapSnapshotText(text: string): RawHeapSnapshot {
+  // Strip a leading UTF-8 BOM: `JSON.parse` rejects U+FEFF, and snapshot files
+  // written on Windows commonly start with one.
+  const json = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(json);
   } catch (error) {
     throw new Error(
       `Heap snapshot is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,

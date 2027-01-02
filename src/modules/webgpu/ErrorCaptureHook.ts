@@ -45,13 +45,16 @@ export interface ErrorCaptureOptions {
   wrapAllocations?: boolean;
 }
 
+/** Pages that already have `errorHookScript` registered via `evaluateOnNewDocument`. */
+const errorHookPages = new WeakSet<object>();
+
 /** Page-script payload that initialises the error hook state bag. */
 function errorHookScript(): void {
-  const w = window as any;
-  if (w.webgpuErrorHookState !== undefined) {
+  const win = window as unknown as { webgpuErrorHookState?: Record<string, unknown> };
+  if (win.webgpuErrorHookState !== undefined) {
     return;
   }
-  w.webgpuErrorHookState = {
+  win.webgpuErrorHookState = {
     installed: false,
     errors: [],
     totalErrors: 0,
@@ -64,8 +67,18 @@ function errorHookScript(): void {
   };
 }
 
+/**
+ * Ensure the WebGPU error hook state bag is initialized on the current and future
+ * documents without registering duplicate `evaluateOnNewDocument` callbacks per `Page`.
+ *
+ * @param page - Puppeteer page.
+ */
 async function ensureErrorHookState(page: Page): Promise<void> {
-  await page.evaluateOnNewDocument(errorHookScript);
+  const pageKey = page as unknown as object;
+  if (!errorHookPages.has(pageKey)) {
+    await page.evaluateOnNewDocument(errorHookScript);
+    errorHookPages.add(pageKey);
+  }
   await page.evaluate(errorHookScript);
 }
 
@@ -187,14 +200,20 @@ export async function installErrorCaptureHook(
             scopePushed = false;
             this.popErrorScope().then(
               (err: any) => {
-                if (err && state.errors.length < opts.captureCount) {
-                  state.errors.push({
-                    type: typeof err.type === 'string' ? err.type : 'validation',
-                    message: typeof err.message === 'string' ? err.message : '',
-                    source: name,
-                    label: typeof descriptor?.label === 'string' ? descriptor.label : undefined,
-                    timestamp: performance.now(),
-                  });
+                if (err) {
+                  // Allocation-scoped errors are independent of the
+                  // uncapturederror event stream. Count every error for
+                  // diagnostics, while keeping the response buffer bounded.
+                  state.totalErrors += 1;
+                  if (state.errors.length < opts.captureCount) {
+                    state.errors.push({
+                      type: typeof err.type === 'string' ? err.type : 'validation',
+                      message: typeof err.message === 'string' ? err.message : '',
+                      source: name,
+                      label: typeof descriptor?.label === 'string' ? descriptor.label : undefined,
+                      timestamp: performance.now(),
+                    });
+                  }
                 }
               },
               () => {

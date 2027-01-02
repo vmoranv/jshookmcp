@@ -35,6 +35,71 @@ import {
 
 /** Advertised data limit plus $, #, and the two checksum characters. */
 const MAX_PACKET_BUFFER = 0x3fff + 4;
+const MAX_RSP_MEMORY_IO_BYTES = 4096;
+const AARCH64_TBI_UNTAGGED_MASK = 0x00ff_ffff_ffff_ffffn;
+const AARCH64_EL0_BIT55 = 1n << 55n;
+const MAX_SAFE_ADDRESS_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
+function isHexToken(raw: string, minLen: number, maxLen: number): boolean {
+  if (raw.length < minLen || raw.length > maxLen) {
+    return false;
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    const isDigit = code >= 0x30 && code <= 0x39;
+    const isUpper = code >= 0x41 && code <= 0x46;
+    const isLower = code >= 0x61 && code <= 0x66;
+    if (!isDigit && !isUpper && !isLower) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Parse a non-empty unsigned hexadecimal RSP token into a 64-bit `bigint`,
+ * rejecting negative signs, whitespace, or non-hex characters without 53-bit truncation.
+ */
+function parseRspUint64Hex(raw: string): bigint | null {
+  if (!isHexToken(raw, 1, 16)) {
+    return null;
+  }
+  return BigInt(`0x${raw}`);
+}
+
+/**
+ * Parse an unsigned hexadecimal RSP byte length bounded to `[0, maxBytes]`.
+ */
+function parseRspLengthHex(raw: string, maxBytes = MAX_RSP_MEMORY_IO_BYTES): number | null {
+  if (!isHexToken(raw, 1, 8)) {
+    return null;
+  }
+  const len = Number(BigInt(`0x${raw}`));
+  if (!Number.isInteger(len) || len < 0 || len > maxBytes) {
+    return null;
+  }
+  return len;
+}
+
+/**
+ * Convert a 64-bit guest address to a safe JS `number` for 53-bit `readMemory`/`writeMemory`
+ * engines, stripping AArch64 EL0 Top-Byte-Ignore (TBI0, bits [63:56] when bit 55 is 0) tags
+ * when present, or returning `null` if the untagged address still exceeds 53-bit safe integer range.
+ */
+function toSafeEngineNumberAddress(address: bigint): number | null {
+  if (address < 0n) return null;
+  if (address <= MAX_SAFE_ADDRESS_BIGINT) {
+    return Number(address);
+  }
+  // AArch64 TBI0 user-space tagged pointer (e.g. Android Scudo/HWASan 0xb4000070...): bit 55 == 0
+  if ((address & AARCH64_EL0_BIT55) === 0n) {
+    const untagged = address & AARCH64_TBI_UNTAGGED_MASK;
+    if (untagged <= MAX_SAFE_ADDRESS_BIGINT) {
+      return Number(untagged);
+    }
+  }
+  return null;
+}
 
 export interface GdbServerConfig {
   host: string;
@@ -73,19 +138,52 @@ export interface GdbServerStatus {
  */
 export function applyGdbMemoryWrite(
   engine: GdbEmulatorEngine,
-  address: number,
+  address: number | bigint,
   len: number,
   hexData: string,
 ): boolean {
-  if (!/^[0-9a-fA-F]*$/.test(hexData) || hexData.length !== len * 2) {
+  if (typeof address === 'bigint' && (address < 0n || address > 0xffff_ffff_ffff_ffffn)) {
     return false;
   }
-  if (typeof engine.writeMemory !== 'function') {
+  if (!Number.isInteger(len) || len < 0 || len > MAX_RSP_MEMORY_IO_BYTES) {
+    return false;
+  }
+  if (hexData.length !== len * 2 || !isHexToken(hexData, 0, MAX_RSP_MEMORY_IO_BYTES * 2)) {
+    return false;
+  }
+  const writeMem64 =
+    typeof engine.writeMemory64 === 'function' ? engine.writeMemory64.bind(engine) : null;
+  const writeMem32 =
+    typeof engine.writeMemory === 'function' ? engine.writeMemory.bind(engine) : null;
+  if (!writeMem64 && !writeMem32) {
     return false;
   }
   try {
-    engine.writeMemory(address, hexToBytes(hexData));
-    return true;
+    const bytes = hexToBytes(hexData);
+    if (typeof address === 'bigint') {
+      if (writeMem64) {
+        writeMem64(address, bytes);
+        return true;
+      }
+      const safeNum = toSafeEngineNumberAddress(address);
+      if (safeNum === null || !writeMem32) {
+        return false;
+      }
+      writeMem32(safeNum, bytes);
+      return true;
+    }
+    if (!Number.isSafeInteger(address) || address < 0) {
+      return false;
+    }
+    if (writeMem32) {
+      writeMem32(address, bytes);
+      return true;
+    }
+    if (writeMem64) {
+      writeMem64(BigInt(address), bytes);
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -412,13 +510,15 @@ export class GdbRspServer extends EventEmitter {
       }
     } catch (err) {
       this.emit('command-error', { command: cmd, error: String(err) });
-      return encodeRspPacket(`E${String(err).length.toString(16).padStart(2, '0')}`);
+      // GDB RSP specification mandates strictly 2 hexadecimal digits (`EXX`) for error replies.
+      return encodeRspPacket('E01');
     }
   }
 
   // ── command handlers ──────────────────────────────────────────────────────
 
-  private handleQSupported(_data: string): string {
+  private handleQSupported(data: string): string {
+    void data;
     // Advertise supported features
     const features = [
       'PacketSize=3fff',
@@ -485,15 +585,24 @@ export class GdbRspServer extends EventEmitter {
     const lenStr = data.slice(commaIdx + 1);
     if (!addrStr || !lenStr) return encodeRspPacket('E03');
 
-    const addr = parseInt(addrStr, 16);
-    const len = parseInt(lenStr, 16);
-    if (Number.isNaN(addr) || Number.isNaN(len) || len > 4096) {
+    const addrBig = parseRspUint64Hex(addrStr);
+    const len = parseRspLengthHex(lenStr);
+    if (addrBig === null || len === null) {
       return encodeRspPacket('E03');
     }
 
     const session = this.config.getSession(this.config.sessionId);
     const eng = session.emulator.engine;
-    const mem = eng.readMemory(addr, len);
+    let mem: Uint8Array;
+    if (typeof eng.readMemory64 === 'function') {
+      mem = eng.readMemory64(addrBig, len);
+    } else {
+      const safeAddr = toSafeEngineNumberAddress(addrBig);
+      if (safeAddr === null) {
+        return encodeRspPacket('E03');
+      }
+      mem = eng.readMemory(safeAddr, len);
+    }
     const hex = rleEncode(bytesToHex(mem));
     return encodeRspPacket(hex);
   }
@@ -502,25 +611,25 @@ export class GdbRspServer extends EventEmitter {
     // Format: M<addr>,<len>:<hexdata>
     const commaIdx = data.indexOf(',');
     const colonIdx = data.indexOf(':');
-    if (commaIdx < 0 || colonIdx < 0) return encodeRspPacket('E04');
+    if (commaIdx < 0 || colonIdx < 0 || colonIdx < commaIdx) return encodeRspPacket('E04');
 
     const addrStr = data.slice(1, commaIdx);
     const lenStr = data.slice(commaIdx + 1, colonIdx);
     const hexData = data.slice(colonIdx + 1);
     if (!addrStr || !lenStr) return encodeRspPacket('E04');
 
-    const addr = parseInt(addrStr, 16);
-    const len = parseInt(lenStr, 16);
-    if (Number.isNaN(addr) || Number.isNaN(len) || len > 4096) {
+    const addrBig = parseRspUint64Hex(addrStr);
+    const len = parseRspLengthHex(lenStr);
+    if (addrBig === null || len === null) {
       return encodeRspPacket('E04');
     }
 
     // Validate the payload before touching memory: exactly `len` bytes of hex.
-    // Full write support requires the engine to expose writeMemory; otherwise
-    // reporting OK would falsely confirm patches that were never applied.
+    // Full write support requires the engine to expose writeMemory/writeMemory64;
+    // otherwise reporting OK would falsely confirm patches that were never applied.
     const session = this.config.getSession(this.config.sessionId);
     const eng = session.emulator.engine;
-    return encodeRspPacket(applyGdbMemoryWrite(eng, addr, len, hexData) ? 'OK' : 'E04');
+    return encodeRspPacket(applyGdbMemoryWrite(eng, addrBig, len, hexData) ? 'OK' : 'E04');
   }
 
   /**
@@ -536,9 +645,13 @@ export class GdbRspServer extends EventEmitter {
     const session = this.config.getSession(this.config.sessionId);
     try {
       const eng = session.emulator.engine;
-      const pc = eng.readRegister('pc');
-      // Advance PC by one instruction (ARM64 = 4 bytes).
-      eng.writeRegister('pc', pc + 4);
+      if (typeof eng.readRegisterValue === 'function') {
+        const pc64 = eng.readRegisterValue('pc');
+        eng.writeRegister('pc', BigInt.asUintN(64, pc64 + 4n));
+      } else {
+        const pc = eng.readRegister('pc');
+        eng.writeRegister('pc', pc + 4);
+      }
       return encodeRspPacket('S05;thread:1;');
     } catch {
       return encodeRspPacket('E01');
@@ -559,10 +672,11 @@ export class GdbRspServer extends EventEmitter {
     try {
       const eng = session.emulator.engine;
       if (data.length > 1) {
-        const addr = parseInt(data.slice(1), 16);
-        if (!Number.isNaN(addr)) {
-          eng.writeRegister('pc', addr);
+        const addrBig = parseRspUint64Hex(data.slice(1));
+        if (addrBig === null) {
+          return encodeRspPacket('E01');
         }
+        eng.writeRegister('pc', addrBig <= MAX_SAFE_ADDRESS_BIGINT ? Number(addrBig) : addrBig);
       }
       // Return stop reply (simulated continue — nemu doesn't support
       // unbounded execution; full execution control uses nemu_call_symbol/nemu_trace).
@@ -599,18 +713,8 @@ export class GdbRspServer extends EventEmitter {
     // vCont;s[:tid] — single step
     // vCont;t[:tid] — stop
 
-    const session = this.config.getSession(this.config.sessionId);
-    const eng = session.emulator.engine;
-
     if (data.includes(';s')) {
-      // Single step: advance PC by 4 (ARM64 fixed-width instruction).
-      try {
-        const pc = eng.readRegister('pc');
-        eng.writeRegister('pc', pc + 4);
-        return encodeRspPacket('S05;thread:1;');
-      } catch {
-        return encodeRspPacket('E01');
-      }
+      return this.handleStep();
     }
 
     if (data.includes(';c')) {
@@ -684,10 +788,19 @@ const serverRegistry = new Map<string, GdbRspServer>();
 export function getOrCreateGdbServer(key: string, config: GdbServerConfig): GdbRspServer {
   let server = serverRegistry.get(key);
   if (!server) {
-    server = new GdbRspServer(config);
-    serverRegistry.set(key, server);
-    server.on('stopped', () => {
-      serverRegistry.delete(key);
+    const created = new GdbRspServer(config);
+    server = created;
+    serverRegistry.set(key, created);
+    const evictIfSame = (): void => {
+      if (serverRegistry.get(key) === created) {
+        serverRegistry.delete(key);
+      }
+    };
+    created.on('stopped', evictIfSame);
+    created.on('server-error', () => {
+      if (!created.running) {
+        evictIfSame();
+      }
     });
   }
   return server;

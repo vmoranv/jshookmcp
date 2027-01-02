@@ -11,13 +11,25 @@ import type { Page } from 'rebrowser-puppeteer-core';
 import type { GPUMemoryAllocation, GPUMemoryStats } from '@server/domains/webgpu/types';
 import type { PageHookState } from './CDPTypes';
 
+const BYTES_PER_KIB = 1024;
+const MIN_ESTIMATED_HEAP_BYTES = 256 * 1024 * 1024;
+const HEAP_ESTIMATE_MULTIPLIER = 2;
+
+/** Pages that already have `installAllocationTrackerScript` registered for future navigations. */
+const allocationTrackerPages = new WeakSet<object>();
+
+interface PerformanceMetricEntry {
+  name: string;
+  value: number;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Get GPU memory statistics via CDP and page-script tracking.
  *
- * @param page - Puppeteer page
- * @returns Memory stats with provenance in `memorySource`
+ * @param page - Puppeteer page.
+ * @returns Memory stats with provenance in `memorySource`.
  */
 export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
   const cdp = await page.createCDPSession();
@@ -27,19 +39,24 @@ export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
     await cdp.send('Memory.getDOMCounters');
 
     // Get performance metrics (includes GPU metrics on some platforms)
-    const metrics = await cdp.send('Performance.getMetrics');
+    const metrics = (await cdp.send('Performance.getMetrics')) as {
+      metrics: PerformanceMetricEntry[];
+    };
 
     // Extract GPU-related metrics
-    const gpuMemoryMetric = metrics.metrics.find((m: any) => m.name === 'GPUMemoryUsedKB');
-    const cdpUsedBytes = gpuMemoryMetric ? gpuMemoryMetric.value * 1024 : 0;
+    const gpuMemoryMetric = metrics.metrics.find(
+      (metric: PerformanceMetricEntry) => metric.name === 'GPUMemoryUsedKB',
+    );
+    const cdpUsedBytes = gpuMemoryMetric ? gpuMemoryMetric.value * BYTES_PER_KIB : 0;
     const hasCdpMetric = Boolean(gpuMemoryMetric);
 
     // Ensure page-script allocation tracker is installed
     await ensureAllocationTracker(page);
 
-    // Query live allocations from page context
+    // Query live allocations from page context and compact dead WeakRefs in-place
     const allocations = await page.evaluate(() => {
-      const state = (window as any).webgpuHookState as PageHookState | undefined;
+      const win = window as unknown as { webgpuHookState?: PageHookState };
+      const state = win.webgpuHookState;
       if (!state) {
         return [] as GPUMemoryAllocation[];
       }
@@ -67,11 +84,12 @@ export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
         return parts.length > 0 ? parts.join(' | ') : String(usage);
       }
 
-      // Filter dead refs and build allocation list
+      // Filter dead refs, compact state.allocations in place, and build live allocation list
       const alive: GPUMemoryAllocation[] = [];
+      const retained: typeof state.allocations = [];
       for (const record of state.allocations) {
-        const obj = record.ref.deref();
-        if (obj) {
+        if (record.ref.deref() !== undefined) {
+          retained.push(record);
           alive.push({
             size: record.size,
             usage:
@@ -84,6 +102,7 @@ export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
           });
         }
       }
+      state.allocations.splice(0, state.allocations.length, ...retained);
 
       return alive;
     });
@@ -107,7 +126,7 @@ export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
 
     // Estimate total heap size (conservative: max of 2x used or 256MB).
     const heapBase = memorySource === 'tracked' ? trackedBytes : usedHeapSize;
-    const heapSize = Math.max(heapBase * 2, 256 * 1024 * 1024);
+    const heapSize = Math.max(heapBase * HEAP_ESTIMATE_MULTIPLIER, MIN_ESTIMATED_HEAP_BYTES);
 
     return {
       heapSize,
@@ -117,7 +136,11 @@ export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
       trackedBytes,
     };
   } finally {
-    await cdp.detach();
+    try {
+      await cdp.detach();
+    } catch {
+      // The target may have closed while reading its metrics.
+    }
   }
 }
 
@@ -128,23 +151,57 @@ export async function getGPUMemoryStats(page: Page): Promise<GPUMemoryStats> {
  * evaluateOnNewDocument alone never runs until the next navigation.
  */
 function installAllocationTrackerScript(): void {
-  const w = window as any;
-  const g = globalThis as any;
+  interface BufferDescriptorLike {
+    size?: number;
+    usage?: number;
+    label?: string;
+  }
+
+  interface GPUExtent3DDictLike {
+    width?: number;
+    height?: number;
+    depthOrArrayLayers?: number;
+  }
+
+  interface TextureDescriptorLike {
+    size?: number | number[] | GPUExtent3DDictLike;
+    usage?: number;
+    label?: string;
+  }
+
+  interface TrackerState extends PageHookState {
+    allocationsTrackerInstalled?: boolean;
+    allocationsSinceCompact?: number;
+  }
+
+  const COMPACT_INTERVAL = 128;
+  const win = window as unknown as { webgpuHookState?: TrackerState };
+  const globals = globalThis as unknown as {
+    GPUQueue?: { prototype?: { submit?: PageHookState['originalSubmit'] } };
+    GPUDevice?: {
+      prototype?: {
+        createCommandEncoder?: PageHookState['originalCreateCommandEncoder'];
+        createBuffer?: (descriptor: BufferDescriptorLike) => object;
+        createTexture?: (descriptor: TextureDescriptorLike) => object;
+      };
+    };
+  };
+
   // Reuse the state bag created by CommandHook/ErrorCaptureHook if present;
   // the presence of the bag alone must not disable allocation tracking.
-  let state: PageHookState & { allocationsTrackerInstalled?: boolean } =
-    w.webgpuHookState as PageHookState & { allocationsTrackerInstalled?: boolean };
+  let state = win.webgpuHookState;
   if (!state) {
-    const queueProto = g.GPUQueue && g.GPUQueue.prototype;
-    const deviceProto = g.GPUDevice && g.GPUDevice.prototype;
+    const queueProto = globals.GPUQueue && globals.GPUQueue.prototype;
+    const deviceProto = globals.GPUDevice && globals.GPUDevice.prototype;
     state = {
-      originalSubmit: queueProto ? queueProto.submit : (null as any),
-      originalCreateCommandEncoder: deviceProto ? deviceProto.createCommandEncoder : (null as any),
+      originalSubmit: (queueProto?.submit ?? null) as unknown as PageHookState['originalSubmit'],
+      originalCreateCommandEncoder: (deviceProto?.createCommandEncoder ??
+        null) as unknown as PageHookState['originalCreateCommandEncoder'],
       hooksInstalled: false,
       commandTrace: null,
       allocations: [],
     };
-    w.webgpuHookState = state;
+    win.webgpuHookState = state;
   }
 
   const hookState = state;
@@ -152,21 +209,69 @@ function installAllocationTrackerScript(): void {
     return;
   }
 
-  const deviceProto = g.GPUDevice && g.GPUDevice.prototype;
+  const deviceProto = globals.GPUDevice && globals.GPUDevice.prototype;
   if (!deviceProto) {
     // No WebGPU in this page; leave the flag clear so a later navigation
     // (once WebGPU is available) can install the wrappers.
     return;
   }
 
+  function compactDeadAllocations(): void {
+    const retained = hookState.allocations.filter((record) => record.ref.deref() !== undefined);
+    hookState.allocations.splice(0, hookState.allocations.length, ...retained);
+    hookState.allocationsSinceCompact = 0;
+  }
+
+  function recordAllocationAndMaybeCompact(record: PageHookState['allocations'][number]): void {
+    hookState.allocations.push(record);
+    const count = (hookState.allocationsSinceCompact ?? 0) + 1;
+    hookState.allocationsSinceCompact = count;
+    if (count >= COMPACT_INTERVAL) {
+      compactDeadAllocations();
+    }
+  }
+
+  function resolveTextureExtentSize(rawSize: TextureDescriptorLike['size']): number {
+    if (Array.isArray(rawSize)) {
+      if (rawSize.length === 0) {
+        return 0;
+      }
+      return rawSize.reduce((acc: number, dim: number) => acc * dim, 1);
+    }
+    if (typeof rawSize === 'number') {
+      return Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 0;
+    }
+    if (rawSize !== undefined) {
+      const width =
+        typeof rawSize.width === 'number' && Number.isFinite(rawSize.width) && rawSize.width > 0
+          ? rawSize.width
+          : 0;
+      const height =
+        rawSize.height === undefined
+          ? 1
+          : typeof rawSize.height === 'number' && Number.isFinite(rawSize.height)
+            ? Math.max(0, rawSize.height)
+            : 0;
+      const depth =
+        rawSize.depthOrArrayLayers === undefined
+          ? 1
+          : typeof rawSize.depthOrArrayLayers === 'number' &&
+              Number.isFinite(rawSize.depthOrArrayLayers)
+            ? Math.max(0, rawSize.depthOrArrayLayers)
+            : 0;
+      return width * height * depth;
+    }
+    return 0;
+  }
+
   const originalCreateBuffer = deviceProto.createBuffer;
   if (typeof originalCreateBuffer === 'function') {
-    deviceProto.createBuffer = function (descriptor: any) {
+    deviceProto.createBuffer = function (descriptor: BufferDescriptorLike) {
       const buffer = originalCreateBuffer.call(this, descriptor);
-      hookState.allocations.push({
-        size: descriptor.size ?? 0,
-        usage: descriptor.usage ?? 0,
-        label: descriptor.label,
+      recordAllocationAndMaybeCompact({
+        size: descriptor?.size ?? 0,
+        usage: descriptor?.usage ?? 0,
+        label: descriptor?.label,
         type: 'buffer',
         ref: new WeakRef(buffer),
       });
@@ -176,17 +281,13 @@ function installAllocationTrackerScript(): void {
 
   const originalCreateTexture = deviceProto.createTexture;
   if (typeof originalCreateTexture === 'function') {
-    deviceProto.createTexture = function (descriptor: any) {
+    deviceProto.createTexture = function (descriptor: TextureDescriptorLike) {
       const texture = originalCreateTexture.call(this, descriptor);
-      const size = Array.isArray(descriptor.size)
-        ? descriptor.size.reduce((a: number, b: number) => a * b, 1)
-        : typeof descriptor.size === 'number'
-          ? descriptor.size
-          : 0;
-      hookState.allocations.push({
+      const size = resolveTextureExtentSize(descriptor?.size);
+      recordAllocationAndMaybeCompact({
         size,
-        usage: descriptor.usage ?? 0,
-        label: descriptor.label,
+        usage: descriptor?.usage ?? 0,
+        label: descriptor?.label,
         type: 'texture',
         ref: new WeakRef(texture),
       });
@@ -199,13 +300,16 @@ function installAllocationTrackerScript(): void {
 
 /**
  * Install the page-script allocation tracker if not already present.
+ * Registers `evaluateOnNewDocument` at most once per `Page` object while still
+ * running `evaluate` on the active document.
  *
- * Wraps `GPUDevice.createBuffer` and `GPUDevice.createTexture` to keep a
- * `WeakRef` pool of live GPU resources. The pool is pruned on every read.
- *
- * @param page - Puppeteer page
+ * @param page - Puppeteer page.
  */
 async function ensureAllocationTracker(page: Page): Promise<void> {
-  await page.evaluateOnNewDocument(installAllocationTrackerScript);
+  const pageKey = page as unknown as object;
+  if (!allocationTrackerPages.has(pageKey)) {
+    await page.evaluateOnNewDocument(installAllocationTrackerScript);
+    allocationTrackerPages.add(pageKey);
+  }
   await page.evaluate(installAllocationTrackerScript);
 }

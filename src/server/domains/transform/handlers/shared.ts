@@ -809,22 +809,59 @@ export function requireString(raw: unknown, field: string): string {
   return raw;
 }
 
+const MAX_UNICODE_CODE_POINT = 0x10ffff;
+
+const SINGLE_CHAR_ESCAPES = new Map<string, string>([
+  ['n', '\n'],
+  ['r', '\r'],
+  ['t', '\t'],
+  ['v', '\v'],
+  ['f', '\f'],
+  ['b', '\b'],
+  ['0', '\0'],
+  ['"', '"'],
+  ["'", "'"],
+  ['\\', '\\'],
+]);
+
+const ESCAPED_SEQUENCE_PATTERN =
+  /\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|([nrtvfb0"'\\]))/g;
+
+/**
+ * Decode JavaScript string escape sequences in a single left-to-right pass.
+ *
+ * Performing a single pass prevents double-unescaping bugs such as turning
+ * literal `\\n` (escaped backslash followed by `n`) into a backslash + newline.
+ *
+ * @param value - Raw string containing JavaScript escape sequences.
+ * @returns Decoded string.
+ */
 export function decodeEscapedString(value: string): string {
-  return value
-    .replace(/\\x([0-9a-fA-F]{2})/g, (_f, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_f, hex: string) =>
-      String.fromCodePoint(parseInt(hex, 16)),
-    )
-    .replace(/\\u([0-9a-fA-F]{4})/g, (_f, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\v/g, '\v')
-    .replace(/\\f/g, '\f')
-    .replace(/\\0/g, '\0')
-    .replace(/\\"/g, '"')
-    .replace(/\\'/g, "'")
-    .replace(/\\\\/g, '\\');
+  return value.replace(
+    ESCAPED_SEQUENCE_PATTERN,
+    (
+      fullMatch: string,
+      hexByte: string | undefined,
+      unicodeCodePointHex: string | undefined,
+      unicodeUnitHex: string | undefined,
+      singleEscape: string | undefined,
+    ): string => {
+      if (hexByte !== undefined) {
+        return String.fromCharCode(Number.parseInt(hexByte, 16));
+      }
+      if (unicodeCodePointHex !== undefined) {
+        const codePoint = Number.parseInt(unicodeCodePointHex, 16);
+        return codePoint <= MAX_UNICODE_CODE_POINT ? String.fromCodePoint(codePoint) : fullMatch;
+      }
+      if (unicodeUnitHex !== undefined) {
+        return String.fromCharCode(Number.parseInt(unicodeUnitHex, 16));
+      }
+      if (singleEscape !== undefined) {
+        return SINGLE_CHAR_ESCAPES.get(singleEscape) ?? fullMatch;
+      }
+      return fullMatch;
+    },
+  );
 }
 
 /**

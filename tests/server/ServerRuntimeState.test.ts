@@ -48,6 +48,10 @@ vi.mock('@server/ToolHandlerMap', () => ({
   createToolHandlerMap: state.createToolHandlerMap,
 }));
 
+vi.mock('@server/activation/DomainTtlStore', () => ({
+  startDomainTtl: state.startDomainTtl,
+}));
+
 vi.mock('@server/MCPServer.activation.ttl', () => ({
   startDomainTtl: state.startDomainTtl,
 }));

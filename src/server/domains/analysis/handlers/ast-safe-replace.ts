@@ -78,6 +78,7 @@ function collectProtectedRangesWithAst(code: string): ProtectedRange[] | null {
     }
 
     traverse(ast, {
+      noScope: true,
       StringLiteral(path) {
         pushRange(path.node.start, path.node.end);
         path.skip();
@@ -376,10 +377,15 @@ export function replaceOutsideProtectedRanges(
   replacement: string | SafeReplaceCallback,
   resolver?: ProtectedRangeResolver,
 ): string {
-  const applyReplacement = (input: string): string =>
-    typeof replacement === 'string'
-      ? input.replace(cloneRegex(pattern), replacement)
-      : input.replace(cloneRegex(pattern), replacement);
+  // Hoist regex clone once per call and reset lastIndex per unprotected gap
+  // instead of recompiling `new RegExp(...)` on every gap.
+  const re = cloneRegex(pattern);
+  const applyReplacement = (input: string): string => {
+    re.lastIndex = 0;
+    return typeof replacement === 'string'
+      ? input.replace(re, replacement)
+      : input.replace(re, replacement);
+  };
   // Reuse the resolver's ranges only when they were computed from this exact
   // code string; a mutated output has shifted offsets and must be re-parsed.
   // The re-parse goes through the same memoized authority, so N rules in a pass
@@ -391,7 +397,8 @@ export function replaceOutsideProtectedRanges(
   const protectedRanges = resolved.ranges;
 
   if (!resolved.parsed) {
-    return code.replace(cloneRegex(pattern), (...args: unknown[]) => {
+    re.lastIndex = 0;
+    return code.replace(re, (...args: unknown[]) => {
       const fullMatch = typeof args[0] === 'string' ? args[0] : '';
       const offset = getReplaceCallbackOffset(args);
       if (offset !== null && isOffsetInRanges(offset, protectedRanges)) {
@@ -407,17 +414,18 @@ export function replaceOutsideProtectedRanges(
     return applyReplacement(code);
   }
 
-  let rewritten = '';
+  const parts: string[] = [];
   let cursor = 0;
-  for (const range of protectedRanges) {
+  for (let i = 0; i < protectedRanges.length; i += 1) {
+    const range = protectedRanges[i]!;
     if (cursor < range.start) {
-      rewritten += applyReplacement(code.slice(cursor, range.start));
+      parts.push(applyReplacement(code.slice(cursor, range.start)));
     }
-    rewritten += code.slice(range.start, range.end);
+    parts.push(code.slice(range.start, range.end));
     cursor = range.end;
   }
   if (cursor < code.length) {
-    rewritten += applyReplacement(code.slice(cursor));
+    parts.push(applyReplacement(code.slice(cursor)));
   }
-  return rewritten;
+  return parts.join('');
 }

@@ -2,7 +2,7 @@
  * Extension lifecycle helpers — import, cleanup, config extraction, list building.
  */
 import { pathToFileURL } from 'node:url';
-import { clearDomainTtl } from '@server/MCPServer.activation.ttl';
+import { clearDomainTtl } from '@server/activation/DomainTtlStore';
 import { logger } from '@utils/logger';
 import type { MCPServerContext } from '@server/MCPServer.context';
 import type { ExtensionListResult } from '@server/extensions/types';

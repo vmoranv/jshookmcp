@@ -133,6 +133,7 @@ async function importFreshIntentModule(manifests: Array<Record<string, unknown>>
   // intent reads manifests via the state leaf module now (cycle break)
   vi.doMock('@server/registry/state', () => ({
     getLoadedManifests: () => manifests,
+    onRegistryInvalidate: () => undefined,
   }));
   return import('@server/ToolRouter.intent');
 }

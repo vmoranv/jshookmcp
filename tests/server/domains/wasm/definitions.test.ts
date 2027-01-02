@@ -35,8 +35,8 @@ describe('wasm/definitions', () => {
     expect(wasmTools.length).toBeGreaterThan(0);
   });
 
-  it('exports exactly 17 tools', async () => {
-    expect(wasmTools).toHaveLength(17);
+  it('exports exactly 18 tools', async () => {
+    expect(wasmTools).toHaveLength(18);
   });
 
   it('contains all expected tool names', async () => {
@@ -56,6 +56,7 @@ describe('wasm/definitions', () => {
     expect(names).toContain('wasm_instrument_binary');
     expect(names).toContain('wasm_instrument_block');
     expect(names).toContain('wasm_inspect');
+    expect(names).toContain('wasm_feature_matrix');
   });
 
   it('has unique tool names', async () => {
@@ -200,6 +201,14 @@ describe('wasm/definitions', () => {
         true,
       );
     });
+  });
+
+  it('defines wasm_feature_matrix as a read-only query with opt-in version checks', () => {
+    const tool = getTool('wasm_feature_matrix');
+    expect(tool.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true });
+    expect(tool.inputSchema.required).toEqual(['inputPath']);
+    expect(getProperty(tool, 'probeRuntime').default).toBe(true);
+    expect(getProperty(tool, 'includeExternalTools').default).toBe(false);
   });
 
   /* ---------- wasm_offline_run ---------- */

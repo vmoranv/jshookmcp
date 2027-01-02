@@ -22,6 +22,23 @@ import type {
 
 // ── Payload builders ──────────────────────────────────────────────────────────
 
+const DEFAULT_SCENE_MAX_DEPTH = 20;
+const MAX_SCENE_MAX_DEPTH = 200;
+const MAX_SCENE_TRAVERSAL_NODES = 5000;
+
+/**
+ * Sanitize an optional `maxDepth` dump option into a bounded non-negative integer.
+ *
+ * @param raw - Raw caller-supplied `maxDepth`.
+ * @returns Clamped integer depth limit.
+ */
+function sanitizeCocosMaxDepth(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return DEFAULT_SCENE_MAX_DEPTH;
+  }
+  return Math.min(Math.trunc(raw), MAX_SCENE_MAX_DEPTH);
+}
+
 /**
  * Generates a self-contained JS string that traverses the Cocos Creator scene graph
  * via cc.director.getScene() using DFS and returns a serialisable scene tree.
@@ -32,9 +49,9 @@ import type {
  * @param opts - Dump options (maxDepth, onlyInteractive, onlyVisible)
  */
 export function buildCocosSceneTreeDumpPayload(opts: DumpOpts): string {
-  const maxDepth = opts.maxDepth ?? 20;
-  const onlyInteractive = opts.onlyInteractive ?? false;
-  const onlyVisible = opts.onlyVisible ?? false;
+  const maxDepth = sanitizeCocosMaxDepth(opts.maxDepth);
+  const onlyInteractive = Boolean(opts.onlyInteractive);
+  const onlyVisible = Boolean(opts.onlyVisible);
 
   return `(function() {
   function getChildren(node) {
@@ -222,9 +239,12 @@ export function buildCocosSceneTreeDumpPayload(opts: DumpOpts): string {
   }
 
   var totalNodes = 0;
+  var maxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var dumpVisited = new Set();
 
   function traverse(node, depth, path) {
-    if (!node || depth > ${maxDepth}) return null;
+    if (!node || depth > ${maxDepth} || totalNodes >= maxNodes || dumpVisited.has(node)) return null;
+    dumpVisited.add(node);
     totalNodes++;
 
     var active = getActive(node);
@@ -485,8 +505,10 @@ export function buildCocosHitTestPayload(opts: PickOpts): string {
   function nodePath(node) {
     var parts = [];
     var cur = node;
+    var parentSeen = new Set();
     var scene = window.cc && window.cc.director ? window.cc.director.getScene() : null;
-    while (cur && cur !== scene) {
+    while (cur && cur !== scene && !parentSeen.has(cur)) {
+      parentSeen.add(cur);
       var name = getName(cur) || getNodeId(cur, 0);
       parts.unshift(name);
       cur = cur.parent;
@@ -526,12 +548,16 @@ export function buildCocosHitTestPayload(opts: PickOpts): string {
   var canvasWidth = targetCanvas ? targetCanvas.width : 1920;
   var canvasHeight = targetCanvas ? targetCanvas.height : 1080;
 
-  // Screen → canvas (CSS pixels to canvas pixels)
+  // Screen -> canvas (CSS pixels to canvas pixels)
   var canvasX = sx, canvasY = sy;
   if (targetCanvas) {
     var rect = targetCanvas.getBoundingClientRect();
-    canvasX = (sx - rect.left) * (targetCanvas.width / rect.width);
-    canvasY = (sy - rect.top) * (targetCanvas.height / rect.height);
+    var scaleX = rect.width > 0 && targetCanvas.width > 0 ? targetCanvas.width / rect.width : 1;
+    var scaleY = rect.height > 0 && targetCanvas.height > 0 ? targetCanvas.height / rect.height : 1;
+    var rawCanvasX = (sx - rect.left) * scaleX;
+    var rawCanvasY = (sy - rect.top) * scaleY;
+    canvasX = Number.isFinite(rawCanvasX) ? rawCanvasX : sx;
+    canvasY = Number.isFinite(rawCanvasY) ? rawCanvasY : sy;
   }
 
   // Canvas → Cocos: FLIP Y because Cocos uses bottom-left origin
@@ -554,9 +580,16 @@ export function buildCocosHitTestPayload(opts: PickOpts): string {
     } catch(e) {}
   }
 
-  // Recursive DFS hit test — always available
+  // Recursive DFS hit test with cycle protection, depth cap, and node budget
+  var hitTestMaxDepth = ${DEFAULT_SCENE_MAX_DEPTH};
+  var hitTestMaxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var hitTestScanned = 0;
+  var hitTestVisited = new Set();
+
   function hitTestDfs(node, depth, accPath) {
-    if (!node) return;
+    if (!node || depth > hitTestMaxDepth || hitTestScanned >= hitTestMaxNodes || hitTestVisited.has(node)) return;
+    hitTestVisited.add(node);
+    hitTestScanned++;
 
     var active = getActive(node);
     if (!active) return;
@@ -565,8 +598,10 @@ export function buildCocosHitTestPayload(opts: PickOpts): string {
 
     // Convert screen coordinates to node local
     var cur = node;
+    var parentSeen = new Set();
     var screenPt = { x: sx, y: sy };
-    while (cur) {
+    while (cur && !parentSeen.has(cur)) {
+      parentSeen.add(cur);
       if (cur.globalToLocal) {
         try { screenPt = cur.globalToLocal(screenPt); } catch(e) { break; }
       }

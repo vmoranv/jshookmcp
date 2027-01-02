@@ -29,6 +29,7 @@ const registrations = defineMethodRegistrations<H, (typeof wasmTools)[number]['n
     { tool: 'wasm_instrument_binary', method: 'handleWasmInstrumentBinaryTool' },
     { tool: 'wasm_instrument_block', method: 'handleWasmInstrumentBlockTool' },
     { tool: 'wasm_inspect', method: 'handleWasmInspectTool' },
+    { tool: 'wasm_feature_matrix', method: 'handleWasmFeatureMatrixTool' },
   ],
 });
 
@@ -54,6 +55,12 @@ const SCENE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
     'inspect the wasm module',
     'overview of a webassembly module',
     'what is inside this webassembly binary',
+  ],
+  wasm_feature_matrix: [
+    'wasm feature matrix',
+    'check wasm features used by this binary',
+    'compare wasm binary features with runtime support',
+    'inspect webassembly feature support',
   ],
   wasm_inspect_sections: [
     'list wasm sections',

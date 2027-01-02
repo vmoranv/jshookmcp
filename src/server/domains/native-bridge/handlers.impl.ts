@@ -658,12 +658,14 @@ export class NativeBridgeHandlers {
 
       // Echo the requested sinceHash; callers persist data.nextSinceHash (or
       // data.hash) returned by the sidecar for the next incremental sync.
+      const success = status >= 200 && status < 300;
       return asJsonResponse({
-        success: status < 300,
+        success,
         source,
         format: args.exportFormat ?? 'json',
         ...(sinceHash ? { sinceHash } : {}),
         symbols: data,
+        ...(success ? {} : { endpoint, error: `Symbol export unavailable (HTTP ${status})` }),
       });
     } catch (error) {
       return toErrorResponse('native_symbol_sync', error, { source, endpoint });

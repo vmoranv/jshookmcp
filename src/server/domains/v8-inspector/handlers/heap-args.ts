@@ -20,7 +20,7 @@ import type { ToolArgs } from '@server/types';
 import type { ParsedEdge, ParsedNode } from '@modules/v8-inspector/HeapSnapshotParser';
 import { applyHeapFilter, HEAP_FILTER_NAMES, type HeapFilterName } from './heap-filters';
 import { handleHeapSnapshotImport } from './heap-import';
-import { getSnapshot } from './heap-snapshot';
+import { getFileSnapshotCache, getSnapshot } from './heap-snapshot';
 
 /** Upper bound on snapshot files loaded through the filePath alias (512 MiB). */
 const MAX_HEAP_SNAPSHOT_BYTES = 512 * 1024 * 1024;
@@ -189,13 +189,6 @@ export function readPageWindow(
   return { limit, offset, pageIdx, pageSize: limit };
 }
 
-interface FileSnapshotEntry {
-  /** `<mtimeMs>:<size>` — a changed file forces a re-import. */
-  key: string;
-  snapshotId: string;
-}
-
-const fileSnapshotCache = new Map<string, FileSnapshotEntry>();
 let fileSnapshotSequence = 0;
 
 function errorMessage(error: unknown): string {
@@ -252,6 +245,7 @@ async function importSnapshotFile(absolutePath: string): Promise<string> {
     );
   }
 
+  const fileSnapshotCache = getFileSnapshotCache();
   const key = `${Math.trunc(fileStat.mtimeMs)}:${fileStat.size}`;
   const cached = fileSnapshotCache.get(absolutePath);
   if (cached && cached.key === key && getSnapshot(cached.snapshotId)) {
@@ -260,7 +254,9 @@ async function importSnapshotFile(absolutePath: string): Promise<string> {
 
   const snapshotId = cached?.snapshotId ?? `heap-file-${(fileSnapshotSequence += 1)}`;
   await handleHeapSnapshotImport({ filePath: absolutePath, snapshotId });
-  fileSnapshotCache.set(absolutePath, { key, snapshotId });
+  if (getSnapshot(snapshotId)) {
+    fileSnapshotCache.set(absolutePath, { key, snapshotId });
+  }
   return snapshotId;
 }
 

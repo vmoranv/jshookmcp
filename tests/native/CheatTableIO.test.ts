@@ -239,7 +239,117 @@ describe('CheatTableIO', () => {
         `</CheatTable>\n`;
       const result = importCheatTable(xml);
       expect(result.entries).toHaveLength(1);
-      expect(result.entries[0]!.description).toBe('');
+      expect(result.entries[0]?.description).toBe('');
+    });
+
+    it('recursively flattens multi-level nested CheatEntries groups and skips pure GroupHeader nodes', () => {
+      const xml =
+        `<?xml version="1.0" encoding="utf-8"?>\n` +
+        `<CheatTable CheatEngineTableVersion="45">\n` +
+        `  <CheatEntries>\n` +
+        `    <CheatEntry>\n` +
+        `      <ID>10</ID>\n` +
+        `      <Description>Player Folder</Description>\n` +
+        `      <GroupHeader>1</GroupHeader>\n` +
+        `      <CheatEntries>\n` +
+        `        <CheatEntry>\n` +
+        `          <ID>11</ID>\n` +
+        `          <Description>Health</Description>\n` +
+        `          <VariableType>4 Bytes</VariableType>\n` +
+        `          <Address>"game.exe"+0010</Address>\n` +
+        `        </CheatEntry>\n` +
+        `        <CheatEntry>\n` +
+        `          <ID>12</ID>\n` +
+        `          <Description>Sub Stats</Description>\n` +
+        `          <GroupHeader>1</GroupHeader>\n` +
+        `          <CheatEntries>\n` +
+        `            <CheatEntry>\n` +
+        `              <ID>13</ID>\n` +
+        `              <Description>Stamina</Description>\n` +
+        `              <VariableType>Float</VariableType>\n` +
+        `              <Address>7FF600001234</Address>\n` +
+        `            </CheatEntry>\n` +
+        `            <CheatEntry>\n` +
+        `              <ID>14</ID>\n` +
+        `              <Description>Speed Script</Description>\n` +
+        `              <VariableType>Auto Assembler Script</VariableType>\n` +
+        `              <AssemblerScript>[ENABLE]\nnop\n[DISABLE]\nnop</AssemblerScript>\n` +
+        `            </CheatEntry>\n` +
+        `          </CheatEntries>\n` +
+        `        </CheatEntry>\n` +
+        `      </CheatEntries>\n` +
+        `    </CheatEntry>\n` +
+        `    <CheatEntry>\n` +
+        `      <ID>20</ID>\n` +
+        `      <Description>Gold</Description>\n` +
+        `      <VariableType>8 Bytes</VariableType>\n` +
+        `      <Address>0x2000</Address>\n` +
+        `    </CheatEntry>\n` +
+        `  </CheatEntries>\n` +
+        `</CheatTable>\n`;
+
+      const result = importCheatTable(xml);
+      expect(result.entries).toHaveLength(3);
+      expect(result.entries.map((e) => e.description)).toEqual(['Health', 'Stamina', 'Gold']);
+      expect(result.entries[0]?.moduleName).toBe('game.exe');
+      expect(result.entries[0]?.offset).toBe('0x0010');
+      expect(result.entries[1]?.address).toBe('0x7FF600001234');
+      expect(result.entries[1]?.variableType).toBe('Float');
+      expect(result.entries[2]?.address).toBe('0x2000');
+      expect(result.warnings.skippedAutoAssembler).toEqual(['Speed Script']);
+    });
+
+    it('preserves parent entry with address and its nested children without field bleed', () => {
+      const xml =
+        `<?xml version="1.0" encoding="utf-8"?>\n` +
+        `<CheatTable CheatEngineTableVersion="45">\n` +
+        `  <CheatEntries>\n` +
+        `    <CheatEntry>\n` +
+        `      <ID>1</ID>\n` +
+        `      <Description>Base Pointer</Description>\n` +
+        `      <VariableType>8 Bytes</VariableType>\n` +
+        `      <Address>0x140000000</Address>\n` +
+        `      <CheatEntries>\n` +
+        `        <CheatEntry>\n` +
+        `          <ID>2</ID>\n` +
+        `          <Description>Child Value</Description>\n` +
+        `          <VariableType>Float</VariableType>\n` +
+        `          <Address>0x140000008</Address>\n` +
+        `        </CheatEntry>\n` +
+        `      </CheatEntries>\n` +
+        `    </CheatEntry>\n` +
+        `  </CheatEntries>\n` +
+        `</CheatTable>\n`;
+
+      const result = importCheatTable(xml);
+      expect(result.entries).toHaveLength(2);
+      expect(result.entries[0]).toMatchObject({
+        description: 'Base Pointer',
+        address: '0x140000000',
+        variableType: '8 Bytes',
+      });
+      expect(result.entries[1]).toMatchObject({
+        description: 'Child Value',
+        address: '0x140000008',
+        variableType: 'Float',
+      });
+    });
+
+    it('escapes XML structural chars in Address on export while keeping literal module quotes', () => {
+      const xml = exportCheatTable([
+        {
+          description: 'Mod & Tag',
+          address: '"game<1>&2.exe"+0010',
+          variableType: '4 Bytes',
+        },
+      ]);
+      expect(xml).toContain('<Address>"game&lt;1&gt;&amp;2.exe"+0010</Address>');
+
+      const imported = importCheatTable(xml);
+      expect(imported.entries).toHaveLength(1);
+      expect(imported.entries[0]?.description).toBe('Mod & Tag');
+      expect(imported.entries[0]?.address).toBe('"game<1>&2.exe"+0010');
+      expect(imported.entries[0]?.moduleName).toBe('game<1>&2.exe');
     });
   });
 });

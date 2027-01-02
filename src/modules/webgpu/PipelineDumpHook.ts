@@ -33,13 +33,23 @@ export interface PipelineDumpState {
   totalCreated: number;
 }
 
+interface InPagePipelineState {
+  installed: boolean;
+  pipelines: CapturedPipeline[];
+  totalCreated: number;
+  wrapped: Array<{ name: string; orig: (...args: unknown[]) => unknown }>;
+}
+
+/** Pages that already have `pipelineHookScript` registered via `evaluateOnNewDocument`. */
+const pipelineHookPages = new WeakSet<object>();
+
 /** Page-script payload that initialises the pipeline hook state bag. */
 function pipelineHookScript(): void {
-  const w = window as any;
-  if (w.webgpuPipelineHookState !== undefined) {
+  const win = window as unknown as { webgpuPipelineHookState?: InPagePipelineState };
+  if (win.webgpuPipelineHookState !== undefined) {
     return;
   }
-  w.webgpuPipelineHookState = {
+  win.webgpuPipelineHookState = {
     installed: false,
     pipelines: [],
     totalCreated: 0,
@@ -47,14 +57,26 @@ function pipelineHookScript(): void {
   };
 }
 
+/**
+ * Ensure the pipeline hook state bag exists on the current and future documents
+ * without registering duplicate `evaluateOnNewDocument` scripts on the same `Page`.
+ *
+ * @param page - Puppeteer page.
+ */
 async function ensurePipelineHookState(page: Page): Promise<void> {
-  await page.evaluateOnNewDocument(pipelineHookScript);
+  const pageKey = page as unknown as object;
+  if (!pipelineHookPages.has(pageKey)) {
+    await page.evaluateOnNewDocument(pipelineHookScript);
+    pipelineHookPages.add(pageKey);
+  }
   await page.evaluate(pipelineHookScript);
 }
 
 /**
  * Install a recoverable hook on GPUDevice pipeline/layout factory methods.
  *
+ * @param page - Puppeteer page.
+ * @param maxPipelines - Maximum pipeline descriptors to buffer.
  * @returns Cleanup function that restores the original prototype methods.
  */
 export async function installPipelineDumpHook(
@@ -64,8 +86,8 @@ export async function installPipelineDumpHook(
   await ensurePipelineHookState(page);
 
   await page.evaluate((max: number) => {
-    const w = window as any;
-    const state = w.webgpuPipelineHookState;
+    const win = window as unknown as { webgpuPipelineHookState: InPagePipelineState };
+    const state = win.webgpuPipelineHookState;
 
     // Reset capture buffer but keep the hook if already installed.
     state.pipelines = [];
@@ -82,10 +104,11 @@ export async function installPipelineDumpHook(
     // Reduce GPU object references to a serializable placeholder so the
     // captured descriptor is JSON-safe. Plain objects/arrays/primitives pass
     // through; anything with a non-trivial constructor (GPUShaderModule, etc.)
-    // becomes { __gpu, label }.
+    // becomes { __gpu, label }. `seen` tracks only the active recursion path
+    // so shared shader modules or layouts are never mislabeled '<circular>'.
     const MAX_DEPTH = 8;
     const seen = new WeakSet<object>();
-    const sanitize = (value: any, depth = 0): any => {
+    const sanitize = (value: unknown, depth = 0): unknown => {
       if (value === null || typeof value !== 'object') {
         return value;
       }
@@ -98,30 +121,37 @@ export async function installPipelineDumpHook(
         return '<circular>';
       }
       seen.add(value);
-      if (Array.isArray(value)) {
-        return value.map((v) => sanitize(v, depth + 1));
+      try {
+        if (Array.isArray(value)) {
+          return value.map((v) => sanitize(v, depth + 1));
+        }
+        const record = value as Record<string, unknown>;
+        const ctor = typeof record.constructor === 'function' ? record.constructor.name : '';
+        if (ctor !== '' && ctor !== 'Object' && ctor !== 'Array') {
+          return {
+            __gpu: ctor,
+            label: typeof record.label === 'string' ? record.label : undefined,
+          };
+        }
+        const out: Record<string, unknown> = {};
+        for (const key of Object.keys(record)) {
+          Reflect.set(out, key, sanitize(Reflect.get(record, key), depth + 1));
+        }
+        return out;
+      } finally {
+        seen.delete(value);
       }
-      const ctor = typeof value.constructor === 'function' ? value.constructor.name : '';
-      if (ctor !== '' && ctor !== 'Object' && ctor !== 'Array') {
-        return {
-          __gpu: ctor,
-          label: typeof value.label === 'string' ? value.label : undefined,
-        };
-      }
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(value)) {
-        out[key] = sanitize(value[key], depth + 1);
-      }
-      return out;
     };
 
-    const proto: any = GPUDevice.prototype;
+    const proto = GPUDevice.prototype as unknown as Record<string, unknown>;
     const wrap = (name: string, kind: CapturedPipeline['kind']) => {
-      const orig = proto[name];
+      const orig = Reflect.get(proto, name);
       if (typeof orig !== 'function') {
         return;
       }
-      proto[name] = function (descriptor: any) {
+      const origFn = orig as (...args: unknown[]) => unknown;
+      Reflect.set(proto, name, function (this: unknown, ...args: unknown[]) {
+        const descriptor = args.at(0) as { label?: unknown } | undefined;
         try {
           state.totalCreated += 1;
           if (state.pipelines.length < max) {
@@ -139,9 +169,9 @@ export async function installPipelineDumpHook(
         } catch {
           /* instrumentation must never break the app */
         }
-        return orig.apply(this, arguments as any);
-      };
-      state.wrapped.push({ name, orig });
+        return origFn.apply(this, args);
+      });
+      state.wrapped.push({ name, orig: origFn });
     };
 
     wrap('createRenderPipeline', 'render');
