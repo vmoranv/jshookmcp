@@ -358,6 +358,15 @@ describe('Win32Debug', () => {
       expect(mockFunc).toHaveBeenCalledWith(123n, 456n, 100n);
     });
 
+    it('should surface FlushInstructionCache failure with GetLastError', () => {
+      mockFunc.mockReturnValueOnce(0);
+      vi.mocked(Win32API.GetLastError).mockReturnValueOnce(0xdead);
+
+      expect(() => FlushInstructionCache(123n, 456n, 100)).toThrow(
+        'FlushInstructionCache failed. Error: 0xdead',
+      );
+    });
+
     it('should enumerate process threads', () => {
       // Mock CreateToolhelp32Snapshot loop
       mockSnapshot.mockReturnValueOnce(100n);
