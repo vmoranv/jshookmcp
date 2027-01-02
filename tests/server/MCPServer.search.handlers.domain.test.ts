@@ -75,6 +75,10 @@ vi.mock('@server/registry/SearchCatalog', () => ({
   loadSearchCatalog: vi.fn(async () => state.searchCatalog),
 }));
 
+vi.mock('@server/activation/DomainTtlStore', () => ({
+  startDomainTtl: state.startDomainTtl,
+}));
+
 vi.mock('@server/MCPServer.activation.ttl', () => ({
   startDomainTtl: state.startDomainTtl,
 }));
@@ -82,6 +86,7 @@ vi.mock('@server/MCPServer.activation.ttl', () => ({
 vi.mock('@src/constants', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@src/constants')>()),
   ACTIVATION_TTL_MINUTES: 45,
+  SEARCH_WARM_SET_CAPACITY: 1,
   // These suites assert the idle-only contract. Pin the policy so a developer's
   // ambient MCP_TOOL_LIST_MUTATION_POLICY cannot change the verdicts.
   MCP_TOOL_LIST_MUTATION_POLICY: 'idle-only',
@@ -104,6 +109,7 @@ function createCtx(overrides: Record<string, unknown> = {}) {
     activatedRegisteredTools: new Map<string, unknown>(),
     router: {
       addHandlers: vi.fn(),
+      removeHandler: vi.fn(),
     },
     handlerDeps: {},
     registerSingleTool: vi.fn((toolDef: { name: string }) => ({
@@ -416,6 +422,7 @@ describe('MCPServer.search.handlers.domain', () => {
       activated: 0,
       skipped: [{ tool: 'page_navigate', reason: 'budget' }],
     });
+    expect(ctx.enabledDomains.has('browser')).toBe(false);
     expect(response.nextAction).toContain('Nothing could be activated');
     expect(response.nextAction).toContain('call_tool');
     expect(ctx.registerSingleTool).not.toHaveBeenCalled();
@@ -441,5 +448,274 @@ describe('MCPServer.search.handlers.domain', () => {
       skipped: [{ tool: 'network_get_requests', reason: 'budget' }],
       recommendedSubset: ['page_navigate'],
     });
+  });
+
+  it('deduplicates extension overrides and emits canonical activation EventBus events', async () => {
+    const extensionHandler = vi.fn(async () => ({ overridden: true }));
+    const emit = vi.fn(async () => undefined);
+    const ctx = createCtx({
+      eventBus: { emit },
+      extensionToolsByName: new Map([
+        [
+          'page_navigate',
+          {
+            name: 'page_navigate',
+            domain: 'browser',
+            tool: tool('page_navigate', 'Overridden navigate'),
+            handler: extensionHandler,
+          },
+        ],
+      ]),
+    });
+
+    const response = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+
+    expect(response).toMatchObject({
+      success: true,
+      status: 'full',
+      totalDomainTools: 1,
+      activated: 1,
+      activatedTools: ['page_navigate'],
+      registered: ['page_navigate'],
+    });
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'tool.activation.changed',
+      expect.objectContaining({
+        action: 'activated',
+        toolNames: ['page_navigate'],
+      }),
+    );
+    expect(emit).toHaveBeenCalledWith(
+      'tool:activated',
+      expect.objectContaining({
+        toolName: 'page_navigate',
+        domain: 'browser',
+      }),
+    );
+  });
+
+  it('keeps previously timed tools when extending a partially activated domain', async () => {
+    const ctx = createCtx({
+      activatedToolNames: new Set(['page_navigate']),
+      domainTtlEntries: new Map([
+        ['browser', { toolNames: new Set(['page_navigate', 'removed_tool']) }],
+      ]),
+      extensionToolsByName: new Map([
+        [
+          'browser_custom',
+          {
+            name: 'browser_custom',
+            domain: 'browser',
+            tool: tool('browser_custom'),
+          },
+        ],
+      ]),
+    });
+    await handleActivateDomain(ctx, { domain: 'browser' });
+    const tracked = state.startDomainTtl.mock.calls[0]?.[3] as Iterable<string>;
+    expect(new Set(tracked)).toEqual(new Set(['page_navigate', 'browser_custom']));
+  });
+
+  it('registers and announces each tool once across overlapping requests', async () => {
+    const emit = vi.fn(async () => undefined);
+    const ctx = createCtx({ eventBus: { emit } });
+    const calls = await Promise.all([
+      handleActivateDomain(ctx, { domain: 'browser' }),
+      handleActivateDomain(ctx, { domain: 'browser' }),
+    ]);
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(1);
+    expect(ctx.server.sendToolListChanged).toHaveBeenCalledTimes(1);
+    expect(
+      calls
+        .map(parseResponse)
+        .map((result) => result.activated)
+        .toSorted(),
+    ).toEqual([0, 1]);
+    expect(calls.map(parseResponse).every((result) => result.status === 'full')).toBe(true);
+  });
+
+  it('releases the activation queue before notifying observers', async () => {
+    const ctx = createCtx();
+    const observed: number[] = [];
+    const observer = vi.fn(async () => {
+      const next = await handleActivateDomain(ctx, { domain: 'browser' });
+      observed.push(parseResponse(next).activated);
+    });
+    ctx.server.sendToolListChanged.mockImplementationOnce(observer);
+    await handleActivateDomain(ctx, { domain: 'browser' });
+    expect(observed).toEqual([0]);
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows the next activation to retry after registration throws', async () => {
+    const ctx = createCtx();
+    ctx.registerSingleTool.mockImplementationOnce(() => {
+      throw new Error('registration failed');
+    });
+    await expect(handleActivateDomain(ctx, { domain: 'browser' })).rejects.toThrow(
+      'registration failed',
+    );
+    const result = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(result).toMatchObject({ success: true, activated: 1 });
+  });
+
+  it('tracks and announces completed registrations before a later failure is rethrown', async () => {
+    const tools = [tool('sample_a'), tool('sample_b')];
+    state.getToolsByDomains.mockReturnValueOnce(tools).mockReturnValueOnce(tools);
+    const error = new Error('second registration failed');
+    const emit = vi.fn();
+    const ctx = createCtx({ eventBus: { emit }, domainTtlEntries: new Map() });
+    ctx.registerSingleTool.mockReturnValueOnce({ remove: vi.fn() }).mockImplementationOnce(() => {
+      throw error;
+    });
+    state.startDomainTtl.mockImplementationOnce((context, domain, _ttl, names) => {
+      context.domainTtlEntries.set(domain, { toolNames: new Set(names) });
+    });
+
+    await expect(handleActivateDomain(ctx, { domain: 'browser' })).rejects.toBe(error);
+    expect(ctx.activatedToolNames).toEqual(new Set(['sample_a']));
+    expect(ctx.router.addHandlers).toHaveBeenCalledWith({ sample_a: expect.any(Function) });
+    expect(state.startDomainTtl).toHaveBeenCalledWith(ctx, 'browser', 45, ['sample_a']);
+    expect(ctx.server.sendToolListChanged).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(
+      'tool:activated',
+      expect.objectContaining({ toolName: 'sample_a' }),
+    );
+
+    const retry = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(retry).toMatchObject({ status: 'full', registered: ['sample_b'] });
+    expect(ctx.registerSingleTool).toHaveBeenCalledTimes(3);
+    expect(new Set(state.startDomainTtl.mock.calls.at(-1)?.[3])).toEqual(
+      new Set(['sample_a', 'sample_b']),
+    );
+  });
+
+  it('notifies observers about an eviction even if the replacement registration fails', async () => {
+    const ctx = createCtx({
+      baseTier: 'search',
+      config: { mcp: { toolActivationBudgetTokens: 1_000_000, toolActivationMaxTools: 1 } },
+      activatedToolNames: new Set(['page_navigate']),
+    });
+    const error = new Error('replacement registration failed');
+    ctx.registerSingleTool.mockImplementationOnce(() => {
+      throw error;
+    });
+
+    await expect(handleActivateDomain(ctx, { domain: 'network' })).rejects.toBe(error);
+    expect(ctx.activatedToolNames.size).toBe(0);
+    expect(ctx.server.sendToolListChanged).toHaveBeenCalledTimes(1);
+    expect(state.startDomainTtl).not.toHaveBeenCalled();
+  });
+
+  it('publishes activation before a reentrant notification can evict the same tool', async () => {
+    const emit = vi.fn();
+    const ctx = createCtx({
+      baseTier: 'search',
+      config: { mcp: { toolActivationBudgetTokens: 1_000_000, toolActivationMaxTools: 1 } },
+      eventBus: { emit },
+    });
+    ctx.server.sendToolListChanged.mockImplementationOnce(async () => {
+      await handleActivateDomain(ctx, { domain: 'network' });
+    });
+    state.searchCatalog.entryByName.set('page_navigate', { domain: 'browser' });
+    try {
+      await handleActivateDomain(ctx, { domain: 'browser' });
+    } finally {
+      state.searchCatalog.entryByName.delete('page_navigate');
+    }
+
+    expect(ctx.activatedToolNames).toEqual(new Set(['network_get_requests']));
+    const events = emit.mock.calls.filter(([, payload]) => payload.toolName === 'page_navigate');
+    expect(events.map(([event]) => event)).toEqual(['tool:activated', 'tool:deactivated']);
+  });
+
+  it.each([false, true])(
+    'reports only retained warm entries after overflow (prewarmed: %s)',
+    async (prewarmed) => {
+      const emit = vi.fn();
+      const ctx = createCtx({ cacheColdAtRequestStart: false, eventBus: { emit } });
+      if (prewarmed) {
+        await handleActivateDomain(ctx, { domain: 'browser' });
+        vi.clearAllMocks();
+      }
+      state.getToolsByDomains.mockReturnValueOnce([tool('page_navigate'), tool('sample_b')]);
+
+      const result = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+
+      expect(result).toMatchObject({
+        status: 'partial',
+        activationRatio: 0.5,
+        activated: 1,
+        activatedTools: ['sample_b'],
+        warmed: ['sample_b'],
+        skipped: [{ tool: 'page_navigate', reason: 'warm-capacity' }],
+        recommendedSubset: ['sample_b'],
+      });
+      expect(result.nextAction).toContain('warm');
+      expect(ctx.warmedToolNames).toEqual(new Set(['sample_b']));
+      expect(ctx.router.addHandlers).toHaveBeenCalledWith({ sample_b: expect.any(Function) });
+      expect(state.startDomainTtl).toHaveBeenCalledWith(ctx, 'browser', 45, ['sample_b']);
+      expect(ctx.server.sendToolListChanged).not.toHaveBeenCalled();
+      expect(emit).toHaveBeenCalledTimes(2);
+      expect(emit).toHaveBeenCalledWith(
+        'tool.activation.changed',
+        expect.objectContaining({ action: 'activated', toolNames: ['sample_b'] }),
+      );
+      expect(emit).toHaveBeenCalledWith(
+        'tool:activated',
+        expect.objectContaining({ toolName: 'sample_b' }),
+      );
+    },
+  );
+
+  it('wires a registered extension handler only once', async () => {
+    const handler = vi.fn();
+    const ctx = createCtx({
+      extensionToolsByName: new Map([
+        [
+          'browser_custom',
+          {
+            name: 'browser_custom',
+            domain: 'browser',
+            tool: tool('browser_custom'),
+            handler,
+          },
+        ],
+      ]),
+    });
+    await handleActivateDomain(ctx, { domain: 'browser' });
+    const calls = ctx.router.addHandlers.mock.calls as [Record<string, unknown>][];
+    expect(calls.filter(([handlers]) => handlers.browser_custom === handler)).toHaveLength(1);
+  });
+
+  it('skips already-warmed tools on repeated warm-only activations', async () => {
+    const emit = vi.fn(async () => undefined);
+    const ctx = createCtx({ cacheColdAtRequestStart: false, eventBus: { emit } });
+
+    const first = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(first).toMatchObject({
+      success: true,
+      status: 'full',
+      activated: 1,
+      warmed: ['page_navigate'],
+    });
+
+    emit.mockClear();
+    state.startDomainTtl.mockClear();
+    ctx.router.addHandlers.mockClear();
+
+    const second = parseResponse(await handleActivateDomain(ctx, { domain: 'browser' }));
+    expect(second).toMatchObject({
+      success: true,
+      status: 'full',
+      activationRatio: 1,
+      activated: 0,
+      activatedTools: [],
+      warmed: [],
+    });
+    expect(ctx.router.addHandlers).not.toHaveBeenCalled();
+    expect(state.startDomainTtl).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 });
