@@ -7,10 +7,10 @@
  * is what let four write paths stay ungated through two review rounds.
  *
  * Not every cross-process mutation belongs here. The gate covers writes that
- * change the target's memory or code: patching, injecting, freezing, remote
- * allocation, speedhack timer hooks. Read-only inspection (scan, dump, PE
- * headers, integrity check) and debugger breakpoints, which trap rather than
- * rewrite, deliberately stay ungated.
+ * change the target's memory or code: patching, software breakpoints,
+ * injecting, freezing, remote allocation, and speedhack timer hooks.
+ * Read-only inspection (scan, dump, PE headers, integrity check) and hardware
+ * debugger breakpoints, which only update debug registers, stay ungated.
  */
 
 import { readEnvString } from '@src/config/environment';

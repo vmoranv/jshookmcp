@@ -679,7 +679,10 @@ export function FlushInstructionCache(
   dwSize: number,
 ): void {
   const fn = getKernel32().func('int FlushInstructionCache(void *, void *, size_t)');
-  fn(hProcess, lpBaseAddress, BigInt(dwSize));
+  const result = fn(hProcess, lpBaseAddress, BigInt(dwSize));
+  if (result === 0) {
+    throw new Error('FlushInstructionCache failed. Error: 0x' + GetLastError().toString(16));
+  }
 }
 
 // ── Thread Enumeration ──

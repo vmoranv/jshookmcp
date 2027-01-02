@@ -310,7 +310,7 @@ export const memoryScanToolDefinitions: readonly Tool[] = [
       .desc(
         `Breakpoint via hardware debug registers (DR0-DR3) or software INT3 (0xCC). Actions: set, remove, list, trace. ` +
           `Hardware BPs (type='hardware'): use x64 DR0-DR3, max 4 concurrent, support read/write/readwrite/execute. ` +
-          `Software BPs (type='software'): use INT3 (0xCC) patching, unlimited count, execute-only. ` +
+          `Software BPs (type='software'): use INT3 (0xCC) patching, unlimited count, execute-only, and require JSHOOK_INJECTION_ENABLE=1. ` +
           `Two debugger modes: "win32" (default, uses DebugActiveProcess — freezes entire process) ` +
           `and "veh" (Vectored Exception Handler — injects shellcode, only faulting thread pauses). ` +
           `VEH mode is less intrusive but requires code injection which may be detected by anti-cheat systems. ` +

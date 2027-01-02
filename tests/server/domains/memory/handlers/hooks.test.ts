@@ -633,7 +633,44 @@ describe('HookHandlers', () => {
       expect(mockbpEngine.setBreakpoint).toHaveBeenCalled();
     });
 
+    it('rejects software breakpoints when injection is disabled', async () => {
+      const previous = process.env.JSHOOK_INJECTION_ENABLE;
+      delete process.env.JSHOOK_INJECTION_ENABLE;
+      const softBpEngine = {
+        listBreakpoints: vi.fn().mockReturnValue([]),
+        setBreakpoint: vi.fn(),
+      } as any;
+      const softHandlers = new HookHandlers(
+        null,
+        null,
+        softBpEngine,
+        mockinjector,
+        undefined,
+        undefined,
+        auditTrail,
+      );
+
+      try {
+        const response = await softHandlers.handleBreakpointSet({
+          pid: 1234,
+          address: '0x7FF612340002',
+          access: 'execute',
+          size: 1,
+          type: 'software',
+        });
+        const parsed = JSON.parse((response.content[0] as any).text);
+        expect(parsed.success).toBe(false);
+        expect(parsed.error).toContain('JSHOOK_INJECTION_ENABLE');
+        expect(softBpEngine.setBreakpoint).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env.JSHOOK_INJECTION_ENABLE;
+        else process.env.JSHOOK_INJECTION_ENABLE = previous;
+      }
+    });
+
     it('skips collision check for software breakpoints', async () => {
+      const previous = process.env.JSHOOK_INJECTION_ENABLE;
+      process.env.JSHOOK_INJECTION_ENABLE = '1';
       // Software BPs don't collide — they're unlimited
       const softBpEngine = {
         listBreakpoints: vi.fn().mockReturnValue([
@@ -658,17 +695,22 @@ describe('HookHandlers', () => {
         auditTrail,
       );
 
-      const response = await softHandlers.handleBreakpointSet({
-        pid: 1234,
-        address: '0x7FF612340002',
-        access: 'execute',
-        size: 1,
-        type: 'software',
-      });
-      const parsed = JSON.parse((response.content[0] as any).text);
-      expect(parsed.success).toBe(true);
-      expect(parsed.warning).toBeUndefined();
-      expect(softBpEngine.setBreakpoint).toHaveBeenCalled();
+      try {
+        const response = await softHandlers.handleBreakpointSet({
+          pid: 1234,
+          address: '0x7FF612340002',
+          access: 'execute',
+          size: 1,
+          type: 'software',
+        });
+        const parsed = JSON.parse((response.content[0] as any).text);
+        expect(parsed.success).toBe(true);
+        expect(parsed.warning).toBeUndefined();
+        expect(softBpEngine.setBreakpoint).toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env.JSHOOK_INJECTION_ENABLE;
+        else process.env.JSHOOK_INJECTION_ENABLE = previous;
+      }
     });
   });
 

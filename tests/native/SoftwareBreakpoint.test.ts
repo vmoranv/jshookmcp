@@ -111,6 +111,42 @@ describe('SoftwareBreakpointEngine', () => {
       );
     });
 
+    it('rejects attach on Windows ARM64 before touching the target process', async () => {
+      const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+      const archDescriptor = Object.getOwnPropertyDescriptor(process, 'arch');
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      Object.defineProperty(process, 'arch', { value: 'arm64', configurable: true });
+      try {
+        await expect(engine.attach(1234)).rejects.toThrow('not supported on Windows-on-ARM64');
+      } finally {
+        if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
+        if (archDescriptor) Object.defineProperty(process, 'arch', archDescriptor);
+      }
+
+      const win32debug = await import('@native/Win32Debug');
+      expect(win32debug.DebugActiveProcess).not.toHaveBeenCalled();
+    });
+
+    it('rejects multi-byte sizes because INT3 replaces one byte', async () => {
+      await expect(engine.setBreakpoint(1234, '0x401000', 'execute', 2)).rejects.toThrow(
+        'Software breakpoints only support size=1',
+      );
+      const win32debug = await import('@native/Win32Debug');
+      expect(win32debug.DebugActiveProcess).not.toHaveBeenCalled();
+    });
+
+    it('rejects duplicate addresses after canonicalizing hexadecimal input', async () => {
+      const first = await engine.setBreakpoint(1234, '0x401000', 'execute', 1);
+
+      await expect(engine.setBreakpoint(1234, '401000', 'execute', 1)).rejects.toThrow(
+        'already active at 0x401000',
+      );
+      expect(engine.listBreakpoints()).toHaveLength(1);
+
+      await expect(engine.removeBreakpoint(first.id)).resolves.toBe(true);
+      expect(engine.listBreakpoints()).toHaveLength(0);
+    });
+
     it('has no DR-limit — multiple breakpoints are supported', async () => {
       await engine.setBreakpoint(1234, '0x401000', 'execute');
       await engine.setBreakpoint(1234, '0x402000', 'execute');
@@ -139,6 +175,26 @@ describe('SoftwareBreakpointEngine', () => {
       expect(removed).toBe(false);
     });
   });
+
+  describe('detach cleanup', () => {
+    it('keeps the debugger attached when restoring a breakpoint fails so detach can be retried', async () => {
+      const win32 = await import('@native/Win32API');
+      const win32debug = await import('@native/Win32Debug');
+      const config = await engine.setBreakpoint(1234, '0x401000', 'execute', 1);
+      vi.mocked(win32.WriteProcessMemory).mockImplementationOnce(() => {
+        throw new Error('restore failed');
+      });
+
+      await expect(engine.detach(1234)).rejects.toThrow('restore failed');
+      expect(engine.listBreakpoints()).toHaveLength(1);
+      expect(win32debug.DebugActiveProcessStop).not.toHaveBeenCalled();
+
+      await expect(engine.detach(1234)).resolves.toBeUndefined();
+      expect(engine.listBreakpoints()).toHaveLength(0);
+      expect(win32debug.DebugActiveProcessStop).toHaveBeenCalledWith(1234);
+      expect(config.id).toBeDefined();
+    });
+  });
 });
 
 describe('SoftwareBreakpointEngine waitForHit', () => {
@@ -162,5 +218,80 @@ describe('SoftwareBreakpointEngine waitForHit', () => {
     // The debug event must be released, otherwise the debuggee stays frozen
     // and no follow-up SINGLE_STEP can arrive.
     expect(win32debug.ContinueDebugEvent).toHaveBeenCalledWith(1234, 77, 0x00010002);
+  });
+
+  it('continues a debug event even when hit handling fails and preserves the handler error', async () => {
+    vi.clearAllMocks();
+    const engine = new SoftwareBreakpointEngine();
+    const win32debug = await import('@native/Win32Debug');
+    await engine.setBreakpoint(1234, '0x401000', 'execute', 1);
+
+    vi.mocked(win32debug.GetThreadContext).mockImplementationOnce(() => {
+      throw new Error('handler failure');
+    });
+    vi.mocked(win32debug.ContinueDebugEvent).mockImplementationOnce(() => {
+      throw new Error('continue failure');
+    });
+    vi.mocked(win32debug.WaitForDebugEvent).mockReturnValueOnce({
+      debugEventCode: 1,
+      processId: 1234,
+      threadId: 77,
+      exceptionCode: 0x80000003,
+      exceptionAddress: 0x401000n,
+    });
+
+    await expect(engine.waitForHit(100)).rejects.toThrow('handler failure');
+    expect(win32debug.ContinueDebugEvent).toHaveBeenCalledWith(1234, 77, 0x00010002);
+  });
+
+  it('clears single-step state and re-arms the breakpoint on SINGLE_STEP', async () => {
+    vi.clearAllMocks();
+    const engine = new SoftwareBreakpointEngine();
+    const win32debug = await import('@native/Win32Debug');
+    const bp = await engine.setBreakpoint(1234, '0x401000', 'execute', 1);
+
+    vi.mocked(win32debug.WaitForDebugEvent)
+      .mockReturnValueOnce({
+        debugEventCode: 1,
+        processId: 1234,
+        threadId: 77,
+        exceptionCode: 0x80000003,
+        exceptionAddress: 0x401000n,
+      })
+      .mockReturnValueOnce({
+        debugEventCode: 1,
+        processId: 1234,
+        threadId: 77,
+        exceptionCode: 0x80000004,
+        exceptionAddress: 0x401001n,
+      });
+
+    await expect(engine.waitForHit(100)).resolves.toMatchObject({ breakpointId: bp.id });
+    await engine.waitForHit(20);
+
+    expect(win32debug.setSingleStepFlag).toHaveBeenCalledWith(expect.any(Buffer), false);
+    expect(win32debug.SetThreadContext).toHaveBeenCalled();
+    expect(win32debug.ContinueDebugEvent).toHaveBeenCalledWith(1234, 77, 0x00010002);
+  });
+
+  it("ignores external SINGLE_STEP events without clearing another debugger's trap flag", async () => {
+    vi.clearAllMocks();
+    const engine = new SoftwareBreakpointEngine();
+    const win32debug = await import('@native/Win32Debug');
+
+    vi.mocked(win32debug.WaitForDebugEvent).mockReturnValueOnce({
+      debugEventCode: 1,
+      processId: 1234,
+      threadId: 88,
+      exceptionCode: 0x80000004,
+      exceptionAddress: 0x401001n,
+    });
+
+    await engine.waitForHit(20);
+
+    expect(win32debug.openThreadForDebug).not.toHaveBeenCalled();
+    expect(win32debug.GetThreadContext).not.toHaveBeenCalled();
+    expect(win32debug.SetThreadContext).not.toHaveBeenCalled();
+    expect(win32debug.ContinueDebugEvent).toHaveBeenCalledWith(1234, 88, 0x00010002);
   });
 });

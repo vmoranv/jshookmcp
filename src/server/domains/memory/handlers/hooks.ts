@@ -195,8 +195,10 @@ export class HookHandlers {
     return handleSafe(async () => {
       const bpType = argString(args, 'type');
       const debuggerMode = argString(args, 'debuggerMode');
+      const isSoftware = (bpType ?? 'hardware').toLowerCase() === 'software';
+      if (isSoftware) assertInjectionEnabled(TOOL_BREAKPOINT);
       const engine = this.resolveEngine(bpType, debuggerMode);
-      const isHardware = (bpType ?? 'hardware').toLowerCase() === 'hardware';
+      const isHardware = !isSoftware;
 
       // Validate condition early
       const condition = argString(args, 'condition');
@@ -300,6 +302,9 @@ export class HookHandlers {
     return handleSafe(async () => {
       const bpType = argString(args, 'type');
       const debuggerMode = argString(args, 'debuggerMode');
+      if ((bpType ?? 'hardware').toLowerCase() === 'software') {
+        assertInjectionEnabled(TOOL_BREAKPOINT);
+      }
       const engine = this.resolveEngine(bpType, debuggerMode);
       const breakpointId = requireStringArg(args.breakpointId, 'breakpointId', TOOL_BREAKPOINT);
       return { removed: await engine.removeBreakpoint(breakpointId) };
@@ -325,8 +330,10 @@ export class HookHandlers {
     return handleSafe(async () => {
       const bpType = argString(args, 'type');
       const debuggerMode = argString(args, 'debuggerMode');
+      const isSoftware = (bpType ?? 'hardware').toLowerCase() === 'software';
+      if (isSoftware) assertInjectionEnabled(TOOL_BREAKPOINT);
       const engine = this.resolveEngine(bpType, debuggerMode);
-      const isHardware = (bpType ?? 'hardware').toLowerCase() === 'hardware';
+      const isHardware = !isSoftware;
 
       // DR exhaustion guard (hardware only)
       if (isHardware) {
