@@ -30,7 +30,7 @@ export class WasmToolHandlers {
   constructor(collector: CodeCollector) {
     const registry = new ToolRegistry();
     const runner = new ExternalToolRunner(registry);
-    this.state = { collector, runner };
+    this.state = { collector, runner, registry };
     this.externalTools = new ExternalToolHandlers(this.state);
     this.browser = new BrowserHandlers(this.state);
     this.capabilities = new CapabilityHandlers(this.state);
@@ -138,5 +138,11 @@ export class WasmToolHandlers {
   }
   handleWasmInspect(args: Record<string, unknown>) {
     return this.externalTools.handleWasmInspect(args);
+  }
+  handleWasmFeatureMatrixTool(args: Record<string, unknown>): Promise<ToolResponse> {
+    return handleSafe(async () => await this.handleWasmFeatureMatrix(args));
+  }
+  handleWasmFeatureMatrix(args: Record<string, unknown>) {
+    return this.externalTools.handleWasmFeatureMatrix(args);
   }
 }

@@ -206,7 +206,7 @@ const DEFAULT_CJK_QUERY_ALIAS_CONFIGS = [
   // candidates that another token already surfaced; on their own they produced
   // zero candidates because every tool name and description is English.
   { pattern: '断点|下断点|设置断点|断点管理', tokens: ['breakpoint', 'debugger', 'manage'] },
-  { pattern: '单步|步进|逐行执行', tokens: ['step'] },
+  { pattern: '单步|步进|逐行执行', tokens: ['step', 'debugger'] },
   { pattern: '调用栈|调用堆栈|栈帧|堆栈', tokens: ['call', 'stack'] },
   { pattern: '暂停执行|暂停脚本|中断执行', tokens: ['pause', 'debugger'] },
   { pattern: '局部变量|变量值|作用域|变量查看', tokens: ['variable', 'scope', 'evaluate'] },

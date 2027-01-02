@@ -197,6 +197,7 @@ export const coreTools: Tool[] = [
   tool('llm_suggest_names', (t) =>
     t
       .desc('Use LLM to suggest meaningful names for obfuscated identifiers.')
+      .string('code', 'JavaScript source code containing the obfuscated identifiers')
       .array('identifiers', { type: 'string' }, 'Array of obfuscated identifier names to rename')
       .required('code', 'identifiers')
       .readOnly(),

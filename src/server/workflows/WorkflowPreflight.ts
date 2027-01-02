@@ -50,7 +50,7 @@ export function collectUnsatisfiedPrerequisites(
   for (const toolNode of collectToolNodes(graph)) {
     const toolPrerequisites = prerequisites[toolNode.toolName] ?? [];
     for (const prerequisite of toolPrerequisites) {
-      if (prerequisite.check(routingState)) {
+      if (prerequisite.advisoryOnly || prerequisite.check(routingState)) {
         continue;
       }
 

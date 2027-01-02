@@ -6,7 +6,7 @@ import { CaptchaDetector, type CaptchaDetectionResult } from '@modules/captcha/C
 import { determineCaptchaResolution } from '@modules/captcha/CaptchaPolicy';
 import { SessionProfileManager } from '@modules/stealth/SessionProfileManager';
 import type { SessionProfile } from '@internal-types/SessionProfile';
-import { toChromeCompatibleWaitUntil } from '@modules/browser/navigation-wait-until';
+import { toChromeCompatibleWaitUntil } from '@modules/cdp/navigation-wait-until';
 
 type PermissionQueryInput = Parameters<Permissions['query']>[0];
 

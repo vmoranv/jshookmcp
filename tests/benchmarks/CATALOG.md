@@ -1,6 +1,6 @@
 # Tool Benchmark Catalog
 
-809 tools across 37 registry domains → their benchmark sources.
+844 tools across 38 registry domains → their benchmark sources.
 
 Legend: **[外部]** = public benchmark / spec / official test vectors that can quantifiably
 evaluate the tool category. **[自制]** = homemade fixture suite (ground truth designed by us).
@@ -10,7 +10,7 @@ evaluate the tool category. **[自制]** = homemade fixture suite (ground truth 
 
 Runnable suites and their live case/pass/skip counts: **see `artifacts/benchmarks/scorecard.json` (`generatedAt`)** — this catalog does not hand-copy counts. The 2026-11-12 evaluation campaign added contract cases for many browser/CDP/network/memory/process tools; the A-phase (2026-11-15) then split those into `semantic` / `contract` / `adversarial` buckets and made `debt` penalize only missing semantic coverage. **"99.3% measured" was a coverage figure, not a quality figure.** Current per-tool counts: `artifacts/benchmarks/per-tool-scorecard.json` → `stats.semanticCovered` / `stats.contractOnly`. The 5 Win32 memory gates still need a product decision.
 **Per-tool scorecard**: `artifacts/benchmarks/per-tool-scorecard.{md,json}` gives every one of the
-809 tools NATIVE metrics — no composite score, no letter grades; each column keeps its own unit:
+844 tools NATIVE metrics — no composite score, no letter grades; each column keeps its own unit:
 
 | Column | Unit | Measured by |
 |---|---|---|
@@ -41,14 +41,14 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 
 ---
 
-## adb-bridge (26 tools) — ✅ suite `adb-bridge-parsers`
+## adb-bridge (29 tools) — ✅ suite `adb-bridge-parsers`
 
 - **[自制] ✅** `adb-bridge-parsers` suite: golden transcripts for getprop property parsing, device fingerprint curation (SDK/ABI/bootloader), logcat threadtime line parsing, priority filter evaluation, proc/maps parser, and input text escaping.
 - **[外部]** [AndroidWorld](https://github.com/google-research/AndroidWorld) — 116 task-level Android automation benchmark (device-in-the-loop). 📋
 - **[外部]** [MobileAgentBench](https://github.com/MobileAgentBench/MobileAgentBench) — UI-agent task success on real apps. 📋
 - Requires a live device/emulator for end-to-end; parsing layers are offline-testable.
 
-## binary-instrument (46 tools)
+## binary-instrument (50 tools)
 
 - **[外部]** [DexRay](https://github.com/DexRay/DexRay) / androguard test suite — DEX parsing correctness. 📋
 - **[外部]** Wireshark/android packer corpora (360/Tencent legu/bangcle sample sets from packer-detection papers) — packer classifier accuracy. 📋
@@ -56,14 +56,14 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[自制] ✅** `binary-instrument` suite: entropy profile region separation (Shannon bounds), strings ASCII/UTF-16LE extraction + regex filter, DEX magic scan (`dex\n035\0`), custom packer-signature matching (dirPath mode), empty default signature table contract.
 - **[自制] ✅** (2026-11-11, +13 offline tools): `binary_instrument_capabilities`, `get_available_plugins`, `frida_list_sessions`, `frida_generate_script`, `generate_hooks`, `export_hook_script`, `apk_native_libs_list`, `apk_manifest_dump`, `apk_manifest_query`, `apk_static_triage`, `apk_dex_intake`, `apk_signing_block_parse`, `binary_key_extract` (synthetic stored-ZIP APK + high-entropy 32B key blob).
 
-## devtools (34 tools)
+## devtools (55 tools)
 
 - **[外部]** [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) — method/param semantics for the wrapped domains (Accessibility, Emulation, CSS, Page screencast, Extensions, PWA, WebMCP, WebAuthn). 📋
 - **[外部]** [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) — upstream 63-tool surface used as the parity checklist; no public quality benchmark. 📋
 - **[自制]** Ad-hoc real-Chrome smoke (2026-11-30, Chrome 158 headless): `devtools_snapshot` → uid `click`/`fill`/`fill_form`/`drag`, `wait_for`, `emulate` + reset (color-scheme/timezone observed in-page), `get_css_styles` computed color, `cdp_send` allowlist (read-only allowed, `Network.clearBrowserCookies` denied without `allowDestructive`), `screencast` frame + artifact, Lighthouse absent → PREREQUISITE, WebAuthn virtual authenticator enable/disable. 13/13 steps. Not yet a committed suite. 📋
 - **[外部]** Extensions/PWA/WebMCP require experimental CDP domains and specific launch flags; headless Chrome reports `Method not available`, so those wrappers stay 📋 until a flag-gated harness exists.
 
-## browser (85 tools)
+## browser (90 tools)
 
 - **[自制] ✅** (2026-11-11, offline-pure subset via `offline-tools`): `browser_jsdom_parse`, `browser_jsdom_query`, `browser_jsdom_execute` (QuickJS WASM sandbox eval), `get_detailed_data` (DetailedDataManager slice retrieval), `get_offloaded_data` (safe offloaded artifacts retrieval), `stealth_generate_fingerprint` (offline profile generation), `captcha_solver_capabilities` (provider reporting).
 - **[自制] ✅** (2026-11-12, +2 tools + REAL BUG #4 fix): `captcha_config` (set+read-back; exposed and fixed the stale-snapshot bug where the handler reported constructor-time captcha state instead of live values — deps now carry live getters), `stealth_configure_jitter` (CDP timing jitter window + burst mode).
@@ -185,7 +185,7 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[外部]** [Unicorn engine](https://github.com/unicorn-engine/unicorn) test suite + [capstone](https://github.com/capstone-engine/capstone) arm64 tests — full ISA/disassembler parity. 📋
 - **[自制]** GDB RSP packet roundtrip (RFC 5.1 examples). 📋
 
-## network (39 tools) — ✅ suite `network-fingerprint` (offline subset)
+## network (44 tools) — ✅ suite `network-fingerprint` (offline subset)
 
 - **[外部] ✅** RFC 8446 §4.1.2 ClientHello layout (hand-built) + JA3 string structure + [JA4 canonical form](https://github.com/FoxIO-LLC/ja4) (FoxIO publishes pcap-backed test cases under `technical_details/` for full parity). 📋
 - **[外部] ✅** RFC 9113/7540 SETTINGS + WINDOW_UPDATE frame layout; Akamai HTTP/2 fingerprint canonical `<settings>|<wu>|<prio>` shape.
@@ -285,7 +285,7 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[自制] ✅** XOR involutivity, entropy step, beautify semantic preservation (executes + observable behavior), crypto sandbox fidelity + implementation equivalence.
 - **[自制] ✅** (2026-11-11) `ast_transform_preview` (constant folding + dead-code removal + diff), `ast_transform_chain` (in-memory chain registration), `ast_transform_apply` (inline AST transform execution + stats); `crypto_extract_standalone` requires a live browser page.
 
-## v8-inspector (30 tools) — ✅ suite `v8-inspector-heap`
+## v8-inspector (35 tools) — ✅ suite `v8-inspector-heap`
 
 - **[自制] ✅** `v8-inspector-heap` suite: synthetic V8 heapsnapshot fixtures testing class histogram generation, snapshot structural diff, dominator-tree retainer tracing, and object pair comparison.
 - **[自制] ✅** (2026-11-11) `v8_heap_find_leaks` (dominator leak candidate detection), `v8_function_retained` (retained object filter), `v8_heap_snapshot_export` (`.heapsnapshot` artifact export), `v8_heap_snapshot_delete` (in-memory & disk drop).
@@ -293,16 +293,17 @@ The gate runs inside the normal `pnpm test` (server project) with per-suite floo
 - **[自制] ✅** (2026-11-12 Wave 3, +3 tools): `v8_wasm_inspect` (no-page honest empty + explicit reason), `v8_deopt_trace` (no-CDP mode=unavailable, zero events), `v8_object_inspect` (named capability error for a client lacking getObjectByObjectId).
 - **[外部]** `.heapsnapshot` format spec + DevTools sample snapshots — snapshot parse/analyze/diff. 📋
 
-## wasm (17 tools) — ✅ suite `wasm`
+## wasm (18 tools) — ✅ suite `wasm`
 
 - **[外部] ✅** WebAssembly spec §Binary Format minimal module (hand-assembled: type/func/export/code sections) — structural inspection parity; evaluation semantics (`answer() === 42`).
 - **[外部] ✅** (2026-11-11) `wasm_string_extract`: printable string extraction across binary sections (recovering export `"answer"`).
+- **[自制] ✅** `wasm_feature_matrix`: structural feature flags and Node runtime validation for the minimal module.
 - **[外部]** [official spec test suite](https://github.com/WebAssembly/spec/tree/main/test/core) + [wabt](https://github.com/WebAssembly/wabt)/[binaryen](https://github.com/WebAssembly/binaryen) test corpora — full coverage when wabt installed. 📋
 - **[自制] ✅** capability honesty (wabt/runtime absence fails loudly, never silently).
 
-## webgpu (10 tools) — ✅ suite `webgpu` (offline subset)
+## webgpu (11 tools) — ✅ suite `webgpu` (offline subset)
 
-- **[自制] ✅** `webgpu` suite: 2 offline-pure tools (shader_disassemble WGSL AST + SPIR-V reflection; shader_compile spirv static reflection). 8 GPU-device-bound tools remain 📋.
+- **[自制] ✅** `webgpu` suite: 3 offline-pure tools (shader_disassemble WGSL AST + SPIR-V reflection; shader_compile SPIR-V static reflection; texture_layout row-pitch planning). 8 GPU-device-bound tools remain 📋.
 
 - **[外部]** [WebGPU CTS](https://github.com/gpuweb/cts) — WGSL compile/disassemble conformance subset. 📋
 - **[自制]** pipeline/shader capture fixtures on a headless WebGPU page. 📋

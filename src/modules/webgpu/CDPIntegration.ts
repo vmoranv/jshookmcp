@@ -18,7 +18,7 @@
  */
 
 import type { Page } from 'rebrowser-puppeteer-core';
-import type { GPUAdapterInfo } from '@server/domains/webgpu/types';
+import type { GPUAdapterCapabilities, GPUAdapterInfo } from '@server/domains/webgpu/types';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Re-exports (backward-compatible — consumers only import from CDPIntegration)
@@ -55,6 +55,7 @@ export interface DeviceHandle {
    */
   fresh: boolean;
   adapterInfo: GPUAdapterInfo;
+  capabilities?: GPUAdapterCapabilities;
 }
 
 /** In-page cache shape stored on `window.__webgpuDeviceCache`. */
@@ -74,77 +75,121 @@ interface PageDeviceCache {
  */
 export async function ensureDevice(
   page: Page,
-  opts?: { powerPreference?: 'low-power' | 'high-performance' | 'none' },
+  opts?: {
+    powerPreference?: 'low-power' | 'high-performance' | 'none';
+    includeCapabilities?: boolean;
+  },
 ): Promise<DeviceHandle> {
   const pp = opts?.powerPreference ?? 'none';
 
-  const result = await page.evaluate(async (powerPreference: string) => {
-    const gpu = (navigator as any).gpu;
-    if (!gpu) {
-      throw new Error('WebGPU not available: navigator.gpu is undefined.');
-    }
-
-    const w = window as any;
-    const existing: PageDeviceCache | undefined = w.__webgpuDeviceCache;
-    if (existing && !existing.lost && existing.adapter && existing.device) {
-      return {
-        fresh: false,
-        adapterInfo: existing.adapterInfo,
-      };
-    }
-
-    // Stale cache (lost/device lost) — discard before re-requesting.
-    w.__webgpuDeviceCache = undefined;
-
-    const requestAdapterOpts = powerPreference === 'none' ? {} : { powerPreference };
-    const adapter = await gpu.requestAdapter(requestAdapterOpts);
-    if (!adapter) {
-      throw new Error('No suitable GPUAdapter available.');
-    }
-
-    // Request timestamp-query when available so the command-capture hook can
-    // attach per-pass GPU timings to this shared device. The feature is
-    // optional; adapters that lack it still return a device.
-    const requiredFeatures: string[] = [];
-    if (adapter.features && typeof adapter.features.has === 'function') {
-      if (adapter.features.has('timestamp-query')) {
-        requiredFeatures.push('timestamp-query');
+  const result = await page.evaluate(
+    async (powerPreference: string, includeCapabilities: boolean) => {
+      const gpu = (navigator as any).gpu;
+      if (!gpu) {
+        throw new Error('WebGPU not available: navigator.gpu is undefined.');
       }
-    }
-    const device = await adapter.requestDevice(
-      requiredFeatures.length > 0 ? { requiredFeatures } : undefined,
-    );
 
-    const info =
-      (adapter.info as GPUAdapterInfo | undefined) ??
-      (typeof adapter.requestAdapterInfo === 'function' ? await adapter.requestAdapterInfo() : {});
-    const adapterInfo: GPUAdapterInfo = {
-      vendor: String(info?.vendor ?? ''),
-      architecture: String(info?.architecture ?? ''),
-      device: String(info?.device ?? ''),
-      description: String(info?.description ?? ''),
-    };
+      const w = window as Window & { __webgpuDeviceCache?: PageDeviceCache };
+      const existing = w.__webgpuDeviceCache;
+      let cache: PageDeviceCache;
+      const fresh = !existing || existing.lost || !existing.adapter || !existing.device;
+      if (!fresh) {
+        cache = existing;
+      } else {
+        // Stale cache (lost/device lost) — discard before re-requesting.
+        w.__webgpuDeviceCache = undefined;
 
-    const cache: PageDeviceCache = {
-      adapter,
-      device,
-      adapterInfo,
-      lost: false,
-    };
+        const requestAdapterOpts = powerPreference === 'none' ? {} : { powerPreference };
+        const adapter = await gpu.requestAdapter(requestAdapterOpts);
+        if (!adapter) {
+          throw new Error('No suitable GPUAdapter available.');
+        }
 
-    // Attach device.lost recovery: clear cache so next ensureDevice rebuilds.
-    if (device && typeof device.lost === 'object' && device.lost !== null) {
-      (device.lost as Promise<any>).then(() => {
-        cache.lost = true;
-        cache.adapter = null;
-        cache.device = null;
+        // Request timestamp-query when available so the command-capture hook can
+        // attach per-pass GPU timings to this shared device. The feature is
+        // optional; adapters that lack it still return a device.
+        const requiredFeatures: string[] = [];
+        if (adapter.features && typeof adapter.features.has === 'function') {
+          if (adapter.features.has('timestamp-query')) {
+            requiredFeatures.push('timestamp-query');
+          }
+        }
+        const device = await adapter.requestDevice(
+          requiredFeatures.length > 0 ? { requiredFeatures } : undefined,
+        );
+
+        const info =
+          (adapter.info as GPUAdapterInfo | undefined) ??
+          (typeof adapter.requestAdapterInfo === 'function'
+            ? await adapter.requestAdapterInfo()
+            : {});
+        const adapterInfo: GPUAdapterInfo = {
+          vendor: String(info?.vendor ?? ''),
+          architecture: String(info?.architecture ?? ''),
+          device: String(info?.device ?? ''),
+          description: String(info?.description ?? ''),
+        };
+
+        cache = {
+          adapter,
+          device,
+          adapterInfo,
+          lost: false,
+        };
+
+        // Attach device.lost recovery: clear cache so next ensureDevice rebuilds.
+        if (device && typeof device.lost === 'object' && device.lost !== null) {
+          (device.lost as Promise<any>).then(() => {
+            cache.lost = true;
+            cache.adapter = null;
+            cache.device = null;
+          });
+        }
+
+        w.__webgpuDeviceCache = cache;
+      }
+
+      const handle: DeviceHandle = { fresh, adapterInfo: cache.adapterInfo };
+      if (!includeCapabilities) return handle;
+
+      const { adapter, device } = cache;
+      // Inline the two reads so the page function stays self-contained after transpilation.
+      const [limits, deviceLimits] = [adapter.limits, device.limits].map((source) => {
+        if (!source) return null;
+        const values: Record<string, number> = {};
+        for (
+          let proto = source;
+          proto && proto !== Object.prototype;
+          proto = Object.getPrototypeOf(proto)
+        ) {
+          for (const name of Object.getOwnPropertyNames(proto)) {
+            if (name === 'constructor' || Object.hasOwn(values, name)) continue;
+            try {
+              // WebIDL exposes getters on the prototype but requires the instance as receiver.
+              const value = source[name];
+              if (Number.isFinite(value)) values[name] = value;
+            } catch {
+              // Skip inaccessible limits individually.
+            }
+          }
+        }
+        return values;
       });
-    }
-
-    w.__webgpuDeviceCache = cache;
-
-    return { fresh: true, adapterInfo };
-  }, pp);
+      handle.capabilities = {
+        features: adapter.features ? Array.from<string>(adapter.features).toSorted() : null,
+        limits: limits ?? null,
+        deviceFeatures: device.features ? Array.from<string>(device.features).toSorted() : null,
+        deviceLimits: deviceLimits ?? null,
+        wgslLanguageFeatures: gpu.wgslLanguageFeatures
+          ? Array.from<string>(gpu.wgslLanguageFeatures).toSorted()
+          : null,
+        preferredCanvasFormat: gpu.getPreferredCanvasFormat?.() ?? null,
+      };
+      return handle;
+    },
+    pp,
+    opts?.includeCapabilities === true,
+  );
 
   return result as DeviceHandle;
 }

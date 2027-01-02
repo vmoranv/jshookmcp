@@ -147,6 +147,10 @@ export class RuntimeSnapshotScheduler {
       this.debounceTimer = null;
       this.scheduleFlush().catch((err) => logger.warn('debounce snapshot failed:', err));
     }, this.debounceMs);
+    // Unref so an armed debounce flush never delays graceful process exit.
+    if (typeof this.debounceTimer.unref === 'function') {
+      this.debounceTimer.unref();
+    }
   }
 
   /**
@@ -187,9 +191,8 @@ export class RuntimeSnapshotScheduler {
   }
 
   private async restoreAll(): Promise<void> {
-    for (const entry of this.sources) {
-      await this.restoreOne(entry);
-    }
+    if (this.sources.length === 0) return;
+    await Promise.all(this.sources.map((entry) => this.restoreOne(entry)));
   }
 
   private async restoreOne(entry: SnapshotSourceEntry): Promise<void> {
@@ -208,14 +211,17 @@ export class RuntimeSnapshotScheduler {
   }
 
   private async writeDirtySources(): Promise<void> {
-    for (const entry of this.sources) {
-      if (!entry.source.isPersistDirty()) continue;
-      try {
-        await this.writeSnapshot(entry);
-      } catch (err) {
-        logger.warn(`snapshot write failed for ${entry.filePath}:`, err);
-      }
-    }
+    const dirtyEntries = this.sources.filter((entry) => entry.source.isPersistDirty());
+    if (dirtyEntries.length === 0) return;
+    await Promise.all(
+      dirtyEntries.map(async (entry) => {
+        try {
+          await this.writeSnapshot(entry);
+        } catch (err) {
+          logger.warn(`snapshot write failed for ${entry.filePath}:`, err);
+        }
+      }),
+    );
   }
 
   private writeSnapshot(entry: SnapshotSourceEntry): Promise<void> {

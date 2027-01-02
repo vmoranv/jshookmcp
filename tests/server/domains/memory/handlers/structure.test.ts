@@ -367,4 +367,84 @@ describe('StructureHandlers', () => {
       expect(parsed.format).toBe('c');
     });
   });
+
+  describe('handleTypeDefine', () => {
+    beforeEach(async () => {
+      await handlers.handleTypeDefine({ action: 'clear' });
+    });
+
+    it('dispatches clear and list without requiring offset, size, or type', async () => {
+      const clearRes = await handlers.handleTypeDefine({ action: 'clear' });
+      const clearParsed = JSON.parse((clearRes.content[0] as any).text);
+      expect(clearParsed).toMatchObject({ success: true, action: 'clear' });
+
+      const listEmptyRes = await handlers.handleTypeDefine({ action: 'list' });
+      const listEmptyParsed = JSON.parse((listEmptyRes.content[0] as any).text);
+      expect(listEmptyParsed).toMatchObject({ success: true, action: 'list', overrides: [] });
+    });
+
+    it('sets, lists, and clears type overrides end-to-end', async () => {
+      const setRes = await handlers.handleTypeDefine({
+        action: 'set',
+        offset: 16,
+        size: 4,
+        type: 'float',
+      });
+      const setParsed = JSON.parse((setRes.content[0] as any).text);
+      expect(setParsed).toMatchObject({
+        success: true,
+        action: 'set',
+        offset: 16,
+        size: 4,
+        type: 'float',
+      });
+
+      const listRes = await handlers.handleTypeDefine({ action: 'list' });
+      const listParsed = JSON.parse((listRes.content[0] as any).text);
+      expect(listParsed.success).toBe(true);
+      expect(listParsed.action).toBe('list');
+      expect(listParsed.overrides).toEqual([{ offset: 16, size: 4, type: 'float' }]);
+
+      const clearRes = await handlers.handleTypeDefine({ action: 'clear' });
+      expect(JSON.parse((clearRes.content[0] as any).text).success).toBe(true);
+
+      const listAfterClear = JSON.parse(
+        ((await handlers.handleTypeDefine({ action: 'list' })).content[0] as any).text,
+      );
+      expect(listAfterClear.overrides).toEqual([]);
+    });
+
+    it('validates offset, size, and type for set and rejects unknown actions', async () => {
+      const missingOffset = JSON.parse(
+        (
+          (await handlers.handleTypeDefine({ action: 'set', size: 4, type: 'int32' }))
+            .content[0] as any
+        ).text,
+      );
+      expect(missingOffset.success).toBe(false);
+      expect(missingOffset.error).toContain('"offset"');
+
+      const missingSize = JSON.parse(
+        (
+          (await handlers.handleTypeDefine({ action: 'set', offset: 0, type: 'int32' }))
+            .content[0] as any
+        ).text,
+      );
+      expect(missingSize.success).toBe(false);
+      expect(missingSize.error).toContain('"size"');
+
+      const missingType = JSON.parse(
+        ((await handlers.handleTypeDefine({ action: 'set', offset: 0, size: 4 })).content[0] as any)
+          .text,
+      );
+      expect(missingType.success).toBe(false);
+      expect(missingType.error).toContain('"type"');
+
+      const unknownAction = JSON.parse(
+        ((await handlers.handleTypeDefine({ action: 'bogus' })).content[0] as any).text,
+      );
+      expect(unknownAction.success).toBe(false);
+      expect(unknownAction.error).toContain('"action"');
+    });
+  });
 });

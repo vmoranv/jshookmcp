@@ -63,6 +63,8 @@ const PRUNED_TABLES = [
   'exceptions',
 ] as const;
 
+type PrunedTable = (typeof PRUNED_TABLES)[number];
+
 /** Default per-table row cap for long trace sessions. */
 const DEFAULT_MAX_ROWS = 100_000;
 
@@ -106,13 +108,6 @@ const HOP_KEY_PREDICATE_PARAMS = (requestId: string): unknown[] => [
 /** Positional bindings for {@link HOP_KEY_ORDER} (one per `?`). */
 const HOP_KEY_ORDER_PARAMS = (requestId: string): unknown[] => [requestId, requestId];
 
-/**
- * Unbuffered inserts (samples, console logs, exceptions) are high-frequency and
- * one row each; running a full prune per row would turn O(1) inserts into O(n)
- * deletes. Instead prune every N rows so overshoot is bounded by this interval.
- */
-const IMMEDIATE_PRUNE_INTERVAL = 1000;
-
 export class TraceDB {
   private readonly options: TraceDBOptions;
   private readonly db: import('better-sqlite3').Database;
@@ -121,8 +116,11 @@ export class TraceDB {
   private eventBuffer: TraceEvent[] = [];
   private memoryBuffer: MemoryDelta[] = [];
   private networkChunkBuffer: NetworkTraceChunk[] = [];
+  private sampleBuffer: TraceSample[] = [];
+  private consoleLogBuffer: TraceConsoleLog[] = [];
+  private exceptionBuffer: TraceException[] = [];
+  private networkResourceBuffer = new Map<string, NetworkTraceResource>();
   private closed = false;
-  private immediateRowsSincePrune = 0;
 
   private insertEventStmt!: import('better-sqlite3').Statement;
   private insertDeltaStmt!: import('better-sqlite3').Statement;
@@ -133,6 +131,10 @@ export class TraceDB {
   private insertSampleStmt!: import('better-sqlite3').Statement;
   private insertConsoleLogStmt!: import('better-sqlite3').Statement;
   private insertExceptionStmt!: import('better-sqlite3').Statement;
+  private getNetworkResourceStmt!: import('better-sqlite3').Statement;
+  private readonly pruneStmts = new Map<PrunedTable, import('better-sqlite3').Statement>();
+  private flushTransaction!: () => number;
+  private pruneAllTransaction!: () => number;
 
   constructor(options: TraceDBOptions) {
     this.options = options;
@@ -153,6 +155,7 @@ export class TraceDB {
     try {
       this.db.pragma('journal_mode = WAL');
       this.db.pragma('synchronous = NORMAL');
+      this.db.pragma('busy_timeout = 5000');
 
       initializeTraceSchema(this.db);
       const statements = prepareTraceStatements(this.db);
@@ -165,6 +168,25 @@ export class TraceDB {
       this.insertSampleStmt = statements.insertSampleStmt;
       this.insertConsoleLogStmt = statements.insertConsoleLogStmt;
       this.insertExceptionStmt = statements.insertExceptionStmt;
+      this.getNetworkResourceStmt = this.db.prepare(
+        'SELECT * FROM network_resources WHERE request_id = ? LIMIT 1',
+      );
+
+      for (const table of PRUNED_TABLES) {
+        this.pruneStmts.set(
+          table,
+          this.db.prepare(`DELETE FROM ${table} WHERE id <= (SELECT MAX(id) FROM ${table}) - ?`),
+        );
+      }
+
+      this.flushTransaction = this.db.transaction(() => this.writeBufferedRows());
+      this.pruneAllTransaction = this.db.transaction(() => {
+        let removed = 0;
+        for (const table of PRUNED_TABLES) {
+          removed += this.pruneTable(table);
+        }
+        return removed;
+      });
     } catch (error) {
       try {
         this.db.close();
@@ -206,107 +228,80 @@ export class TraceDB {
     }
   }
 
+  /**
+   * Buffer a CPU profiler sample for batched transactional insertion.
+   *
+   * @param sample - Aggregated CPU profile sample to record.
+   */
   insertSample(sample: TraceSample): void {
     this.ensureOpen();
-    this.insertSampleStmt.run(
-      sample.timestamp,
-      sample.selfTime,
-      sample.aggregateTime,
-      sample.functionName,
-      sample.scriptId,
-      sample.url,
-      sample.lineNumber,
-      sample.columnNumber,
-    );
-    this.maybePruneImmediate();
+    this.sampleBuffer.push(sample);
+    if (this.sampleBuffer.length >= this.batchSize) {
+      this.flush();
+    }
   }
 
+  /**
+   * Buffer a batch of CPU profiler samples and flush in a single transaction
+   * when the batch threshold is reached.
+   *
+   * @param samples - Ordered CPU profiler samples from a profile ingest.
+   */
+  insertSamples(samples: readonly TraceSample[]): void {
+    this.ensureOpen();
+    if (samples.length === 0) return;
+    for (let i = 0; i < samples.length; i++) {
+      this.sampleBuffer.push(samples[i]!);
+    }
+    if (this.sampleBuffer.length >= this.batchSize) {
+      this.flush();
+    }
+  }
+
+  /**
+   * Buffer a runtime console log entry for batched transactional insertion.
+   *
+   * @param log - Structured console log record to persist.
+   */
   insertConsoleLog(log: TraceConsoleLog): void {
     this.ensureOpen();
-    this.insertConsoleLogStmt.run(
-      log.timestamp,
-      log.wallTime,
-      log.monotonicTime,
-      log.level,
-      log.text,
-      log.args,
-      log.stackTrace,
-      log.scriptId,
-      log.lineNumber,
-      log.columnNumber,
-      log.executionContextId,
-    );
-    this.maybePruneImmediate();
+    this.consoleLogBuffer.push(log);
+    if (this.consoleLogBuffer.length >= this.batchSize) {
+      this.flush();
+    }
   }
 
+  /**
+   * Buffer a runtime exception entry for batched transactional insertion.
+   *
+   * @param exception - Structured runtime exception record to persist.
+   */
   insertException(exception: TraceException): void {
     this.ensureOpen();
-    this.insertExceptionStmt.run(
-      exception.timestamp,
-      exception.wallTime,
-      exception.monotonicTime,
-      exception.text,
-      exception.exceptionId,
-      exception.url,
-      exception.scriptId,
-      exception.lineNumber,
-      exception.columnNumber,
-      exception.description,
-      exception.stackTrace,
-      exception.executionContextId,
-    );
-    this.maybePruneImmediate();
+    this.exceptionBuffer.push(exception);
+    if (this.exceptionBuffer.length >= this.batchSize) {
+      this.flush();
+    }
   }
 
+  /**
+   * Coalesce network resource updates by requestId and flush them in batches.
+   *
+   * @param resource - Current snapshot of the network request lifecycle state.
+   */
   upsertNetworkResource(resource: NetworkTraceResource): void {
     this.ensureOpen();
-    this.upsertNetworkResourceStmt.run(
-      resource.requestId,
-      resource.url,
-      resource.method,
-      resource.resourceType,
-      resource.requestHeaders,
-      resource.requestPostData,
-      resource.status,
-      resource.statusText,
-      resource.responseHeaders,
-      resource.mimeType,
-      resource.protocol,
-      resource.remoteAddress,
-      resource.fromDiskCache ? 1 : 0,
-      resource.fromServiceWorker ? 1 : 0,
-      resource.startedWallTime,
-      resource.responseWallTime,
-      resource.finishedWallTime,
-      resource.startedMonotonicTime,
-      resource.responseMonotonicTime,
-      resource.finishedMonotonicTime,
-      resource.encodedDataLength,
-      resource.receivedDataLength,
-      resource.receivedEncodedDataLength,
-      resource.chunkCount,
-      resource.streamingEnabled ? 1 : 0,
-      resource.streamingSupported === null ? null : resource.streamingSupported ? 1 : 0,
-      resource.streamingError,
-      resource.bodyCaptureState,
-      resource.bodyInline,
-      resource.bodyArtifactPath,
-      resource.bodyBase64Encoded ? 1 : 0,
-      resource.bodySize,
-      resource.bodyTruncated ? 1 : 0,
-      resource.bodyError,
-      resource.failed ? 1 : 0,
-      resource.errorText,
-    );
+    this.networkResourceBuffer.set(resource.requestId, { ...resource });
+    if (this.networkResourceBuffer.size >= this.batchSize) {
+      this.flush();
+    }
   }
 
   insertHeapSnapshot(snapshot: HeapSnapshotRecord): void {
     this.ensureOpen();
     this.insertSnapshotStmt.run(snapshot.timestamp, snapshot.snapshotData, snapshot.summary);
-    // Snapshots are large BLOBs and arrive rarely, so prune eagerly rather than
-    // through the immediate-insert counter (a single oversized snapshot is the
-    // "多次快照线性增长" unbounded-growth case RAM audit #5 calls out).
-    this.prune();
+    // Snapshots are large BLOBs and arrive rarely, so prune heap_snapshots eagerly.
+    this.pruneTable('heap_snapshots');
   }
 
   setMetadata(key: string, value: string): void {
@@ -315,65 +310,10 @@ export class TraceDB {
   }
 
   flush(): void {
-    if (this.closed) return;
-    // No pending rows → nothing to write. Skipping also avoids running the prune
-    // pass on every read, since most read methods call flush() first.
-    if (
-      this.eventBuffer.length === 0 &&
-      this.memoryBuffer.length === 0 &&
-      this.networkChunkBuffer.length === 0
-    ) {
+    if (this.closed || !this.hasPendingWrites()) {
       return;
     }
-
-    const flushTransaction = this.db.transaction(() => {
-      for (const event of this.eventBuffer) {
-        this.insertEventStmt.run(
-          event.timestamp,
-          event.category,
-          event.eventType,
-          event.data,
-          event.scriptId,
-          event.lineNumber,
-          event.wallTime ?? null,
-          event.monotonicTime ?? null,
-          event.requestId ?? null,
-          event.sequence ?? null,
-        );
-      }
-
-      for (const delta of this.memoryBuffer) {
-        this.insertDeltaStmt.run(
-          delta.timestamp,
-          delta.address,
-          delta.oldValue,
-          delta.newValue,
-          delta.size,
-          delta.valueType,
-        );
-      }
-
-      for (const chunk of this.networkChunkBuffer) {
-        this.insertNetworkChunkStmt.run(
-          chunk.requestId,
-          chunk.sequence,
-          chunk.timestamp,
-          chunk.monotonicTime,
-          chunk.dataLength,
-          chunk.encodedDataLength,
-          chunk.chunkData,
-          chunk.chunkIsBase64 ? 1 : 0,
-        );
-      }
-    });
-
-    flushTransaction();
-    this.eventBuffer = [];
-    this.memoryBuffer = [];
-    this.networkChunkBuffer = [];
-    // Bound the append-only tables after each flush (the buffered bulk-write
-    // boundary) — RAM audit #5.
-    this.prune();
+    this.flushAndCountPruned();
   }
 
   // ── Read operations ──
@@ -438,16 +378,12 @@ export class TraceDB {
 
   getNetworkResource(requestId: string): NetworkTraceResource | null {
     this.ensureOpen();
-    this.flush();
+    const buffered = this.networkResourceBuffer.get(requestId);
+    if (buffered) {
+      return { ...buffered };
+    }
 
-    const stmt = this.db.prepare(`
-      SELECT *
-      FROM network_resources
-      WHERE request_id = ?
-      LIMIT 1
-    `);
-
-    const row = stmt.get(requestId) as Record<string, unknown> | undefined;
+    const row = this.getNetworkResourceStmt.get(requestId) as Record<string, unknown> | undefined;
     return row ? mapNetworkResourceRow(row, this.fromSqliteBoolean) : null;
   }
 
@@ -694,27 +630,213 @@ export class TraceDB {
     if (this.maxRows <= 0) return 0;
 
     let removed = 0;
-    for (const table of PRUNED_TABLES) {
-      const result = this.db
-        .prepare(`DELETE FROM ${table} WHERE id <= (SELECT MAX(id) FROM ${table}) - ?`)
-        .run(this.maxRows);
-      removed += result.changes;
+    if (this.hasPendingWrites()) {
+      removed += this.flushAndCountPruned();
+    }
+    return removed + this.pruneAllTransaction();
+  }
+
+  private hasPendingWrites(): boolean {
+    return (
+      this.eventBuffer.length > 0 ||
+      this.memoryBuffer.length > 0 ||
+      this.networkChunkBuffer.length > 0 ||
+      this.sampleBuffer.length > 0 ||
+      this.consoleLogBuffer.length > 0 ||
+      this.exceptionBuffer.length > 0 ||
+      this.networkResourceBuffer.size > 0
+    );
+  }
+
+  private flushAndCountPruned(): number {
+    const pruned = this.flushTransaction();
+    this.eventBuffer = [];
+    this.memoryBuffer = [];
+    this.networkChunkBuffer = [];
+    this.sampleBuffer = [];
+    this.consoleLogBuffer = [];
+    this.exceptionBuffer = [];
+    this.networkResourceBuffer.clear();
+    return pruned;
+  }
+
+  private writeBufferedRows(): number {
+    let removed = 0;
+    if (this.eventBuffer.length > 0) {
+      this.writeEventBuffer();
+      removed += this.pruneTable('events');
+    }
+    if (this.memoryBuffer.length > 0) {
+      this.writeMemoryBuffer();
+      removed += this.pruneTable('memory_deltas');
+    }
+    if (this.networkChunkBuffer.length > 0) {
+      this.writeNetworkChunkBuffer();
+      removed += this.pruneTable('network_chunks');
+    }
+    if (this.sampleBuffer.length > 0) {
+      this.writeSampleBuffer();
+      removed += this.pruneTable('samples');
+    }
+    if (this.consoleLogBuffer.length > 0) {
+      this.writeConsoleLogBuffer();
+      removed += this.pruneTable('console_logs');
+    }
+    if (this.exceptionBuffer.length > 0) {
+      this.writeExceptionBuffer();
+      removed += this.pruneTable('exceptions');
+    }
+    if (this.networkResourceBuffer.size > 0) {
+      this.writeNetworkResourceBuffer();
     }
     return removed;
   }
 
-  /**
-   * Gate a prune for the high-frequency unbuffered inserts (samples, console
-   * logs, exceptions): running a full 7-table prune per row would be O(n)
-   * deletes per insert. Prune every IMMEDIATE_PRUNE_INTERVAL rows instead, so
-   * overshoot above `maxRows` is bounded by that interval.
-   */
-  private maybePruneImmediate(): void {
-    this.immediateRowsSincePrune++;
-    if (this.immediateRowsSincePrune >= IMMEDIATE_PRUNE_INTERVAL) {
-      this.immediateRowsSincePrune = 0;
-      this.prune();
+  private writeEventBuffer(): void {
+    for (const event of this.eventBuffer) {
+      this.insertEventStmt.run(
+        event.timestamp,
+        event.category,
+        event.eventType,
+        event.data,
+        event.scriptId,
+        event.lineNumber,
+        event.wallTime ?? null,
+        event.monotonicTime ?? null,
+        event.requestId ?? null,
+        event.sequence ?? null,
+      );
     }
+  }
+
+  private writeMemoryBuffer(): void {
+    for (const delta of this.memoryBuffer) {
+      this.insertDeltaStmt.run(
+        delta.timestamp,
+        delta.address,
+        delta.oldValue,
+        delta.newValue,
+        delta.size,
+        delta.valueType,
+      );
+    }
+  }
+
+  private writeNetworkChunkBuffer(): void {
+    for (const chunk of this.networkChunkBuffer) {
+      this.insertNetworkChunkStmt.run(
+        chunk.requestId,
+        chunk.sequence,
+        chunk.timestamp,
+        chunk.monotonicTime,
+        chunk.dataLength,
+        chunk.encodedDataLength,
+        chunk.chunkData,
+        chunk.chunkIsBase64 ? 1 : 0,
+      );
+    }
+  }
+
+  private writeSampleBuffer(): void {
+    for (const sample of this.sampleBuffer) {
+      this.insertSampleStmt.run(
+        sample.timestamp,
+        sample.selfTime,
+        sample.aggregateTime,
+        sample.functionName,
+        sample.scriptId,
+        sample.url,
+        sample.lineNumber,
+        sample.columnNumber,
+      );
+    }
+  }
+
+  private writeConsoleLogBuffer(): void {
+    for (const log of this.consoleLogBuffer) {
+      this.insertConsoleLogStmt.run(
+        log.timestamp,
+        log.wallTime,
+        log.monotonicTime,
+        log.level,
+        log.text,
+        log.args,
+        log.stackTrace,
+        log.scriptId,
+        log.lineNumber,
+        log.columnNumber,
+        log.executionContextId,
+      );
+    }
+  }
+
+  private writeExceptionBuffer(): void {
+    for (const exception of this.exceptionBuffer) {
+      this.insertExceptionStmt.run(
+        exception.timestamp,
+        exception.wallTime,
+        exception.monotonicTime,
+        exception.text,
+        exception.exceptionId,
+        exception.url,
+        exception.scriptId,
+        exception.lineNumber,
+        exception.columnNumber,
+        exception.description,
+        exception.stackTrace,
+        exception.executionContextId,
+      );
+    }
+  }
+
+  private writeNetworkResourceBuffer(): void {
+    for (const resource of this.networkResourceBuffer.values()) {
+      this.upsertNetworkResourceStmt.run(
+        resource.requestId,
+        resource.url,
+        resource.method,
+        resource.resourceType,
+        resource.requestHeaders,
+        resource.requestPostData,
+        resource.status,
+        resource.statusText,
+        resource.responseHeaders,
+        resource.mimeType,
+        resource.protocol,
+        resource.remoteAddress,
+        resource.fromDiskCache ? 1 : 0,
+        resource.fromServiceWorker ? 1 : 0,
+        resource.startedWallTime,
+        resource.responseWallTime,
+        resource.finishedWallTime,
+        resource.startedMonotonicTime,
+        resource.responseMonotonicTime,
+        resource.finishedMonotonicTime,
+        resource.encodedDataLength,
+        resource.receivedDataLength,
+        resource.receivedEncodedDataLength,
+        resource.chunkCount,
+        resource.streamingEnabled ? 1 : 0,
+        resource.streamingSupported === null ? null : resource.streamingSupported ? 1 : 0,
+        resource.streamingError,
+        resource.bodyCaptureState,
+        resource.bodyInline,
+        resource.bodyArtifactPath,
+        resource.bodyBase64Encoded ? 1 : 0,
+        resource.bodySize,
+        resource.bodyTruncated ? 1 : 0,
+        resource.bodyError,
+        resource.failed ? 1 : 0,
+        resource.errorText,
+      );
+    }
+  }
+
+  private pruneTable(table: PrunedTable): number {
+    if (this.maxRows <= 0) return 0;
+    const stmt = this.pruneStmts.get(table);
+    if (!stmt) return 0;
+    return stmt.run(this.maxRows).changes;
   }
 
   close(): void {

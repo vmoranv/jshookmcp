@@ -70,6 +70,7 @@ const registrations = defineMethodRegistrations<H, (typeof toolDefinitions)[numb
     { tool: 'devtools_bluetooth', method: 'handleDevtoolsBluetooth' },
     { tool: 'devtools_smart_card', method: 'handleDevtoolsSmartCard' },
     { tool: 'devtools_device_access', method: 'handleDevtoolsDeviceAccess' },
+    { tool: 'devtools_gpu_info', method: 'handleDevtoolsGpuInfo' },
     { tool: 'devtools_resize_page', method: 'handleDevtoolsResizePage' },
     { tool: 'devtools_service_workers', method: 'handleDevtoolsServiceWorkers' },
   ],

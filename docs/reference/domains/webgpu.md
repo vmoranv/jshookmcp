@@ -21,7 +21,7 @@ WebGPU 逆向分析域，支持 GPU 适配器信息、shader 编译反汇编、�
 - webgpu + browser
 - webgpu + instrumentation
 
-## 工具清单（10）
+## 工具清单（11）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -31,6 +31,7 @@ WebGPU 逆向分析域，支持 GPU 适配器信息、shader 编译反汇编、�
 | `webgpu_timing_analysis` | GPU 计时分析用于侧信道检测。测量 GPU 命令执行时间方差以检测基于缓存的侧信道攻击（格拉茨大学 2025 年研究）。 |
 | `webgpu_frame_timing` | 通过 GPU 时间戳查询（结合 device.limits.timestampPeriod 换算）在 rAF 循环中测量逐帧 CPU 和 GPU 耗时。回答「GPU 花了多长时间」以及「是 CPU 瓶颈还是 GPU 瓶颈」。当时间戳查询特性不可用时降级为 CPU 往返计时（precision=cpu-roundtrip）。 |
 | `webgpu_memory_layout` | 分析 GPU 内存分配和缓冲区使用。识别可能易受侧信道攻击的内存布局模式。 |
+| `webgpu_texture_layout` | 离线规划二维纹理或数组纹理拷贝，报告 mip 偏移、压缩块、256 字节 buffer 行间距、所需特性和 copyTextureToBuffer 或 copyBufferToTexture 的填充量。尺寸表示线性拷贝大小，不代表 GPU 堆内存占用。 |
 | `webgpu_capture_commands` | 捕获 GPU 命令队列提交（渲染通道、计算调度）。用于分析 GPU 工作负载和检测恶意 shader 行为。 |
 | `webgpu_shader_source_capture` | 捕获运行中应用通过 GPUDevice.createShaderModule 编译的 WGSL shader 源码——这是揭示计算/渲染管线实际运算内容（如物理 vs. 挖矿）的唯一产物。配合 webgpu_capture_commands 可重建每次 draw/dispatch 操作的数据。 |
 | `webgpu_error_capture` | 捕获目标应用吞掉的 WebGPU 校验/内存不足/内部错误（通过 device uncapturederror）及当前 device.lost 状态。可选地将 createBuffer/createTexture 包裹在 error scope 中，将失败归因到具体调用。揭示「空 buffer」「零 draw call」症状背后的真实诊断。 |

@@ -6,11 +6,79 @@
  * timestamp-query script result.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { MCPServerContext } from '@server/domains/shared/registry';
 import { WebGPUHandlers } from '@server/domains/webgpu/index';
 import { ResponseBuilder } from '@server/domains/shared/ResponseBuilder';
 // Pure statistics (computeFrameStats) are tested in tests/utils/FrameStats.test.ts.
+
+type FrameTimingPageOptions = {
+  rejectMapAsync?: boolean;
+  throwOnQuerySetDestroy?: boolean;
+};
+
+function createFrameTimingPage(options: FrameTimingPageOptions = {}) {
+  const querySet = {
+    destroy: vi.fn(() => {
+      if (options.throwOnQuerySetDestroy) {
+        throw new Error('query-set cleanup failed');
+      }
+    }),
+  };
+  const pass = { end: vi.fn() };
+  const encoder = {
+    beginRenderPass: vi.fn(() => pass),
+    finish: vi.fn(() => ({})),
+  };
+  const dst = {
+    mapAsync: options.rejectMapAsync
+      ? vi.fn().mockRejectedValue(new Error('map failed'))
+      : vi.fn().mockResolvedValue(undefined),
+    getMappedRange: vi.fn(() => new BigUint64Array([10n, 18n]).buffer),
+    unmap: vi.fn(),
+    destroy: vi.fn(),
+  };
+  const device = {
+    features: new Set(['timestamp-query']),
+    limits: { timestampPeriod: 2 },
+    createQuerySet: vi.fn(() => querySet),
+    createCommandEncoder: vi.fn(() => encoder),
+    createBuffer: vi.fn(() => dst),
+    queue: {
+      submit: vi.fn(),
+      onSubmittedWorkDone: vi.fn().mockResolvedValue(undefined),
+      resolveQuerySet: vi.fn(),
+    },
+  };
+
+  vi.stubGlobal('window', { __webgpuDeviceCache: { device } });
+  vi.stubGlobal('requestAnimationFrame', (callback: (time: number) => void) => {
+    callback(0);
+    return 1;
+  });
+  vi.stubGlobal('performance', {
+    now: vi.fn().mockReturnValueOnce(0).mockReturnValueOnce(16),
+  });
+
+  let evaluateCall = 0;
+  const page = {
+    url: () => 'https://example.com/',
+    evaluate: vi.fn(async (fn: (...args: any[]) => unknown, ...args: any[]) => {
+      evaluateCall += 1;
+      if (evaluateCall === 1) {
+        return { fresh: true, adapterInfo: {} };
+      }
+      return await fn(...args);
+    }),
+    evaluateOnNewDocument: vi.fn().mockResolvedValue(undefined),
+    createCDPSession: vi.fn().mockResolvedValue({
+      send: vi.fn().mockResolvedValue({ metrics: [] }),
+      detach: vi.fn().mockResolvedValue(undefined),
+    }),
+  };
+
+  return { page, querySet, dst };
+}
 
 // ─── Handler ─────────────────────────────────────────────────────────────────
 
@@ -28,6 +96,10 @@ describe('webgpu_frame_timing', () => {
       },
     } as unknown as MCPServerContext;
     handlers = new WebGPUHandlers(ctx);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('should require an active page', async () => {
@@ -145,5 +217,38 @@ describe('webgpu_frame_timing', () => {
     expect(Array.isArray(result.frames)).toBe(true);
     expect(result.frames.length).toBe(4);
     expect(result.frames[0]).toMatchObject({ frameIndex: 0, frameMs: 16, gpuMs: 8 });
+  });
+
+  it('should destroy the timestamp query set after successful sampling', async () => {
+    const { page, querySet, dst } = createFrameTimingPage();
+    ctx.pageController = { getActivePage: async () => page } as any;
+    handlers = new WebGPUHandlers(ctx);
+
+    const response = await handlers.webgpu_frame_timing({ frameCount: 1 });
+    const result = ResponseBuilder.parse(response);
+
+    expect(result.success).toBe(true);
+    expect(page.evaluate).toHaveBeenCalledTimes(2);
+    expect(querySet.destroy).toHaveBeenCalledTimes(1);
+    expect(dst.unmap).toHaveBeenCalledTimes(1);
+    expect(dst.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('should destroy the timestamp query set when timestamp resolution fails', async () => {
+    const { page, querySet, dst } = createFrameTimingPage({
+      rejectMapAsync: true,
+      throwOnQuerySetDestroy: true,
+    });
+    ctx.pageController = { getActivePage: async () => page } as any;
+    handlers = new WebGPUHandlers(ctx);
+
+    const response = await handlers.webgpu_frame_timing({ frameCount: 1 });
+    const result = ResponseBuilder.parse(response);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/map failed/i);
+    expect(querySet.destroy).toHaveBeenCalledTimes(1);
+    expect(dst.unmap).toHaveBeenCalledTimes(1);
+    expect(dst.destroy).toHaveBeenCalledTimes(1);
   });
 });

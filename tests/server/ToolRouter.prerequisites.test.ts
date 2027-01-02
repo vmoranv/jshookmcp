@@ -25,6 +25,8 @@ vi.mock('@server/registry/state', () => ({
   onRegistryInvalidate: state.onRegistryInvalidate,
 }));
 
+vi.mock('@server/MCPServer.context', () => ({ getTypedDomain: vi.fn() }));
+import { collectUnsatisfiedPrerequisites } from '@server/workflows/WorkflowPreflight';
 import { getEffectivePrerequisites } from '@server/ToolRouter.prerequisites';
 
 function manifest(domain: string, toolName: string) {
@@ -108,5 +110,60 @@ describe('getEffectivePrerequisites — registry invalidation', () => {
       'Browser must be running',
       'Network monitoring must be enabled',
     ]);
+  });
+
+  it('keeps unverifiable wildcard hints without creating a permanent preflight failure', () => {
+    const external = { condition: 'Sample program must be installed', fix: 'See docs' };
+    const page = { condition: 'Page must be navigated', fix: 'Open a page' };
+    state.manifests.push({
+      domain: 'sample',
+      registrations: [{ tool: { name: 'sample_first' } }, { tool: { name: 'sample_second' } }],
+      prerequisites: { '*': [external, page], sample_second: [external] },
+    });
+    for (const listener of state.listeners) listener();
+
+    const entries = getEffectivePrerequisites().sample_first;
+    expect(entries?.map((e) => e.condition)).toEqual([external.condition, page.condition]);
+    const warnings = (toolName: string, hasActivePage: boolean) =>
+      collectUnsatisfiedPrerequisites(
+        { kind: 'tool', id: 'demo', toolName },
+        { hasActivePage, networkEnabled: false, capturedRequestCount: 0 },
+      ).map((w) => w.condition);
+    expect(warnings('sample_first', true)).toEqual([]);
+    expect(warnings('sample_first', false)).toEqual([page.condition]);
+    // Explicit tool-specific requirements still fail closed when unknown.
+    expect(warnings('sample_second', true)).toEqual([external.condition]);
+  });
+
+  it('does not claim a CDP attachment merely because a page exists', () => {
+    state.manifests.push({
+      domain: 'compound',
+      registrations: [{ tool: { name: 'compound_tool' } }],
+      prerequisites: {
+        compound_tool: [
+          { condition: 'Browser must be running with CDP attached', fix: 'Check connection' },
+        ],
+      },
+    });
+    for (const listener of state.listeners) listener();
+    const warnings = collectUnsatisfiedPrerequisites(
+      { kind: 'tool', id: 'demo', toolName: 'compound_tool' },
+      { hasActivePage: true, networkEnabled: true, capturedRequestCount: 1 },
+    );
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('rejects inherited rules from a shadowed registration even when the winner has no rules', () => {
+    const registrations = [{ tool: { name: 'first_only' } }, { tool: { name: 'winner' } }];
+    const page = { condition: 'Page must be navigated', fix: 'Open page' };
+    const network = { condition: 'Network monitoring must be enabled', fix: 'Enable monitoring' };
+    state.manifests.push(
+      { domain: 'first', registrations, prerequisites: { winner: [page] } },
+      { domain: 'later', registrations, prerequisites: { '*': [network], winner: [network] } },
+    );
+    for (const listener of state.listeners) listener();
+    const entries = getEffectivePrerequisites();
+    expect(entries.winner?.map((e) => e.condition)).toEqual([page.condition]);
+    expect(entries.first_only).toBeUndefined();
   });
 });

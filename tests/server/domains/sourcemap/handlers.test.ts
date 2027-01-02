@@ -263,6 +263,7 @@ describe('SourcemapToolHandlers', () => {
         sourcesContent: ['aaaaaa', 'bbb'],
         mappings: 'AAAA,CAAC;ACCE',
         names: [],
+        ignoreList: [1],
       };
       pinnedRequest.mockResolvedValueOnce({
         status: 200,
@@ -296,6 +297,7 @@ describe('SourcemapToolHandlers', () => {
           coveragePercent: 33.33,
           coveredPercent: 33.33,
           sourceContentBytes: 6,
+          ignored: false,
         },
         {
           source: 'src/b.ts',
@@ -306,8 +308,10 @@ describe('SourcemapToolHandlers', () => {
           coveragePercent: 33.33,
           coveredPercent: 33.33,
           sourceContentBytes: 3,
+          ignored: true,
         },
       ]);
+      expect(parsed.ignoredSourceCount).toBe(1);
     });
 
     it('returns null coverage when sourcesContent is missing', async () => {
@@ -337,6 +341,7 @@ describe('SourcemapToolHandlers', () => {
           coveragePercent: null,
           coveredPercent: null,
           sourceContentBytes: null,
+          ignored: false,
         },
       ]);
     });

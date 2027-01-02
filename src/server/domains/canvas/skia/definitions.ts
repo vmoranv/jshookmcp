@@ -1,10 +1,20 @@
 import type { JSONValue, Tool } from '@modelcontextprotocol/server';
 
-const emptyProperties: Record<string, JSONValue> = {};
+const detectRendererProperties: Record<string, JSONValue> = {
+  canvasId: {
+    type: 'string',
+    description: 'Optional canvas element ID to target for renderer detection.',
+  },
+};
 const extractSceneProperties: Record<string, JSONValue> = {
   canvasId: {
     type: 'string',
     description: 'Optional canvas element ID to target for extraction.',
+  },
+  includeDrawCommands: {
+    type: 'boolean',
+    default: true,
+    description: 'Include captured draw commands in the extracted scene tree.',
   },
 };
 const correlateProperties: Record<string, JSONValue> = {
@@ -27,7 +37,7 @@ export const skiaTools: Tool[] = [
     description: 'Detect the active Skia renderer backend from the current page context.',
     inputSchema: {
       type: 'object',
-      properties: emptyProperties,
+      properties: detectRendererProperties,
       required: [],
     },
   },

@@ -1,7 +1,7 @@
 import { logger } from '@utils/logger';
 import { NetworkMonitor } from '@modules/monitor/NetworkMonitor';
 import { PlaywrightNetworkMonitor } from '@modules/monitor/PlaywrightNetworkMonitor';
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import type { NetworkMonitorLike } from '@modules/monitor/NetworkMonitor.types';
 import type {
   ConsoleMessage,

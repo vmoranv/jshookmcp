@@ -3023,7 +3023,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'binary_ninja_bridge',
-      description: 'Send a command to a local Binary Ninja analysis bridge.',
+      description:
+        'Send a command to a local Binary Ninja analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18083; caller endpoint overrides are disabled).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -3067,10 +3068,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Binary Ninja bridge server URL',
           },
         },
         required: ['action'],
@@ -4175,29 +4172,6 @@ export const GENERATED_TOOL_CATALOG = [
       inputSchema: {
         type: 'object',
         properties: {
-          browserURL: {
-            type: 'string',
-            description: 'Browser URL',
-          },
-          wsEndpoint: {
-            type: 'string',
-            description: 'WebSocket endpoint',
-          },
-          autoConnect: {
-            type: 'boolean',
-            description: 'Auto-detect local Chrome debug WebSocket',
-            default: false,
-          },
-          channel: {
-            type: 'string',
-            enum: ['stable', 'beta', 'dev', 'canary'],
-            description: 'Chrome channel',
-            default: 'stable',
-          },
-          userDataDir: {
-            type: 'string',
-            description: 'Chrome profile directory',
-          },
           type: {
             type: 'string',
             description: 'Target type filter',
@@ -5047,7 +5021,12 @@ export const GENERATED_TOOL_CATALOG = [
       description: 'Detect Canvas/WebGL game engines in the page.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          canvasId: {
+            type: 'string',
+            description: 'Canvas element ID or index to target',
+          },
+        },
       },
       annotations: {
         readOnlyHint: true,
@@ -9340,6 +9319,47 @@ export const GENERATED_TOOL_CATALOG = [
         destructiveHint: false,
         idempotentHint: false,
         openWorldHint: true,
+      },
+    },
+    domain: 'devtools',
+  },
+  {
+    tool: {
+      name: 'devtools_gpu_info',
+      description:
+        'Inspect browser GPU devices, graphics feature status, driver workarounds and video codec capabilities via CDP SystemInfo. Reports unavailable and truncated fields.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          featureNames: {
+            type: 'array',
+            maxItems: 64,
+            items: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 128,
+            },
+            description:
+              'Optional browser-specific feature names for individual SystemInfo.getFeatureState queries.',
+            default: [],
+          },
+          includeFeatureState: {
+            type: 'boolean',
+            description: 'Query supplied feature names. An empty list skips this step.',
+            default: true,
+          },
+          includeProcessInfo: {
+            type: 'boolean',
+            description: 'Include GPU process IDs and cumulative CPU time in seconds.',
+            default: true,
+          },
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     domain: 'devtools',
@@ -13846,7 +13866,7 @@ export const GENERATED_TOOL_CATALOG = [
           preview: {
             type: 'boolean',
             description: 'Preview only (first N lines + metadata)',
-            default: false,
+            default: true,
           },
           maxLines: {
             type: 'number',
@@ -13980,7 +14000,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'ghidra_bridge',
       description:
-        'Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080). Auto mode prefers the pip TCP server when it answers.',
+        'Send a command to a Ghidra bridge. Two backends: the pip ghidra_bridge server (TCP 127.0.0.1:4768 — pip install ghidra_bridge, then in Ghidra run ghidra_bridge_server.py) or a REST bridge (HTTP 18080, configured via GHIDRA_BRIDGE_URL env var; caller endpoint overrides are disabled). Auto mode prefers the pip TCP server when it answers.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -14026,10 +14046,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Ghidra bridge server URL (http backend only)',
           },
         },
         required: ['action'],
@@ -15771,7 +15787,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'ida_bridge',
-      description: 'Send a command to an IDA Pro plugin bridge.',
+      description:
+        'Send a command to an IDA Pro plugin bridge. Endpoint is configured via IDA_BRIDGE_URL env var (default HTTP 127.0.0.1:18081; caller endpoint overrides are disabled).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -15812,10 +15829,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'IDA bridge server URL',
           },
         },
         required: ['action'],
@@ -17318,6 +17331,10 @@ export const GENERATED_TOOL_CATALOG = [
       inputSchema: {
         type: 'object',
         properties: {
+          code: {
+            type: 'string',
+            description: 'JavaScript source code containing the obfuscated identifiers',
+          },
           identifiers: {
             type: 'array',
             items: {
@@ -21376,7 +21393,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'native_bridge_status',
-      description: 'Check native bridge backend health.',
+      description:
+        'Check native bridge backend health. Endpoints are fixed at server startup (loopback-only; configure via GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL env vars or default loopback ports 18080-18083).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -21385,26 +21403,6 @@ export const GENERATED_TOOL_CATALOG = [
             enum: ['ghidra', 'ida', 'rizin', 'binaryninja', 'all'],
             description: 'Which backend to check',
             default: 'all',
-          },
-          ghidraEndpoint: {
-            type: 'string',
-            description: 'Ghidra bridge server URL',
-            default: 'http://127.0.0.1:18080',
-          },
-          idaEndpoint: {
-            type: 'string',
-            description: 'IDA bridge server URL',
-            default: 'http://127.0.0.1:18081',
-          },
-          rizinEndpoint: {
-            type: 'string',
-            description: 'Rizin bridge server URL',
-            default: 'http://127.0.0.1:18082',
-          },
-          binaryNinjaEndpoint: {
-            type: 'string',
-            description: 'Binary Ninja bridge server URL',
-            default: 'http://127.0.0.1:18083',
           },
         },
       },
@@ -21426,7 +21424,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'native_symbol_sync',
       description:
-        'Export native symbols to connected analysis backends. Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.',
+        'Export native symbols to connected analysis backends using server-configured loopback bridge endpoints (GHIDRA_BRIDGE_URL / IDA_BRIDGE_URL or default loopback ports; caller endpoint overrides are disabled). Supports json/csv/idc/sqlite output; an optional sinceHash requests an incremental export (only changed symbols) from backends that support it.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -21449,10 +21447,6 @@ export const GENERATED_TOOL_CATALOG = [
             type: 'string',
             description:
               'Optional content hash from a previous sync. When the backend supports incremental export, only symbols changed since this hash are returned; unsupported backends return the full set.',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Bridge server URL',
           },
         },
         required: ['source'],
@@ -25492,13 +25486,13 @@ export const GENERATED_TOOL_CATALOG = [
           action: {
             type: 'string',
             enum: ['add', 'block', 'remove', 'unblock', 'list', 'clear'],
-            description: 'Action',
-            default: 'list',
+            description:
+              'Defaults to list without a URL pattern, or add with a non-empty URL pattern.',
           },
           urlPattern: {
             type: 'string',
             description:
-              'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock.',
+              'URL pattern to block (exact match or * wildcard). Required for add/block/remove/unblock. A non-empty pattern without an action adds a rule for compatibility.',
           },
           reason: {
             type: 'string',
@@ -25817,7 +25811,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'page_handle_dialog',
       description:
-        'Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default installs a persistent handler that auto-dismisses all dialogs. Set dismissAll=false for one-shot handling of the next dialog.',
+        'Control how JavaScript dialogs (alert/confirm/prompt/beforeunload) are answered. By default handles the next dialog once and then removes the handler. Set dismissAll=true to install a persistent handler that auto-dismisses future dialogs.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -25832,7 +25826,8 @@ export const GENERATED_TOOL_CATALOG = [
           },
           dismissAll: {
             type: 'boolean',
-            description: 'Install a persistent handler that auto-dismisses all future dialogs',
+            description:
+              'Install a persistent handler that auto-dismisses all future dialogs (default false)',
             default: false,
           },
         },
@@ -27508,6 +27503,10 @@ export const GENERATED_TOOL_CATALOG = [
             },
             description: 'Hex payload samples',
           },
+          name: {
+            type: 'string',
+            description: 'Optional custom name for the auto-detected protocol pattern',
+          },
         },
         required: ['hexPayloads'],
       },
@@ -27756,6 +27755,11 @@ export const GENERATED_TOOL_CATALOG = [
             },
             description: 'Captured protocol messages',
           },
+          simplify: {
+            type: 'boolean',
+            description: 'Simplify the inferred state machine by merging equivalent states',
+            default: false,
+          },
         },
         required: ['messages'],
       },
@@ -28003,46 +28007,47 @@ export const GENERATED_TOOL_CATALOG = [
                   },
                 },
               },
-            },
-            description:
-              'Forward-only rewrite options. Only honored when action=forward; ignored otherwise. Omit for plain passthrough.',
-          },
-          chainUpstream: {
-            type: 'object',
-            properties: {
-              proxyUrl: {
-                type: 'string',
+              chainUpstream: {
+                type: 'object',
                 description:
-                  'Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).',
-              },
-              noProxy: {
-                type: 'array',
-                description:
-                  'Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).',
-                items: {
-                  type: 'string',
-                },
-              },
-              trustedCAs: {
-                type: 'array',
-                description: 'CA certificates trusted for TLS connections to the upstream proxy.',
-                items: {
-                  type: 'object',
-                  properties: {
-                    cert: {
+                  'Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.',
+                properties: {
+                  proxyUrl: {
+                    type: 'string',
+                    description:
+                      'Upstream proxy URL to forward traffic through (e.g., http://proxy:8080, socks5://proxy:1080).',
+                  },
+                  noProxy: {
+                    type: 'array',
+                    description:
+                      'Hostnames whose traffic should bypass the upstream proxy (e.g., localhost, *.internal).',
+                    items: {
                       type: 'string',
-                      description: 'PEM certificate string.',
                     },
-                    certPath: {
-                      type: 'string',
-                      description: 'Path to a PEM certificate file.',
+                  },
+                  trustedCAs: {
+                    type: 'array',
+                    description:
+                      'CA certificates trusted for TLS connections to the upstream proxy.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        cert: {
+                          type: 'string',
+                          description: 'PEM certificate string.',
+                        },
+                        certPath: {
+                          type: 'string',
+                          description: 'Path to a PEM certificate file.',
+                        },
+                      },
                     },
                   },
                 },
               },
             },
             description:
-              'Optional upstream proxy to chain through. Forward/reply traffic is routed via this proxy before reaching the target.',
+              'Forward-only rewrite options. Only honored when action=forward; ignored otherwise. Omit for plain passthrough.',
           },
           callbackScript: {
             type: 'object',
@@ -28298,7 +28303,13 @@ export const GENERATED_TOOL_CATALOG = [
       description: 'Report proxy status, listen port, and CA certificate path.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          leaseId: {
+            type: 'string',
+            description:
+              'Lease id returned by proxy_start (needed when calling from a new MCP connection).',
+          },
+        },
       },
       annotations: {
         readOnlyHint: true,
@@ -28588,7 +28599,8 @@ export const GENERATED_TOOL_CATALOG = [
   {
     tool: {
       name: 'rizin_bridge',
-      description: 'Send a command to a local Rizin/r2 analysis bridge.',
+      description:
+        'Send a command to a local Rizin/r2 analysis bridge (fixed loopback endpoint HTTP 127.0.0.1:18082; caller endpoint overrides are disabled).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -28626,10 +28638,6 @@ export const GENERATED_TOOL_CATALOG = [
           searchPattern: {
             type: 'string',
             description: 'String pattern to search (for search_strings)',
-          },
-          endpoint: {
-            type: 'string',
-            description: 'Rizin bridge server URL',
           },
         },
         required: ['action'],
@@ -29130,7 +29138,12 @@ export const GENERATED_TOOL_CATALOG = [
       description: 'Detect the active Skia renderer backend from the current page context.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          canvasId: {
+            type: 'string',
+            description: 'Optional canvas element ID to target for renderer detection.',
+          },
+        },
         required: [],
       },
     },
@@ -29147,6 +29160,11 @@ export const GENERATED_TOOL_CATALOG = [
           canvasId: {
             type: 'string',
             description: 'Optional canvas element ID to target for extraction.',
+          },
+          includeDrawCommands: {
+            type: 'boolean',
+            default: true,
+            description: 'Include captured draw commands in the extracted scene tree.',
           },
         },
         required: [],
@@ -33982,6 +34000,47 @@ export const GENERATED_TOOL_CATALOG = [
   },
   {
     tool: {
+      name: 'wasm_feature_matrix',
+      description:
+        'Inspect a local WebAssembly module for structural features, compiler declarations, and Node validation results. Optionally check external tool versions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          inputPath: {
+            type: 'string',
+            description: 'Path to the .wasm file to inspect',
+          },
+          probeRuntime: {
+            type: 'boolean',
+            description: 'Validate the whole module with Node WebAssembly.validate',
+            default: true,
+          },
+          includeExternalTools: {
+            type: 'boolean',
+            description:
+              'Run version checks for WABT, Binaryen, Wasmtime and Wasmer without passing the module',
+            default: false,
+          },
+        },
+        required: ['inputPath'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    domain: 'wasm',
+    sceneKeywords: [
+      'wasm feature matrix',
+      'check wasm features used by this binary',
+      'compare wasm binary features with runtime support',
+      'inspect webassembly feature support',
+    ],
+  },
+  {
+    tool: {
       name: 'wasm_inspect',
       description:
         'Pure-TS wasm binary structural inspector (no wabt dependency). Parses the module surface — types, imports, functions (with name-section recovery), tables, memories, globals, exports, start, element/data/code segment counts, and custom sections (name/producers/target_features) — directly from the binary, returning structured JSON. The wabt-independent counterpart to wasm_inspect_sections (wasm-objdump): the only structural path when wabt is unavailable (see wasm_capabilities). Honest boundary: structure only, no code-body disassembly; element/data/global-init payloads reported as counts.',
@@ -34531,10 +34590,17 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'webgpu_adapter_info',
       description:
-        'Get WebGPU adapter information (vendor, architecture, device). Used for fingerprinting GPU capabilities and detecting hardware-level vulnerabilities.',
+        'Get WebGPU adapter information and optionally compare adapter and enabled device features and limits, WGSL extensions and preferred canvas format.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          includeCapabilities: {
+            type: 'boolean',
+            default: false,
+            description:
+              'Include adapter features and limits, the cached device’s enabled features and limits, WGSL language features and preferred canvas format.',
+          },
+        },
         additionalProperties: false,
       },
     },
@@ -34683,7 +34749,7 @@ export const GENERATED_TOOL_CATALOG = [
     tool: {
       name: 'webgpu_shader_compile',
       description:
-        'Compile WGSL shader and extract metadata (entry points, bindings, attributes). Validates shader code and detects potential security issues.',
+        'Compile a WGSL shader and report validation errors, compiler messages with source locations, entry points and bindings. Also supports offline SPIR-V reflection.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -34703,7 +34769,12 @@ export const GENERATED_TOOL_CATALOG = [
       },
     },
     domain: 'webgpu',
-    sceneKeywords: ['compile wgsl shader', 'translate shader source', 'compile the shader'],
+    sceneKeywords: [
+      'compile wgsl shader',
+      'translate shader source',
+      'compile the shader',
+      'wgsl compilation diagnostics',
+    ],
   },
   {
     tool: {
@@ -34759,6 +34830,91 @@ export const GENERATED_TOOL_CATALOG = [
     },
     domain: 'webgpu',
     sceneKeywords: ['capture shader source code', 'grab wgsl source', 'capture the shader source'],
+  },
+  {
+    tool: {
+      name: 'webgpu_texture_layout',
+      description:
+        'Plan a 2D texture or array copy offline. Reports mip offsets, compressed blocks, 256-byte buffer row pitch, required features and padding for copyTextureToBuffer or copyBufferToTexture. Sizes describe linear copies, not GPU heap usage.',
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          width: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 32768,
+            description: 'Base width in texels.',
+          },
+          height: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 32768,
+            description: 'Base height in texels.',
+          },
+          format: {
+            type: 'string',
+            enum: [
+              'r8unorm',
+              'rg8unorm',
+              'r16float',
+              'rgba8unorm',
+              'rgba8unorm-srgb',
+              'bgra8unorm',
+              'bgra8unorm-srgb',
+              'rgb10a2unorm',
+              'rg16float',
+              'r32float',
+              'rgba16float',
+              'rg32float',
+              'rgba32float',
+              'bc1-rgba-unorm',
+              'bc1-rgba-unorm-srgb',
+              'bc3-rgba-unorm',
+              'bc3-rgba-unorm-srgb',
+              'bc5-rg-unorm',
+              'bc7-rgba-unorm',
+              'bc7-rgba-unorm-srgb',
+              'etc2-rgb8unorm',
+              'etc2-rgba8unorm',
+              'astc-4x4-unorm',
+              'astc-6x6-unorm',
+              'astc-8x8-unorm',
+            ],
+            default: 'rgba8unorm',
+            description: 'WebGPU color texture format.',
+          },
+          arrayLayers: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 2048,
+            default: 1,
+            description: 'Number of 2D layers per mip.',
+          },
+          mipLevelCount: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 16,
+            default: 1,
+            description: 'Levels starting at mip 0, up to the full chain for the base dimensions.',
+          },
+        },
+        required: ['width', 'height'],
+        additionalProperties: false,
+      },
+    },
+    domain: 'webgpu',
+    sceneKeywords: [
+      'texture mipmap byte offsets',
+      'copyTextureToBuffer bytesPerRow alignment',
+      'BC7 ASTC texture padding',
+      '纹理拷贝行对齐',
+    ],
   },
   {
     tool: {
