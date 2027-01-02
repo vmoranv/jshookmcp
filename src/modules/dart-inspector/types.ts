@@ -103,6 +103,11 @@ export interface ExtractOptions {
   ruleMode?: RuleMode;
   maxOffsetsPerString?: number;
   /**
+   * Maximum number of unique `(encoding, value)` entries retained in memory.
+   * Defaults to `DART_MAX_UNIQUE_STRINGS`.
+   */
+  maxUniqueStrings?: number;
+  /**
    * Per-`.test()` budget enforced by the post-hoc ReDoS guard
    * (see {@link classifyOne}). Defaults to `DART_REGEX_TIMEOUT_MS`.
    * Tests that exercise the guard set this explicitly to a small value.

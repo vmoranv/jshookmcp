@@ -23,6 +23,23 @@ import type {
 
 // ── Payload builders ──────────────────────────────────────────────────────────
 
+const DEFAULT_SCENE_MAX_DEPTH = 20;
+const MAX_SCENE_MAX_DEPTH = 200;
+const MAX_SCENE_TRAVERSAL_NODES = 5000;
+
+/**
+ * Sanitize an optional `maxDepth` dump option into a bounded non-negative integer.
+ *
+ * @param raw - Raw caller-supplied `maxDepth`.
+ * @returns Clamped integer depth limit.
+ */
+function sanitizeBabylonMaxDepth(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return DEFAULT_SCENE_MAX_DEPTH;
+  }
+  return Math.min(Math.trunc(raw), MAX_SCENE_MAX_DEPTH);
+}
+
 /**
  * Generates a self-contained JS string that:
  *  1. Locates window.BABYLON
@@ -33,9 +50,9 @@ import type {
  * @param opts - Dump options (maxDepth, onlyInteractive, onlyVisible)
  */
 export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
-  const maxDepth = opts.maxDepth ?? 20;
-  const onlyInteractive = opts.onlyInteractive ?? false;
-  const onlyVisible = opts.onlyVisible ?? false;
+  const maxDepth = sanitizeBabylonMaxDepth(opts.maxDepth);
+  const onlyInteractive = Boolean(opts.onlyInteractive);
+  const onlyVisible = Boolean(opts.onlyVisible);
 
   return `(function() {
   function safeProp(obj, key, fallback) {
@@ -113,9 +130,12 @@ export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
   }
 
   var totalNodes = 0;
+  var maxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var dumpVisited = new Set();
 
   function makeNode(node, depth, path, typeOverride) {
-    if (!node || depth > ${maxDepth}) return null;
+    if (!node || depth > ${maxDepth} || totalNodes >= maxNodes || dumpVisited.has(node)) return null;
+    dumpVisited.add(node);
     totalNodes++;
 
     var visible = safeProp(node, 'isVisible', true);
@@ -188,8 +208,9 @@ export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
       if (childTransforms && childTransforms.length > 0) {
         children = [];
         for (var i = 0; i < childTransforms.length; i++) {
+          if (totalNodes >= maxNodes) break;
           var ct = childTransforms[i];
-          if (!ct) continue;
+          if (!ct || dumpVisited.has(ct)) continue;
           var childPath = parentPath + '/' + nodeId(ct, i);
           var node = makeNode(ct, depthAcc + 1, childPath, 'TransformNode');
           if (node) {
@@ -250,6 +271,7 @@ export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
   var meshes = safeProp(scene, 'meshes', []);
   if (Array.isArray(meshes)) {
     for (var mi = 0; mi < meshes.length; mi++) {
+      if (totalNodes >= maxNodes) break;
       var mesh = meshes[mi];
       if (!mesh) continue;
       var meshPath = 'Babylon.Scene/' + nodeId(mesh, mi);
@@ -266,6 +288,7 @@ export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
   var tns = safeProp(scene, 'transformNodes', []);
   if (Array.isArray(tns)) {
     for (var ti = 0; ti < tns.length; ti++) {
+      if (totalNodes >= maxNodes) break;
       var tn = tns[ti];
       if (!tn) continue;
       var tnPath = 'Babylon.Scene/' + nodeId(tn, ti);
@@ -278,10 +301,11 @@ export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
   var cams = safeProp(scene, 'cameras', []);
   if (Array.isArray(cams)) {
     for (var ci = 0; ci < cams.length; ci++) {
+      if (totalNodes >= maxNodes) break;
       var cam = cams[ci];
       if (!cam) continue;
       var camPath = 'Babylon.Scene/' + nodeId(cam, ci);
-      // typeOverride null → makeNode falls back to getClassName() which returns
+      // typeOverride null -> makeNode falls back to getClassName() which returns
       // the specific camera subclass (ArcRotateCamera, FreeCamera, ...).
       var camNode = makeNode(cam, 1, camPath, null);
       if (camNode) sceneChildren.push(camNode);
@@ -292,10 +316,11 @@ export function buildBabylonSceneTreeDumpPayload(opts: DumpOpts): string {
   var lts = safeProp(scene, 'lights', []);
   if (Array.isArray(lts)) {
     for (var li = 0; li < lts.length; li++) {
+      if (totalNodes >= maxNodes) break;
       var light = lts[li];
       if (!light) continue;
       var lightPath = 'Babylon.Scene/' + nodeId(light, li);
-      // typeOverride null → makeNode falls back to getClassName() which returns
+      // typeOverride null -> makeNode falls back to getClassName() which returns
       // the specific light subclass (HemisphericLight, DirectionalLight, ...).
       var lightNode = makeNode(light, 1, lightPath, null);
       if (lightNode) sceneChildren.push(lightNode);
@@ -408,8 +433,12 @@ export function buildBabylonHitTestPayload(opts: PickOpts): string {
   var canvasX = sx, canvasY = sy;
   if (targetCanvas) {
     var rect = targetCanvas.getBoundingClientRect();
-    canvasX = (sx - rect.left) * (targetCanvas.width / rect.width);
-    canvasY = (sy - rect.top) * (targetCanvas.height / rect.height);
+    var scaleX = rect.width > 0 && targetCanvas.width > 0 ? targetCanvas.width / rect.width : 1;
+    var scaleY = rect.height > 0 && targetCanvas.height > 0 ? targetCanvas.height / rect.height : 1;
+    var rawCanvasX = (sx - rect.left) * scaleX;
+    var rawCanvasY = (sy - rect.top) * scaleY;
+    canvasX = Number.isFinite(rawCanvasX) ? rawCanvasX : sx;
+    canvasY = Number.isFinite(rawCanvasY) ? rawCanvasY : sy;
   }
 
   var candidates = [];
@@ -446,11 +475,14 @@ export function buildBabylonHitTestPayload(opts: PickOpts): string {
   // Bounded by a depth cap (aligned with the scene-dump maxDepth default) plus
   // a visited set, so a malicious/cyclic scene graph (e.g. a node listing
   // itself in its own children) can neither overflow the stack nor hang the pick.
-  var hitTestMaxDepth = 20;
+  var hitTestMaxDepth = ${DEFAULT_SCENE_MAX_DEPTH};
+  var hitTestMaxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var hitTestScanned = 0;
   var hitTestVisited = new Set();
   function hitTestDfs(node, depth, accPath) {
-    if (!node || depth > hitTestMaxDepth || hitTestVisited.has(node)) return;
+    if (!node || depth > hitTestMaxDepth || hitTestScanned >= hitTestMaxNodes || hitTestVisited.has(node)) return;
     hitTestVisited.add(node);
+    hitTestScanned++;
     var visible = safeProp(node, 'isVisible', true);
     var enabled = safeProp(node, 'isEnabled', true);
     if (visible === false || enabled === false) return;
@@ -496,16 +528,40 @@ export function buildBabylonHitTestPayload(opts: PickOpts): string {
     } catch(e) {}
   }
 
-  // Walk top-level meshes
+  // Walk top-level meshes as well as meshes parented to non-mesh nodes (e.g. TransformNode).
   var meshes = safeProp(scene, 'meshes', []);
   if (Array.isArray(meshes)) {
+    var meshSet = new Set();
+    for (var msi = 0; msi < meshes.length; msi++) {
+      if (meshes[msi]) meshSet.add(meshes[msi]);
+    }
+    function buildNonMeshParentContext(mesh, idx) {
+      var segments = [nodeId(mesh, idx)];
+      var depthVal = 1;
+      var parentSeen = new Set([mesh]);
+      var curParent = mesh.parent;
+      while (curParent && !parentSeen.has(curParent) && depthVal < hitTestMaxDepth) {
+        parentSeen.add(curParent);
+        segments.unshift(nodeId(curParent, 0));
+        depthVal++;
+        curParent = curParent.parent;
+      }
+      return {
+        depth: depthVal,
+        path: 'Babylon.Scene/' + segments.join('/')
+      };
+    }
     for (var mi = 0; mi < meshes.length; mi++) {
+      if (hitTestScanned >= hitTestMaxNodes) break;
       var mesh = meshes[mi];
       if (!mesh) continue;
-      // Skip meshes that have a parent — they'll be reached via DFS
-      if (mesh.parent) continue;
-      var meshPath = 'Babylon.Scene/' + nodeId(mesh, mi);
-      hitTestDfs(mesh, 1, meshPath);
+      // Only defer meshes whose direct parent is itself a mesh in scene.meshes;
+      // meshes parented to a TransformNode (or other non-mesh node) must be entered here.
+      if (mesh.parent && meshSet.has(mesh.parent)) continue;
+      var ctxInfo = mesh.parent
+        ? buildNonMeshParentContext(mesh, mi)
+        : { depth: 1, path: 'Babylon.Scene/' + nodeId(mesh, mi) };
+      hitTestDfs(mesh, ctxInfo.depth, ctxInfo.path);
     }
   }
 

@@ -200,6 +200,9 @@ export class SnapshotFingerprint {
 
 /* ── ELF helpers ─────────────────────────────────────────────────── */
 
+/** Hard per-section allocation ceiling (64 MiB) when reading ELF symbol/string tables. */
+export const MAX_ELF_SECTION_BUFFER_BYTES = 64 * 1024 * 1024;
+
 async function checkElf(
   fh: import('node:fs/promises').FileHandle,
   fileSize: number,
@@ -263,7 +266,7 @@ async function readElfHeaderInfo(
 
   if (shoff === 0 || shnum === 0 || shentsize === 0) return null;
   const shTableSize = shentsize * shnum;
-  if (shoff + shTableSize > fileSize) return null;
+  if (shTableSize > MAX_ELF_SECTION_BUFFER_BYTES || shoff + shTableSize > fileSize) return null;
 
   return { elfClass, shoff, shentsize, shnum };
 }
@@ -303,7 +306,9 @@ function findDynamicSymbolTables(
   // whose indices do not match section indices).
   const dynstr = readShdr(shTable, dynsym.link, header.shentsize, is64);
   if (!dynstr || dynstr.type !== 3) return null;
-  if (dynstr.offset + dynstr.size > fileSize) return null;
+  if (dynstr.size > MAX_ELF_SECTION_BUFFER_BYTES || dynstr.offset + dynstr.size > fileSize) {
+    return null;
+  }
 
   // Reject an attacker-controlled sh_entsize smaller than the ELF symbol
   // structure: a tiny stride would read past the end of symBuf.
@@ -391,7 +396,9 @@ async function resolveSnapshotSymbol(
   if (symCount === 0) return null;
   // Reject malformed/hostile ELFs where dynsym.size would push the read past
   // EOF or trigger an oversized allocation.
-  if (dynsym.offset + dynsym.size > fileSize) return null;
+  if (dynsym.size > MAX_ELF_SECTION_BUFFER_BYTES || dynsym.offset + dynsym.size > fileSize) {
+    return null;
+  }
 
   const symBuf = Buffer.alloc(dynsym.size);
   await fh.read(symBuf, 0, dynsym.size, dynsym.offset);

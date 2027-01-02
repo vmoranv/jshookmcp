@@ -6,7 +6,7 @@ import type {
   PuppeteerConfig,
 } from '@internal-types/index';
 import { logger } from '@utils/logger';
-import { toChromeCompatibleWaitUntil } from '@modules/browser/navigation-wait-until';
+import { toChromeCompatibleWaitUntil } from '@modules/cdp/navigation-wait-until';
 import { PrerequisiteError } from '@errors/PrerequisiteError';
 import { CodeCache } from '@modules/collector/CodeCache';
 import { SmartCodeCollector } from '@modules/collector/SmartCodeCollector';
@@ -14,7 +14,7 @@ import { CodeCompressor } from '@modules/collector/CodeCompressor';
 import { BrowserTargetSessionManager } from '@modules/browser/BrowserTargetSessionManager';
 import type { DumpTargetScriptsResult } from '@modules/browser/BrowserTargetSessionManager';
 import type { BrowserTargetInfo } from '@modules/browser/BrowserTargetSessionManager.shared';
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
 import { collectInnerImpl } from '@modules/collector/CodeCollectorCollectInternal';
 import {
   shouldCollectUrlImpl,
@@ -792,9 +792,27 @@ export class CodeCollector {
     if (this.activePageIndex === null || !this.cachedActivePage) return null;
     return { index: this.activePageIndex, page: this.cachedActivePage };
   }
+
+  /**
+   * Backward-compatible accessor delegating to {@link getBrowser}.
+   *
+   * @returns Connected Puppeteer Browser instance, or null when uninitialized.
+   */
+  get browser(): Browser | null {
+    return this.getBrowser();
+  }
+
   getBrowser(): Browser | null {
     this.lifecycleManager.touch();
     return this.lifecycleManager.getBrowser();
+  }
+
+  /**
+   * Pin the browser against idle reclamation for the duration of an in-flight
+   * collection. Call the returned release function in a `finally` block.
+   */
+  acquireActivityLease(): () => void {
+    return this.lifecycleManager.acquireActivityLease();
   }
 
   getBrowserTargetSessionManager(): BrowserTargetSessionManager {

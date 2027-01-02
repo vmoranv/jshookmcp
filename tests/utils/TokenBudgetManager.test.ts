@@ -42,6 +42,145 @@ describe('TokenBudgetManager', () => {
     expect(stats.currentUsage).toBe(0);
   });
 
+  it('does not subtract usage for invalid negative content lengths', () => {
+    const manager = new TokenBudgetManager();
+    manager.recordToolCall('sample', { contentLength: -500 }, 'ok');
+    const stats = manager.getStats();
+    expect(stats.currentUsage).toBeGreaterThan(0);
+    expect(stats.recentCalls[0]?.requestSize).toBeGreaterThan(0);
+  });
+
+  it('keeps estimating ordinary data without calling enumerable getters', () => {
+    const manager = new TokenBudgetManager();
+    const read = vi.fn(() => {
+      throw new Error('a size estimate must not evaluate computed properties');
+    });
+    const details = Object.defineProperty({ text: 'some data' }, 'derived', {
+      enumerable: true,
+      get: read,
+    });
+    const request = Object.defineProperty({ details }, 'contentLength', {
+      enumerable: true,
+      get: read,
+    });
+    const response = Object.defineProperty({ details }, 'content', { enumerable: true, get: read });
+    manager.recordToolCall('sample', request, response);
+    const call = manager.getStats().recentCalls[0];
+    expect(read).not.toHaveBeenCalled();
+    expect(call?.requestSize).toBeGreaterThan(10);
+    expect(call?.responseSize).toBe(call?.requestSize);
+  });
+
+  it('does not invoke array or envelope accessors while estimating size', () => {
+    const manager = new TokenBudgetManager();
+    const read = vi.fn(() => 'value');
+    const items = Object.defineProperty(['safe', 'data'], '1', { enumerable: true, get: read });
+    const item = Object.defineProperty({ type: 'text' }, 'text', { enumerable: true, get: read });
+    manager.recordToolCall('sample', items, { content: [item] });
+    expect(read).not.toHaveBeenCalled();
+    expect(manager.getStats().currentUsage).toBeGreaterThan(0);
+  });
+
+  it('uses the validated summary size without reading a proxied property again', () => {
+    const manager = new TokenBudgetManager();
+    const get = vi.fn(() => {
+      throw new Error('summary is lazy');
+    });
+    const summary = { size: 512 };
+    const request = new Proxy({ detailId: 'sample', summary }, { get });
+    const response = { detailId: 'sample', summary: new Proxy(summary, { get }) };
+
+    manager.recordToolCall('sample', request, response);
+
+    expect(get.mock.calls.length).toBe(0);
+    expect(manager.getStats().recentCalls[0]).toMatchObject({
+      requestSize: 512,
+      responseSize: 512,
+    });
+  });
+
+  it('measures a buffer without reading a shadowed byteLength accessor', () => {
+    const manager = new TokenBudgetManager();
+    const get = vi.fn(() => {
+      throw new Error('byteLength is lazy');
+    });
+    const data = Object.defineProperty(Buffer.from('example'), 'byteLength', { get });
+
+    manager.recordToolCall('sample', { data }, { data: Buffer.from('example') });
+
+    const call = manager.getStats().recentCalls[0];
+    expect(get.mock.calls.length).toBe(0);
+    expect(call?.responseSize).toBeGreaterThan(0);
+    expect(call?.requestSize).toBe(call?.responseSize);
+  });
+
+  it('ignores inherited size metadata when measuring an object', () => {
+    const manager = new TokenBudgetManager();
+    const request = Object.assign(Object.create({ contentLength: 5000 }), { text: 'ok' });
+    manager.recordToolCall('sample', request, { text: 'ok' });
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(call?.responseSize);
+  });
+
+  it('includes JSON escapes for nested string values and property names', () => {
+    const manager = new TokenBudgetManager();
+    const request = {
+      'key"\\': ['"quoted"\n'.repeat(150), '\b\f\r\t\u0000\u001f', '中文😀', '\ud800', '\udfff'],
+    };
+    const response = { text: '\n'.repeat(1800) };
+    manager.recordToolCall('sample', request, response);
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(Buffer.byteLength(JSON.stringify(request)));
+    expect(call?.responseSize).toBe(Buffer.byteLength(JSON.stringify(response)));
+  });
+
+  it('keeps raw text and MCP text content on the unescaped byte path', () => {
+    const manager = new TokenBudgetManager();
+    const text = '"quoted"\n';
+    manager.recordToolCall('sample', text, { content: [{ type: 'text', text }] });
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(Buffer.byteLength(text));
+    expect(call?.responseSize).toBe(42 + Buffer.byteLength(text));
+  });
+
+  it('skips lazy Error fields and preserves the rest of the request', () => {
+    const get = vi.fn(() => {
+      throw new Error('lazy field');
+    });
+    const error = Object.defineProperties(new Error('sample'), {
+      name: { get },
+      message: { get },
+      stack: { get },
+    });
+    const manager = new TokenBudgetManager();
+    manager.recordToolCall('sample', { text: 'a'.repeat(100), error }, 'ok');
+    expect(get).not.toHaveBeenCalled();
+    expect(manager.getStats().recentCalls[0]?.requestSize).toBeGreaterThan(100);
+  });
+
+  it('counts repeated sibling values as data rather than cycles', () => {
+    const manager = new TokenBudgetManager();
+    const shared = { text: 'a'.repeat(100) };
+    manager.recordToolCall('sample', { a: shared, b: shared }, { a: shared, b: { ...shared } });
+    const call = manager.getStats().recentCalls[0];
+    expect(call?.requestSize).toBe(call?.responseSize);
+  });
+
+  it('records cumulative usage after the previous window expires', () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new TokenBudgetManager();
+      manager.recordToolCall('sample', 'previous', 'window');
+      vi.advanceTimersByTime(6 * 60 * 1000);
+      manager.recordToolCall('sample', 'current', 'window');
+      const stats = manager.getStats();
+      expect(stats.recentCalls).toHaveLength(1);
+      expect(stats.recentCalls[0]?.cumulativeTokens).toBe(stats.currentUsage);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('handles circular structures without throwing', () => {
     const manager = TokenBudgetManager.getInstance();
     const circular: Record<string, unknown> = { name: 'root' };
@@ -202,5 +341,32 @@ describe('TokenBudgetManager', () => {
 
     manager.recordToolCall('test', { valid: true }, null);
     expect(loggerMock).toHaveBeenCalled();
+  });
+
+  it('avoids JSON.stringify on plain request args and avoids toArray() during stale pruning', () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new TokenBudgetManager();
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+      manager.recordToolCall(
+        'page_evaluate',
+        { expression: 'window.location.href', timeout: 5000, nested: { a: [1, 2, 3] } },
+        { content: [{ type: 'text', text: 'https://example.com' }] },
+      );
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      // Advance past 5-minute retention and spy on RingBuffer.toArray().
+      vi.advanceTimersByTime(6 * 60 * 1000);
+      const history = (manager as unknown as { toolCallHistory: { toArray: () => unknown[] } })
+        .toolCallHistory;
+      const toArraySpy = vi.spyOn(history, 'toArray');
+
+      manager.recordToolCall('page_evaluate', { expression: '1+1' }, null);
+      expect(toArraySpy).not.toHaveBeenCalled();
+      expect(manager.getStats().toolCallCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

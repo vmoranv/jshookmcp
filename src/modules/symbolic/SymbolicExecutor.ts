@@ -180,6 +180,15 @@ function applySolverVerdict(
   path.isFeasible = legacyFallback().satisfiable;
 }
 
+/** Hard ceiling on pending symbolic states in the exploration worklist. */
+const MAX_SYMBOLIC_WORKLIST_SIZE = 4096;
+
+interface StatementTable {
+  entries: Array<{ node: t.Statement; next: number }>;
+  branchTargets: Map<t.Statement, number>;
+  elseTargets?: Map<t.Statement, number>;
+}
+
 export class SymbolicExecutor {
   private symbolCounter = 0;
   private pathCounter = 0;
@@ -199,6 +208,8 @@ export class SymbolicExecutor {
     const paths: ExecutionPath[] = [];
     const allSymbolicValues: SymbolicValue[] = [];
     const allConstraints: Constraint[] = [];
+    const seenSymbolicValueIds = new Set<string>();
+    const seenConstraintKeys = new Set<string>();
     const warnings: string[] = [];
 
     try {
@@ -227,7 +238,11 @@ export class SymbolicExecutor {
           break;
         }
 
-        const { state, depth } = worklist.pop()!;
+        const workItem = worklist.pop();
+        if (!workItem) {
+          break;
+        }
+        const { state, depth } = workItem;
 
         if (depth >= maxDepth) {
           warnings.push(`Max depth reached: ${maxDepth}`);
@@ -241,9 +256,9 @@ export class SymbolicExecutor {
             const path = this.createPath(nextState);
             paths.push(path);
 
-            this.collectSymbolicValues(nextState, allSymbolicValues);
-            this.collectConstraints(nextState, allConstraints);
-          } else {
+            this.collectSymbolicValues(nextState, allSymbolicValues, seenSymbolicValueIds);
+            this.collectConstraints(nextState, allConstraints, seenConstraintKeys);
+          } else if (worklist.length < MAX_SYMBOLIC_WORKLIST_SIZE) {
             worklist.push({ state: nextState, depth: depth + 1 });
           }
         }
@@ -286,18 +301,39 @@ export class SymbolicExecutor {
   }
 
   /**
+   * Recursively unwrap nested `BlockStatement` containers into flat executable
+   * statements in source order so `indexOf` lookups in Pass 2 never hit an
+   * unregistered `BlockStatement` container.
+   *
+   * @param stmts - Raw AST statements that may contain nested block statements.
+   * @returns Flat list of non-BlockStatement AST statements.
+   */
+  private flattenBlockStatements(stmts: readonly t.Statement[]): t.Statement[] {
+    const out: t.Statement[] = [];
+    for (const stmt of stmts) {
+      if (t.isBlockStatement(stmt)) {
+        out.push(...this.flattenBlockStatements(stmt.body));
+      } else {
+        out.push(stmt);
+      }
+    }
+    return out;
+  }
+
+  /**
    * Flatten the program into a statement table. `pc` addresses this table:
    * each entry's `next` is the index to continue at after the statement runs,
-   * so structured control flow (if branches, loop bodies) jumps correctly
-   * instead of drifting through raw traverse node indexes.
+   * so structured control flow (if/else branches, nested blocks, loop bodies)
+   * jumps accurately instead of drifting through raw traverse node indexes.
+   *
+   * @param ast - Parsed Babel File AST.
+   * @returns Statement table with continuation, consequent, and else targets.
    */
-  private buildStatementTable(ast: t.File): {
-    entries: Array<{ node: t.Statement; next: number }>;
-    branchTargets: Map<t.Statement, number>;
-  } {
+  private buildStatementTable(ast: t.File): StatementTable {
     const entries: Array<{ node: t.Statement; next: number }> = [];
     const indexOf = new Map<t.Statement, number>();
     const branchTargets = new Map<t.Statement, number>();
+    const elseTargets = new Map<t.Statement, number>();
 
     // Pass 1: register every statement in DFS pre-order (source order).
     const registerChildren = (stmt: t.Statement): void => {
@@ -339,7 +375,8 @@ export class SymbolicExecutor {
 
     // Pass 2: fill `next` top-down (child blocks exit into their parent
     // statement's continuation).
-    const processBlock = (block: t.Statement[], exitIndex: number): void => {
+    const processBlock = (rawBlock: readonly t.Statement[], exitIndex: number): void => {
+      const block = this.flattenBlockStatements(rawBlock);
       for (let i = 0; i < block.length; i += 1) {
         const stmt = block[i]!;
         const idx = indexOf.get(stmt)!;
@@ -358,18 +395,21 @@ export class SymbolicExecutor {
       if (t.isBlockStatement(stmt)) {
         processBlock(stmt.body, continuation);
       } else if (t.isIfStatement(stmt)) {
-        const consequentBlock = stmt.consequent
-          ? t.isBlockStatement(stmt.consequent)
-            ? stmt.consequent.body
-            : [stmt.consequent]
-          : [];
-        const alternateBlock = stmt.alternate
-          ? t.isBlockStatement(stmt.alternate)
-            ? stmt.alternate.body
-            : [stmt.alternate]
-          : [];
-        if (consequentBlock[0]) {
-          branchTargets.set(stmt, indexOf.get(consequentBlock[0])!);
+        const consequentBlock = this.flattenBlockStatements([stmt.consequent]);
+        const alternateBlock = stmt.alternate ? this.flattenBlockStatements([stmt.alternate]) : [];
+        const firstConsequent = consequentBlock.at(0);
+        if (firstConsequent) {
+          const consequentIdx = indexOf.get(firstConsequent);
+          if (consequentIdx !== undefined) {
+            branchTargets.set(stmt, consequentIdx);
+          }
+        }
+        const firstAlternate = alternateBlock.at(0);
+        if (firstAlternate) {
+          const alternateIdx = indexOf.get(firstAlternate);
+          if (alternateIdx !== undefined) {
+            elseTargets.set(stmt, alternateIdx);
+          }
         }
         processBlock(consequentBlock, continuation);
         processBlock(alternateBlock, continuation);
@@ -380,13 +420,13 @@ export class SymbolicExecutor {
         t.isForInStatement(stmt) ||
         t.isForOfStatement(stmt)
       ) {
-        const body = stmt.body
-          ? t.isBlockStatement(stmt.body)
-            ? stmt.body.body
-            : [stmt.body]
-          : [];
-        if (body[0]) {
-          branchTargets.set(stmt, indexOf.get(body[0])!);
+        const body = this.flattenBlockStatements([stmt.body]);
+        const firstBodyStmt = body.at(0);
+        if (firstBodyStmt) {
+          const bodyIdx = indexOf.get(firstBodyStmt);
+          if (bodyIdx !== undefined) {
+            branchTargets.set(stmt, bodyIdx);
+          }
         }
         // Loop bodies intentionally exit back to the loop head to re-test.
         processBlock(body, index);
@@ -403,17 +443,10 @@ export class SymbolicExecutor {
 
     processBlock(ast.program.body, entries.length);
 
-    return { entries, branchTargets };
+    return { entries, branchTargets, elseTargets };
   }
 
-  private executeStep(
-    state: SymbolicState,
-    ast: t.File,
-    table?: {
-      entries: Array<{ node: t.Statement; next: number }>;
-      branchTargets: Map<t.Statement, number>;
-    },
-  ): SymbolicState[] {
+  private executeStep(state: SymbolicState, ast: t.File, table?: StatementTable): SymbolicState[] {
     const resolvedTable = table ?? this.buildStatementTable(ast);
     const entry = resolvedTable.entries[state.pc];
     if (!entry) {
@@ -458,8 +491,9 @@ export class SymbolicExecutor {
       });
 
       const consequentStart = resolvedTable.branchTargets.get(currentNode);
+      const alternateStart = resolvedTable.elseTargets?.get(currentNode);
       trueState.pc = consequentStart ?? entry.next;
-      falseState.pc = entry.next;
+      falseState.pc = alternateStart ?? entry.next;
       return [trueState, falseState];
     }
 
@@ -592,6 +626,13 @@ export class SymbolicExecutor {
     return Math.min(state.pc / PATH_COVERAGE_NORMALIZER, 1.0);
   }
 
+  /**
+   * Perform a fast syntactic feasibility check over path constraints, detecting
+   * direct negations in either order (`expr` followed by `!(expr)` or vice versa).
+   *
+   * @param constraints - Path constraints accumulated along an execution trace.
+   * @returns `false` if directly contradictory constraints are present.
+   */
   private checkPathFeasibility(constraints: Constraint[]): boolean {
     const expressions = new Set<string>();
 
@@ -601,6 +642,9 @@ export class SymbolicExecutor {
       if (expressions.has(`!(${expr})`)) {
         return false;
       }
+      if (expr.startsWith('!(') && expr.endsWith(')') && expressions.has(expr.slice(2, -1))) {
+        return false;
+      }
 
       expressions.add(expr);
     }
@@ -608,9 +652,19 @@ export class SymbolicExecutor {
     return true;
   }
 
-  private collectSymbolicValues(state: SymbolicState, collection: SymbolicValue[]): void {
-    const seen = new Set<string>();
-
+  /**
+   * Append unique symbolic values from `state` into `collection`, reusing `seen`
+   * across paths to avoid duplicate accumulation.
+   *
+   * @param state - Terminal symbolic state.
+   * @param collection - Aggregated symbolic value list.
+   * @param seen - Deduplication set of already collected value IDs.
+   */
+  private collectSymbolicValues(
+    state: SymbolicState,
+    collection: SymbolicValue[],
+    seen: Set<string> = new Set<string>(),
+  ): void {
     for (const value of state.stack) {
       if (!seen.has(value.id)) {
         collection.push(value);
@@ -633,9 +687,19 @@ export class SymbolicExecutor {
     }
   }
 
-  private collectConstraints(state: SymbolicState, collection: Constraint[]): void {
-    const seen = new Set<string>();
-
+  /**
+   * Append unique constraints from `state` into `collection`, reusing `seen`
+   * across paths to avoid duplicate accumulation.
+   *
+   * @param state - Terminal symbolic state.
+   * @param collection - Aggregated constraint list.
+   * @param seen - Deduplication set of already collected constraint keys.
+   */
+  private collectConstraints(
+    state: SymbolicState,
+    collection: Constraint[],
+    seen: Set<string> = new Set<string>(),
+  ): void {
     for (const constraint of state.pathConstraints) {
       const key = `${constraint.type}:${constraint.expression}`;
       if (!seen.has(key)) {
@@ -937,7 +1001,8 @@ export class SymbolicExecutor {
         break;
       case '==':
       case '===':
-        break; // equality handled via `value`
+        relation.operator = '==';
+        break; // normalize strict/loose numeric equality to '==' for contradiction checks
       default:
         return null;
     }

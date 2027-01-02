@@ -19,6 +19,23 @@ import type {
 
 // ── Payload builders ──────────────────────────────────────────────────────────
 
+const DEFAULT_SCENE_MAX_DEPTH = 20;
+const MAX_SCENE_MAX_DEPTH = 200;
+const MAX_SCENE_TRAVERSAL_NODES = 5000;
+
+/**
+ * Sanitize an optional `maxDepth` dump option into a bounded non-negative integer.
+ *
+ * @param raw - Raw caller-supplied `maxDepth`.
+ * @returns Clamped integer depth limit.
+ */
+function sanitizePhaserMaxDepth(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return DEFAULT_SCENE_MAX_DEPTH;
+  }
+  return Math.min(Math.trunc(raw), MAX_SCENE_MAX_DEPTH);
+}
+
 /**
  * Generates a self-contained JS string that traverses Phaser scenes via DFS and
  * returns a serialisable scene tree with worldBounds computed via getBounds().
@@ -26,9 +43,9 @@ import type {
  * @param opts - Dump options (maxDepth, onlyInteractive, onlyVisible)
  */
 export function buildPhaserSceneTreeDumpPayload(opts: DumpOpts): string {
-  const maxDepth = opts.maxDepth ?? 20;
-  const onlyInteractive = opts.onlyInteractive ?? false;
-  const onlyVisible = opts.onlyVisible ?? false;
+  const maxDepth = sanitizePhaserMaxDepth(opts.maxDepth);
+  const onlyInteractive = Boolean(opts.onlyInteractive);
+  const onlyVisible = Boolean(opts.onlyVisible);
 
   return `(function() {
   function getChildren(node) {
@@ -72,9 +89,12 @@ export function buildPhaserSceneTreeDumpPayload(opts: DumpOpts): string {
   }
 
   var totalNodes = 0;
+  var maxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var dumpVisited = new Set();
 
   function traverse(node, depth, path) {
-    if (!node || depth > ${maxDepth}) return null;
+    if (!node || depth > ${maxDepth} || totalNodes >= maxNodes || dumpVisited.has(node)) return null;
+    dumpVisited.add(node);
     totalNodes++;
 
     var interactive = !!(node.input && node.input.enabled);
@@ -238,7 +258,9 @@ export function buildPhaserHitTestPayload(opts: PickOpts): string {
   function nodePath(node, sceneIdx) {
     var parts = [];
     var cur = node;
-    while (cur) {
+    var parentSeen = new Set();
+    while (cur && !parentSeen.has(cur)) {
+      parentSeen.add(cur);
       var name = cur.name || nodeId(cur, 0);
       parts.unshift(name);
       cur = cur.parent;
@@ -274,8 +296,12 @@ export function buildPhaserHitTestPayload(opts: PickOpts): string {
   var canvasX = sx, canvasY = sy;
   if (targetCanvas) {
     var rect = targetCanvas.getBoundingClientRect();
-    canvasX = (sx - rect.left) * (targetCanvas.width / rect.width);
-    canvasY = (sy - rect.top) * (targetCanvas.height / rect.height);
+    var scaleX = rect.width > 0 && targetCanvas.width > 0 ? targetCanvas.width / rect.width : 1;
+    var scaleY = rect.height > 0 && targetCanvas.height > 0 ? targetCanvas.height / rect.height : 1;
+    var rawCanvasX = (sx - rect.left) * scaleX;
+    var rawCanvasY = (sy - rect.top) * scaleY;
+    canvasX = Number.isFinite(rawCanvasX) ? rawCanvasX : sx;
+    canvasY = Number.isFinite(rawCanvasY) ? rawCanvasY : sy;
   }
 
   var candidates = [];
@@ -307,16 +333,26 @@ export function buildPhaserHitTestPayload(opts: PickOpts): string {
     }
   }
 
-  // Recursive DFS fallback bounds check
+  // Recursive DFS fallback bounds check with cycle protection, depth cap, and node budget
+  var hitTestMaxDepth = ${DEFAULT_SCENE_MAX_DEPTH};
+  var hitTestMaxNodes = ${MAX_SCENE_TRAVERSAL_NODES};
+  var hitTestScanned = 0;
+  var hitTestVisited = new Set();
+
   function hitTestDfs(node, depth, accPath) {
-    if (!node || !safeProp(node, 'visible', true)) return;
+    if (!node || depth > hitTestMaxDepth || hitTestScanned >= hitTestMaxNodes || hitTestVisited.has(node)) return;
+    hitTestVisited.add(node);
+    hitTestScanned++;
+    if (!safeProp(node, 'visible', true)) return;
 
     var wb = nodeBounds(node);
 
-    // Convert screen → node local using parent chain
+    // Convert screen -> node local using parent chain
     var cur = node;
+    var parentSeen = new Set();
     var screenPt = { x: sx, y: sy };
-    while (cur) {
+    while (cur && !parentSeen.has(cur)) {
+      parentSeen.add(cur);
       if (cur.globalToLocal) {
         try { screenPt = cur.globalToLocal(screenPt); } catch(e) { break; }
       }

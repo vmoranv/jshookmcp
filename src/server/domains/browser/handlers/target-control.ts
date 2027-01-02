@@ -172,10 +172,25 @@ export class TargetControlHandlers {
           relationHints,
         };
       });
+      const activeTargetPresent = Boolean(
+        activeTarget && enrichedTargets.some((target) => target.targetId === activeTarget.targetId),
+      );
+      const targetState: 'attached' | 'stale' | 'none' = activeTarget
+        ? activeTargetPresent
+          ? 'attached'
+          : 'stale'
+        : 'none';
+      const recoveryHint =
+        targetState === 'stale'
+          ? 'Refresh browser_list_cdp_targets, then call browser_attach_cdp_target with a current targetId.'
+          : null;
 
       return R.ok().build({
         count: enrichedTargets.length,
         activeTarget,
+        activeTargetPresent,
+        targetState,
+        recoveryHint,
         currentTab: currentTab
           ? {
               index: currentTab.index,

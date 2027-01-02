@@ -19,7 +19,7 @@ WebAssembly dump、反汇编、反编译、优化与离线执行域。
 - browser + wasm
 - core + wasm
 
-## 工具清单（17）
+## 工具清单（18）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -40,3 +40,4 @@ WebAssembly dump、反汇编、反编译、优化与离线执行域。
 | `wasm_instrument_binary` | 真正的 wasm 级二进制插桩：通过 wasm2wat 反汇编，在每个函数入口插入对导入 trace 函数的调用，再通过 wat2wasm 重新汇编。与 wasm_instrument_trace（仅代理 JS 可见导出）不同，它重写 code section 使每个函数入口可观测。诚实边界：函数入口级追踪，非基本块——宿主需在实例化时提供 trace_fn 导入。 |
 | `wasm_instrument_block` | 真正的 wasm 级 basic-block 插桩：通过 wasm2wat 反汇编，在每个 block/loop/if 体入口（及函数入口）插入对导入 trace 函数的调用，再用 wat2wasm 重组。与 wasm_instrument_binary（仅函数入口）和 wasm_instrument_trace（仅 JS 代理）不同，本工具观测结构化控制流入口——分支目标（br/br_if/br_table）均被覆盖，因为 Wasm 将其解析为 block/loop/if 标签。宿主须在实例化时提供 trace_block 导入。 |
 | `wasm_inspect` | 纯 TS wasm 二进制结构检查器（无 wabt 依赖）。直接从二进制解析模块结构面——类型、导入、函数（含 name section 恢复）、表、内存、全局、导出、start、元素/数据/code 段计数、以及自定义 section（name/producers/target_features）——输出结构化 JSON。作为 wabt 不可用时的独立结构路径，与 wasm_inspect_sections（依赖 wasm-objdump）互为补充（参见 wasm_capabilities）。诚实边界：仅结构信息，不做 code body 反汇编；元素/数据/global-init 有效载荷仅报告计数。 |
+| `wasm_feature_matrix` | 检查本地 WebAssembly 模块的结构特性、编译器声明和 Node 验证结果，可选探测外部工具版本。 |

@@ -85,11 +85,7 @@ function makeImportSection(imports: ImportSpec[]): Buffer {
     } else if (imp.kind === 0x02) {
       parts.push(limits(imp.flag ?? 0, imp.min ?? 1, imp.max));
     } else if (imp.kind === 0x03) {
-      parts.push(
-        Buffer.from([imp.valueType ?? 0x7f, imp.mutable ? 1 : 0]),
-        // i32.const 0 ; end
-        Buffer.from([0x41, 0x00, 0x0b]),
-      );
+      parts.push(Buffer.from([imp.valueType ?? 0x7f, imp.mutable ? 1 : 0]));
     }
     entries.push(Buffer.concat(parts));
   }

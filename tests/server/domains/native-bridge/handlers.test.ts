@@ -534,6 +534,22 @@ describe('NativeBridgeHandlers', () => {
       );
     });
 
+    it('reports the endpoint when symbol export returns a non-2xx status', async () => {
+      const handlers = new NativeBridgeHandlers();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Not found', { status: 404 })));
+
+      const result = parseJson(await handlers.handleNativeSymbolSyncTool({ source: 'ghidra' }));
+
+      expect(result).toMatchObject({
+        success: false,
+        source: 'ghidra',
+        format: 'json',
+        endpoint: 'http://127.0.0.1:18080',
+        error: expect.stringMatching(/unavailable.*HTTP 404/i),
+        symbols: null,
+      });
+    });
+
     it('forwards sinceHash and sqlite format to the export endpoint', async () => {
       const handlers = new NativeBridgeHandlers();
       const fetchMock = vi.fn().mockResolvedValue({

@@ -29,13 +29,23 @@ export interface ShaderCaptureState {
   totalCreated: number;
 }
 
+/** Pages that already have `shaderHookScript` registered via `evaluateOnNewDocument`. */
+const shaderHookPages = new WeakSet<object>();
+
 /** Page-script payload that initialises the shader hook state bag. */
 function shaderHookScript(): void {
-  const w = window as any;
-  if (w.webgpuShaderHookState !== undefined) {
+  const win = window as unknown as {
+    webgpuShaderHookState?: {
+      originalCreateShaderModule: unknown;
+      installed: boolean;
+      shaders: CapturedShader[];
+      totalCreated: number;
+    };
+  };
+  if (win.webgpuShaderHookState !== undefined) {
     return;
   }
-  w.webgpuShaderHookState = {
+  win.webgpuShaderHookState = {
     originalCreateShaderModule: null as unknown,
     installed: false,
     shaders: [] as CapturedShader[],
@@ -43,8 +53,18 @@ function shaderHookScript(): void {
   };
 }
 
+/**
+ * Ensure the shader hook state bag exists on the current and future documents
+ * without registering duplicate `evaluateOnNewDocument` callbacks per `Page`.
+ *
+ * @param page - Puppeteer page.
+ */
 async function ensureShaderHookState(page: Page): Promise<void> {
-  await page.evaluateOnNewDocument(shaderHookScript);
+  const pageKey = page as unknown as object;
+  if (!shaderHookPages.has(pageKey)) {
+    await page.evaluateOnNewDocument(shaderHookScript);
+    shaderHookPages.add(pageKey);
+  }
   await page.evaluate(shaderHookScript);
 }
 

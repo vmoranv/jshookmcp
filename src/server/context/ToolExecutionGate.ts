@@ -403,19 +403,6 @@ export function buildIsomorphicLoopErrorResponse(
  * the same ToolRequestContext sessionId key as repeat detection.
  */
 
-/* ================================================================== */
-/*  Shared gate entry for the meta-tool paths                          */
-/*                                                                     */
-/*  The domain-tool path composes its gate inline in                   */
-/*  MCPServer.execution.ts (checkToolExecutionGate). The meta tools     */
-/*  (search_tools, activate_tools, ..., call_tool) bypass that path    */
-/*  twice: once at their direct registration wrapper and once when     */
-/*  call_tool dispatches them. Both entry points call the single       */
-/*  runToolExecutionGate below, which composes the SAME single-source  */
-/*  pieces (compileToolRules / evaluateToolRules / recordDoomLoopCall  */
-/*  / response builders) so rule evaluation is never duplicated.       */
-/* ================================================================== */
-
 /** Minimal structural surface of MCPServerContext that the gate needs. */
 export interface ToolExecutionGateHost {
   /**
@@ -462,8 +449,111 @@ function resolveGateSessionId(args: Record<string, unknown>): string | null {
   return getToolRequestContext()?.sessionId ?? null;
 }
 
+const EMPTY_COMPILED_RULES: readonly ToolPermissionRule[] = Object.freeze([]);
+
+interface CompiledRuleCacheEntry {
+  allowTools: readonly string[] | undefined;
+  allowToolsLength: number;
+  rules: readonly ToolPermissionRule[] | readonly ToolExecutionRuleConfig[] | undefined;
+  rulesLength: number;
+  compiled: readonly ToolPermissionRule[];
+  hasPatternRule: boolean;
+}
+
+const EMPTY_COMPILED_ENTRY: CompiledRuleCacheEntry = {
+  allowTools: undefined,
+  allowToolsLength: 0,
+  rules: undefined,
+  rulesLength: 0,
+  compiled: EMPTY_COMPILED_RULES,
+  hasPatternRule: false,
+};
+
+const compiledRuleCache = new WeakMap<ToolExecutionConfig, CompiledRuleCacheEntry>();
+
+// A reload can edit an existing array or rule in place. Compare against the
+// compiled snapshot before reusing its decisions or its argument-pattern flag.
+function matchesRuleSnapshot(entry: CompiledRuleCacheEntry): boolean {
+  const { allowTools, rules, compiled } = entry;
+  let offset = entry.allowToolsLength > 0 ? 1 : 0;
+  if (allowTools) {
+    for (const tool of allowTools) {
+      if (compiled.at(offset++)?.tool !== tool) return false;
+    }
+  }
+  if (rules) {
+    for (const rule of rules) {
+      const saved = compiled.at(offset++);
+      if (
+        !saved ||
+        saved.tool !== rule.tool ||
+        saved.action !== rule.action ||
+        saved.pattern !== rule.pattern
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
+function getCompiledRuleEntry(
+  toolExecution: ToolExecutionConfig | undefined,
+): CompiledRuleCacheEntry {
+  if (toolExecution === undefined) {
+    return EMPTY_COMPILED_ENTRY;
+  }
+  const allowTools = toolExecution.allowTools;
+  const rules = toolExecution.rules;
+  const allowToolsLength = allowTools?.length ?? 0;
+  const rulesLength = rules?.length ?? 0;
+
+  const cached = compiledRuleCache.get(toolExecution);
+  if (
+    cached &&
+    cached.allowTools === allowTools &&
+    cached.allowToolsLength === allowToolsLength &&
+    cached.rules === rules &&
+    cached.rulesLength === rulesLength &&
+    matchesRuleSnapshot(cached)
+  ) {
+    return cached;
+  }
+
+  const compiled =
+    allowToolsLength === 0 && rulesLength === 0
+      ? EMPTY_COMPILED_RULES
+      : Object.freeze(
+          compileToolRules(allowTools ?? [], rules ?? []).map((rule) => Object.freeze(rule)),
+        );
+  const hasPatternRule = compiled.some((rule) => rule.pattern !== undefined);
+  const entry: CompiledRuleCacheEntry = {
+    allowTools,
+    allowToolsLength,
+    rules,
+    rulesLength,
+    compiled,
+    hasPatternRule,
+  };
+  compiledRuleCache.set(toolExecution, entry);
+  return entry;
+}
+
 /**
- * Tool-execution permission gate shared by the meta-tool entry points:
+ * Return the cached, frozen compiled rule list for a `toolExecution` config.
+ * Invalidates automatically when the config object or its `allowTools`/`rules`
+ * arrays are replaced or edited in place.
+ *
+ * @param toolExecution - Server tool-execution permission config section.
+ * @returns Frozen ordered list of compiled permission rules.
+ */
+export function getCompiledToolRules(
+  toolExecution: ToolExecutionConfig | undefined,
+): readonly ToolPermissionRule[] {
+  return getCompiledRuleEntry(toolExecution).compiled;
+}
+
+/**
+ * Tool-execution permission gate shared by domain and meta-tool entry points:
  * ordered rules from config.toolExecution (legacy allowTools whitelist
  * compiled as leading allow rules, last matching rule wins) followed by the
  * doom-loop circuit breaker. Deny/doom telemetry mirrors the domain path.
@@ -476,31 +566,42 @@ export function runToolExecutionGate(
   args: Record<string, unknown>,
   options: ToolExecutionGateOptions = {},
 ): ToolGateBlockedResponse | null {
-  const argsJson = stableSerializeArgs(args);
-  const toolExecution = host.config?.toolExecution;
-  const compiledRules = compileToolRules(
-    toolExecution?.allowTools ?? [],
-    toolExecution?.rules ?? [],
+  const { compiled: compiledRules, hasPatternRule } = getCompiledRuleEntry(
+    host.config?.toolExecution,
   );
-  const decision = evaluateToolRules(compiledRules, toolName, argsJson);
-  if (!decision.allowed && decision.matchedRule) {
-    // Metadata-only deny telemetry (rule is static config, never runtime args).
-    emitBusEvent(host.eventBus, 'tool.gate.denied', {
-      toolName,
-      source: decision.matchedRule.source ?? 'rules',
-      rule: {
-        tool: decision.matchedRule.tool,
-        ...(decision.matchedRule.pattern !== undefined
-          ? { pattern: decision.matchedRule.pattern }
-          : {}),
-        action: decision.matchedRule.action,
-      },
-      sessionId: resolveGateSessionId(args),
-      timestamp: new Date().toISOString(),
-    });
-    return buildToolGateDenyResponse(toolName, decision.matchedRule, compiledRules);
+  const shouldRecordDoomLoop =
+    options.recordDoomLoop !== false &&
+    MCP_DOOM_LOOP_THRESHOLD > 0 &&
+    host.contextGuard !== undefined;
+  const needsArgsJson =
+    shouldRecordDoomLoop ||
+    (hasPatternRule &&
+      compiledRules.some(
+        (rule) => rule.pattern !== undefined && ruleMatchesTool(rule.tool, toolName),
+      ));
+  const argsJson = needsArgsJson ? stableSerializeArgs(args) : '';
+
+  if (compiledRules.length > 0) {
+    const decision = evaluateToolRules(compiledRules, toolName, argsJson);
+    if (!decision.allowed && decision.matchedRule) {
+      // Metadata-only deny telemetry (rule is static config, never runtime args).
+      emitBusEvent(host.eventBus, 'tool.gate.denied', {
+        toolName,
+        source: decision.matchedRule.source ?? 'rules',
+        rule: {
+          tool: decision.matchedRule.tool,
+          ...(decision.matchedRule.pattern !== undefined
+            ? { pattern: decision.matchedRule.pattern }
+            : {}),
+          action: decision.matchedRule.action,
+        },
+        sessionId: resolveGateSessionId(args),
+        timestamp: new Date().toISOString(),
+      });
+      return buildToolGateDenyResponse(toolName, decision.matchedRule, compiledRules);
+    }
   }
-  if (options.recordDoomLoop === false) return null;
+  if (!shouldRecordDoomLoop) return null;
   const trip = host.contextGuard?.recordDoomLoopCall(toolName, argsJson, MCP_DOOM_LOOP_THRESHOLD);
   if (trip) {
     emitBusEvent(host.eventBus, 'tool.gate.denied', {

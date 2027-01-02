@@ -26,15 +26,37 @@ import { getKernel32, getNtdll } from './Win32API';
 const THREAD_QUERY_INFORMATION = 0x0040;
 const THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
 
-/** NtQueryInformationThread information classes */
-const ThreadApcStateClass = 0; // Pending APC presence
-const ThreadQuerySetWin32StartAddress = 9; // Thread entry point
+/** NtQueryInformationThread / NtQuerySystemInformation classes */
+const SYSTEM_PROCESS_INFORMATION = 5;
+const ThreadQuerySetWin32StartAddress = 9;
+const ThreadIsIoPending = 16;
 
-/** NTSTATUS codes */
+/** NTSTATUS codes (unsigned 32-bit) */
 const STATUS_INFO_LENGTH_MISMATCH = 0xc0000004;
 
 /** CreateToolhelp32Snapshot flags */
 const TH32CS_SNAPTHREAD = 0x00000004;
+
+/** x64 SYSTEM_PROCESS_INFORMATION / SYSTEM_THREAD_INFORMATION layout */
+const SYS_PROC_INFO_SIZE_X64 = 256;
+const SYS_PROC_PID_OFFSET_X64 = 80;
+const SYS_THREAD_INFO_SIZE_X64 = 80;
+const SYS_THREAD_START_ADDR_OFFSET_X64 = 32;
+const SYS_THREAD_TID_OFFSET_X64 = 48;
+const SYS_THREAD_STATE_OFFSET_X64 = 68;
+const SYS_THREAD_WAIT_REASON_OFFSET_X64 = 72;
+
+const KTHREAD_STATE_WAITING = 5;
+const KWAIT_DELAY_EXECUTION = 5;
+const KWAIT_SUSPENDED = 6;
+const KWAIT_USER_REQUEST = 13;
+const KWAIT_WR_USER_REQUEST = 32;
+
+const INITIAL_SYS_PROC_BUFFER_BYTES = 256 * 1024;
+const MAX_SYS_PROC_BUFFER_BYTES = 32 * 1024 * 1024;
+const SYS_PROC_GROW_PADDING_BYTES = 65536;
+const MAX_NTQSI_RETRIES = 6;
+const INVALID_HANDLE_U64 = 0xffffffffffffffffn;
 
 // ── Win32 struct layouts (unpacked) ────────────────────────────────────────────
 
@@ -114,6 +136,16 @@ function getCloseHandle() {
   return _CloseHandle;
 }
 
+let cachedNtQuerySystemInformation: ReturnType<LibraryHandle['func']> | null = null;
+function getNtQSI() {
+  if (!cachedNtQuerySystemInformation) {
+    cachedNtQuerySystemInformation = getNtdll().func(
+      'int32 NtQuerySystemInformation(uint32, _Out_ void *, uint32, _Out_ uint32 *)',
+    );
+  }
+  return cachedNtQuerySystemInformation;
+}
+
 /** Helper to convert koffi pointer to bigint safely */
 function ptrToBigint(p: unknown): bigint {
   if (typeof p === 'bigint') return p;
@@ -121,44 +153,167 @@ function ptrToBigint(p: unknown): bigint {
   return 0n;
 }
 
+function isInvalidWinHandle(h: bigint): boolean {
+  return h === 0n || h === -1n || h === INVALID_HANDLE_U64;
+}
+
+export interface SystemThreadWaitInfo {
+  threadId: number;
+  threadState: number;
+  waitReason: number;
+  startAddress: bigint;
+}
+
+/**
+ * Parse `SYSTEM_PROCESS_INFORMATION` (class 5) x64 buffer to extract per-thread
+ * kernel wait states and start addresses for `targetPid`.
+ *
+ * @param buf - Raw `SystemProcessInformation` buffer.
+ * @param targetPid - Target process ID.
+ * @returns Map of `threadId -> SystemThreadWaitInfo`.
+ */
+export function parseSystemProcessThreadsX64(
+  buf: Buffer,
+  targetPid: number,
+): Map<number, SystemThreadWaitInfo> {
+  const result = new Map<number, SystemThreadWaitInfo>();
+  let procOffset = 0;
+
+  while (procOffset + SYS_PROC_INFO_SIZE_X64 <= buf.length) {
+    const nextEntryOffset = buf.readUInt32LE(procOffset);
+    const recordEnd = nextEntryOffset === 0 ? buf.length : procOffset + nextEntryOffset;
+    if (recordEnd > buf.length || recordEnd < procOffset + SYS_PROC_INFO_SIZE_X64) break;
+    const numberOfThreads = buf.readUInt32LE(procOffset + 4);
+    const uniquePid = Number(buf.readBigUInt64LE(procOffset + SYS_PROC_PID_OFFSET_X64));
+
+    if (uniquePid === targetPid) {
+      const threadsBase = procOffset + SYS_PROC_INFO_SIZE_X64;
+      for (
+        let i = 0;
+        i < numberOfThreads && threadsBase + (i + 1) * SYS_THREAD_INFO_SIZE_X64 <= recordEnd;
+        i++
+      ) {
+        const tOff = threadsBase + i * SYS_THREAD_INFO_SIZE_X64;
+        const startAddress = buf.readBigUInt64LE(tOff + SYS_THREAD_START_ADDR_OFFSET_X64);
+        const threadId = Number(buf.readBigUInt64LE(tOff + SYS_THREAD_TID_OFFSET_X64));
+        const threadState = buf.readUInt32LE(tOff + SYS_THREAD_STATE_OFFSET_X64);
+        const waitReason = buf.readUInt32LE(tOff + SYS_THREAD_WAIT_REASON_OFFSET_X64);
+        if (threadId > 0) {
+          result.set(threadId, { threadId, threadState, waitReason, startAddress });
+        }
+      }
+      break;
+    }
+
+    if (nextEntryOffset === 0) break;
+    procOffset += nextEntryOffset;
+  }
+
+  return result;
+}
+
+/**
+ * Query `NtQuerySystemInformation(SystemProcessInformation)` using unsigned
+ * `NTSTATUS` comparison `(status >>> 0) === 0xC0000004` to grow the buffer safely.
+ */
+function queryProcessThreadStates(pid: number): Map<number, SystemThreadWaitInfo> {
+  try {
+    const ntQsi = getNtQSI();
+    const retLen = Buffer.alloc(4);
+    let allocSize = INITIAL_SYS_PROC_BUFFER_BYTES;
+    let buf = Buffer.alloc(allocSize);
+    let status = ntQsi(
+      SYSTEM_PROCESS_INFORMATION,
+      requireKoffi().address(buf),
+      buf.length,
+      requireKoffi().address(retLen),
+    ) as number;
+
+    let attempt = 0;
+    while (
+      status >>> 0 === STATUS_INFO_LENGTH_MISMATCH &&
+      attempt < MAX_NTQSI_RETRIES &&
+      allocSize <= MAX_SYS_PROC_BUFFER_BYTES
+    ) {
+      const needed = retLen.readUInt32LE(0);
+      allocSize = Math.max(allocSize * 2, needed + SYS_PROC_GROW_PADDING_BYTES);
+      if (allocSize > MAX_SYS_PROC_BUFFER_BYTES) {
+        return new Map();
+      }
+      buf = Buffer.alloc(allocSize);
+      status = ntQsi(
+        SYSTEM_PROCESS_INFORMATION,
+        requireKoffi().address(buf),
+        buf.length,
+        requireKoffi().address(retLen),
+      ) as number;
+      attempt++;
+    }
+
+    if (status < 0) {
+      return new Map();
+    }
+
+    return parseSystemProcessThreadsX64(buf, pid);
+  } catch {
+    return new Map();
+  }
+}
+
 // ── Thread enumeration ─────────────────────────────────────────────────────────
 
 function enumThreadsByPid(pid: number): ThreadEntry32[] {
   const snap = ptrToBigint(getSnapshot()(TH32CS_SNAPTHREAD, 0));
-  if (snap === 0n || snap === BigInt('0xFFFFFFFFFFFFFFFF')) {
+  if (isInvalidWinHandle(snap)) {
     return [];
   }
 
-  // THREADENTRY32: dwSize(4) + cntUsage(4) + th32ThreadID(4) + th32OwnerProcessID(4) + tpBasePri(4) + tpDeltaPri(4) + dwFlags(4) = 28 bytes
   const entryBuf = Buffer.alloc(28);
   entryBuf.writeUInt32LE(28, 0);
-
   const threads: ThreadEntry32[] = [];
 
-  let r = getThread32First()(snap, requireKoffi().address(entryBuf)) as number;
-  while (r) {
-    const ownerPid = entryBuf.readUInt32LE(12);
-    if (ownerPid === pid) {
-      threads.push({
-        threadId: entryBuf.readUInt32LE(8),
-        ownerPid,
-        tpBasePri: entryBuf.readUInt32LE(16),
-      });
+  try {
+    let r = getThread32First()(snap, requireKoffi().address(entryBuf)) as number;
+    while (r) {
+      const ownerPid = entryBuf.readUInt32LE(12);
+      if (ownerPid === pid) {
+        threads.push({
+          threadId: entryBuf.readUInt32LE(8),
+          ownerPid,
+          tpBasePri: entryBuf.readUInt32LE(16),
+        });
+      }
+      entryBuf.writeUInt32LE(28, 0);
+      r = getThread32Next()(snap, requireKoffi().address(entryBuf)) as number;
     }
-    r = getThread32Next()(snap, requireKoffi().address(entryBuf)) as number;
+    return threads;
+  } finally {
+    getCloseHandle()(snap);
   }
-
-  getCloseHandle()(snap);
-  return threads;
 }
 
 // ── APC queue probing ──────────────────────────────────────────────────────────
 
-function probeThreadApc(threadId: number): ApcQueueInfo | null {
+function isApcSusceptibleWait(waitState: SystemThreadWaitInfo | undefined): boolean {
+  if (!waitState || waitState.threadState !== KTHREAD_STATE_WAITING) {
+    return false;
+  }
+  return (
+    waitState.waitReason === KWAIT_DELAY_EXECUTION ||
+    waitState.waitReason === KWAIT_SUSPENDED ||
+    waitState.waitReason === KWAIT_USER_REQUEST ||
+    waitState.waitReason === KWAIT_WR_USER_REQUEST
+  );
+}
+
+function probeThreadApc(
+  threadId: number,
+  waitState: SystemThreadWaitInfo | undefined,
+): ApcQueueInfo | null {
   const hThread = ptrToBigint(
     getOpenThread()(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, 0, threadId),
   );
-  if (hThread === 0n || hThread === BigInt('0xFFFFFFFFFFFFFFFF')) {
+  if (isInvalidWinHandle(hThread)) {
     return null;
   }
 
@@ -167,37 +322,15 @@ function probeThreadApc(threadId: number): ApcQueueInfo | null {
       threadId,
       hasPendingApc: false,
       kernelApcCount: 0,
-      userApcCount: null,
+      userApcCount: 0,
       isAlertable: false,
       startAddress: '0x0',
     };
 
-    // Query ThreadApcState — the first field is a boolean "ApcQueueable"
-    // followed by a union of 3 lists (kernel, user, real). If any list is non-empty,
-    // NTSTATUS returns STATUS_INFO_LENGTH_MISMATCH and fills the partial buffer.
-    const apcBuf = Buffer.alloc(256);
-    const retLen = Buffer.alloc(4);
-
-    const qitStatus1 = getNtQIT()(
-      hThread,
-      ThreadApcStateClass,
-      requireKoffi().address(apcBuf),
-      apcBuf.length,
-      requireKoffi().address(retLen),
-    ) as number;
-
-    if (qitStatus1 === 0 || qitStatus1 === STATUS_INFO_LENGTH_MISMATCH) {
-      // NT returns STATUS_INFO_LENGTH_MISMATCH when there are pending APCs
-      // because the full structure is variable-length. A partial buffer is filled.
-      info.hasPendingApc = qitStatus1 === STATUS_INFO_LENGTH_MISMATCH;
-      info.kernelApcCount = apcBuf.readUInt32LE(0) & 0x3; // bits 0-1
-      info.userApcCount = info.hasPendingApc ? 1 : 0; // binary: we don't parse the full chain
-    }
-
-    // Query ThreadStartAddress for heuristics
+    // 1. Query ThreadQuerySetWin32StartAddress (class 9)
     const addrBuf = Buffer.alloc(8);
     const addrRet = Buffer.alloc(4);
-    const qitStatus2 = getNtQIT()(
+    const startStatus = getNtQIT()(
       hThread,
       ThreadQuerySetWin32StartAddress,
       requireKoffi().address(addrBuf),
@@ -205,18 +338,40 @@ function probeThreadApc(threadId: number): ApcQueueInfo | null {
       requireKoffi().address(addrRet),
     ) as number;
 
-    if (qitStatus2 === 0) {
-      const addr = addrBuf.readBigUInt64LE(0);
-      info.startAddress = `0x${addr.toString(16)}`;
-      // Alertable heuristics: if start addr is in ntdll.dll (RtlUserThreadStart)
-      // and has pending APC, thread was likely targeted.
+    let resolvedStartAddr = waitState?.startAddress ?? 0n;
+    if (startStatus >>> 0 === 0) {
+      resolvedStartAddr = addrBuf.readBigUInt64LE(0);
+    }
+    if (resolvedStartAddr !== 0n) {
+      info.startAddress = `0x${resolvedStartAddr.toString(16)}`;
     }
 
-    // Alertable wait detection: if a thread has pending APCs and its state
-    // is Wait, the caller used an alertable wait to trigger the APC.
-    // We infer alertability from the presence of pending user-mode APCs,
-    // since they only execute during alertable waits.
-    info.isAlertable = info.hasPendingApc && (info.userApcCount ?? 0) > 0;
+    // 2. Query ThreadIsIoPending (class 16, 4-byte ULONG) with unsigned NTSTATUS handling
+    const ioPendingBuf = Buffer.alloc(4);
+    const ioRetLen = Buffer.alloc(4);
+    const ioStatusRaw = getNtQIT()(
+      hThread,
+      ThreadIsIoPending,
+      requireKoffi().address(ioPendingBuf),
+      ioPendingBuf.length,
+      requireKoffi().address(ioRetLen),
+    ) as number;
+    const ioStatus = ioStatusRaw >>> 0;
+    const ioPending = ioStatus === 0 && ioPendingBuf.readUInt32LE(0) !== 0;
+    const lengthMismatch = ioStatus === STATUS_INFO_LENGTH_MISMATCH;
+
+    // 3. Combine SystemProcessInformation thread wait state with Early-Bird suspended / alertable wait heuristics
+    const alertableWait = isApcSusceptibleWait(waitState);
+    const isEarlyBirdSuspended =
+      waitState?.threadState === KTHREAD_STATE_WAITING && waitState.waitReason === KWAIT_SUSPENDED;
+
+    if (isEarlyBirdSuspended || lengthMismatch || (alertableWait && ioPending)) {
+      info.hasPendingApc = true;
+      info.isAlertable = alertableWait || lengthMismatch;
+      // 等待状态只能提供线索，无法据此给出已测量的队列长度。
+      info.userApcCount = null;
+      info.kernelApcCount = ioPending && !isEarlyBirdSuspended ? 1 : 0;
+    }
 
     return info;
   } finally {
@@ -258,11 +413,12 @@ export function detectApcInjection(pid: number): ApcDetectionResult {
       };
     }
 
+    const waitStates = queryProcessThreadStates(pid);
     const apcThreads: ApcQueueInfo[] = [];
     const riskReasons: string[] = [];
 
     for (const t of threads) {
-      const info = probeThreadApc(t.threadId);
+      const info = probeThreadApc(t.threadId, waitStates.get(t.threadId));
       if (!info) continue;
 
       if (info.hasPendingApc) {
@@ -270,7 +426,7 @@ export function detectApcInjection(pid: number): ApcDetectionResult {
 
         if (info.isAlertable) {
           riskReasons.push(
-            `Thread ${t.threadId}: pending user-mode APC(s) + alertable wait — likely injection target`,
+            `Thread ${t.threadId}: possible APC activity inferred from thread state (queue length unknown)`,
           );
         } else if (info.kernelApcCount > 0) {
           riskReasons.push(
@@ -288,16 +444,18 @@ export function detectApcInjection(pid: number): ApcDetectionResult {
     if (suspiciousCount === 0) {
       verdict = 'clean';
       confidence = 95;
-    } else if (suspiciousCount <= 2 && riskReasons.every((r) => r.includes('kernel-mode'))) {
-      // 1-2 kernel-only APCs: likely legitimate (system events)
+    } else if (
+      suspiciousCount <= 2 &&
+      apcThreads.every((thread) => !thread.isAlertable && thread.kernelApcCount > 0)
+    ) {
+      // A small number of kernel-only signals may reflect ordinary system activity.
       verdict = 'clean';
       confidence = 70;
-    } else if (suspiciousCount <= 2) {
+    } else {
+      // Wait states and pending I/O are heuristics, not independent confirmation.
+      // Repeating the same signal across threads must not establish infection.
       verdict = 'suspicious';
       confidence = 60;
-    } else {
-      verdict = 'infected';
-      confidence = Math.min(85, 50 + suspiciousCount * 5);
     }
 
     return {

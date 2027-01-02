@@ -141,7 +141,7 @@ function parseStandardSnapshotDocument(
   if (data.charCodeAt(startIndex) !== 0x7b /* '{' */) return null;
   let value: unknown;
   try {
-    value = JSON.parse(data);
+    value = JSON.parse(startIndex > 0 ? data.slice(startIndex) : data);
   } catch {
     return null;
   }

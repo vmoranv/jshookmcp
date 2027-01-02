@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getTypedDomain, type MCPServerContext } from '@server/MCPServer.context';
+import { ensureToolDispatchable } from '@server/activation/ensureToolDispatchable';
 import { getRoutingState } from '@server/ToolRouter.probe';
 import {
   MetricNames,
@@ -179,6 +180,7 @@ async function runToolNode(
   };
 
   const runAttempt = async (): Promise<unknown> => {
+    await ensureToolDispatchable(ctx, node.toolName);
     const response = await withTimeout(
       ctx.executeToolWithTracking(node.toolName, mergedInput),
       node.timeoutMs ?? 0,
@@ -404,7 +406,8 @@ export async function executeExtensionWorkflow(
     profile,
     stepResults,
     dataBus,
-    invokeTool(toolName: string, args: Record<string, unknown>) {
+    async invokeTool(toolName: string, args: Record<string, unknown>) {
+      await ensureToolDispatchable(ctx, toolName);
       return ctx.executeToolWithTracking(toolName, args);
     },
     emitSpan(name, attrs) {

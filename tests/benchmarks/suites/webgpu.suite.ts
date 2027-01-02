@@ -1,10 +1,11 @@
 /**
  * WebGPU domain benchmark — offline-pure static shader analysis only.
  *
- * These two tools are the WebGPU handlers that never touch a live GPU or a
+ * These three tools are the WebGPU handlers that never touch a live GPU or a
  * browser page: `webgpu_shader_disassemble` parses WGSL into a lightweight AST
- * (or reflects a SPIR-V binary) and `webgpu_shader_compile` with format:'spirv'
- * performs pure static SPIR-V reflection. The other 8 WebGPU tools are bound to
+ * (or reflects a SPIR-V binary), `webgpu_shader_compile` with format:'spirv'
+ * performs pure static SPIR-V reflection, and `webgpu_texture_layout` plans
+ * copy row pitches and offsets. The other 8 WebGPU tools are bound to
  * a pageController / GPU device and cannot be measured offline, so they are
  * omitted (no skip/placeholder cases).
  *
@@ -344,6 +345,35 @@ export const webgpuSuite: BenchSuite = {
           info.bound !== 3
         ) {
           return `spirvInfo fields wrong: ${JSON.stringify(info)}`;
+        }
+        return true;
+      },
+    },
+    {
+      name: 'webgpu_texture_layout/rgba8unorm-row-pitch',
+      tool: 'webgpu_texture_layout',
+      origin: 'homemade',
+      reference:
+        'WebGPU copy layout: rgba8unorm 65×2 has a 260-byte tight row, a 512-byte 256-aligned row pitch, 772 required bytes and 252 bytes of padding',
+      run: () => handlers.webgpu_texture_layout({ width: 65, height: 2 }),
+      validate: (v) => {
+        const b = body(v);
+        if (b.success === false) return `texture layout failed: ${b.error}`;
+        if (b.format !== 'rgba8unorm' || b.arrayLayers !== 1) {
+          return `format/layer defaults wrong: ${JSON.stringify({ format: b.format, arrayLayers: b.arrayLayers })}`;
+        }
+        const mips = asArray(b.mips);
+        const mip = mips[0];
+        if (
+          !mip ||
+          mip.tightBytesPerRow !== 260 ||
+          mip.bytesPerRow !== 512 ||
+          mip.requiredBytes !== 772
+        ) {
+          return `row-pitch layout wrong: ${JSON.stringify(mips)}`;
+        }
+        if (b.texelBytes !== 520 || b.bufferBytes !== 772 || b.paddingBytes !== 252) {
+          return `byte totals wrong: ${JSON.stringify({ texelBytes: b.texelBytes, bufferBytes: b.bufferBytes, paddingBytes: b.paddingBytes })}`;
         }
         return true;
       },

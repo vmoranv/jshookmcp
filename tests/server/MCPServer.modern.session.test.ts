@@ -44,16 +44,9 @@ vi.mock('@server/runtime/ServerRuntimeState', () => ({
   getRuntimeState: () => undefined,
 }));
 // Keep the REAL ToolRequestContext so the ALS isModern signal is exercised.
-// Only stub the two helper modules whose real imports pull heavy native deps.
+// Exercise the actual permission gate and stub the compiled validators.
 vi.mock('@server/registry/compiled-validators', () => ({
   fastValidateToolArgs: () => null,
-}));
-vi.mock('@server/ToolCallContextGuard', () => ({
-  buildDoomLoopErrorResponse: vi.fn(),
-  buildToolGateDenyResponse: vi.fn(),
-  compileToolRules: () => [],
-  evaluateToolRules: () => ({ allowed: true }),
-  stableSerializeArgs: () => '',
 }));
 vi.mock('@server/observability/InstrumentationContract', () => ({
   MetricNames: {},

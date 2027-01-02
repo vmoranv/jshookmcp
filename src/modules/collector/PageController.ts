@@ -22,7 +22,7 @@ import type { BrowserTargetInfo } from '@modules/browser/BrowserTargetSessionMan
 import {
   toChromeCompatibleWaitUntil,
   type PageNavigationWaitUntil,
-} from '@modules/browser/navigation-wait-until';
+} from '@modules/cdp/navigation-wait-until';
 import {
   PageStorageController,
   type CookieReadOptions,
@@ -268,6 +268,16 @@ export class PageController {
   // fallow-ignore-next-line unused-class-member -- invoked through the tab_workflow PageControllerLike seam
   async selectPage(index: number): Promise<void> {
     await this.collector.selectPage(index);
+  }
+
+  /**
+   * Return the cached page handle selected by the collector, when resolution
+   * succeeded. Browser tab workflows use this to report a real verification
+   * result after opening a foreground tab.
+   */
+  // fallow-ignore-next-line unused-class-member -- invoked through the tab_workflow PageControllerLike seam
+  getSelectedPageHandle(): ReturnType<CodeCollector['getSelectedPageHandle']> {
+    return this.collector.getSelectedPageHandle();
   }
 
   async goBack(timeout = 10_000): Promise<void> {
@@ -558,11 +568,32 @@ export class PageController {
     return buffer as Buffer;
   }
 
+  /**
+   * Collect navigation timing metrics for the active page, returning zeroed
+   * timing fields when no navigation entry exists (e.g. `about:blank`).
+   *
+   * @returns Navigation timing breakdown and resource count.
+   */
   async getPerformanceMetrics() {
     const page = await this.collector.getActivePage();
 
     const metrics = await evaluateWithTimeout(page, () => {
-      const perf = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming;
+      const perf = performance.getEntriesByType('navigation')[0] as
+        | PerformanceNavigationTiming
+        | undefined;
+      const resources = performance.getEntriesByType('resource').length;
+      if (!perf) {
+        return {
+          domContentLoaded: 0,
+          loadComplete: 0,
+          dns: 0,
+          tcp: 0,
+          request: 0,
+          response: 0,
+          total: 0,
+          resources,
+        };
+      }
 
       return {
         domContentLoaded: perf.domContentLoadedEventEnd - perf.domContentLoadedEventStart,
@@ -575,7 +606,7 @@ export class PageController {
 
         total: perf.loadEventEnd - perf.fetchStart,
 
-        resources: performance.getEntriesByType('resource').length,
+        resources,
       };
     });
 

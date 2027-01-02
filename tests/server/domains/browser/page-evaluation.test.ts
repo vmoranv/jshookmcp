@@ -6,6 +6,7 @@ import type {
   PageScreenshotResponse,
   PageWaitForSelectorResponse,
 } from '@tests/shared/common-test-types';
+import { TEST_URLS } from '@tests/shared/test-urls';
 
 vi.mock('@utils/outputPaths', () => ({
   resolveScreenshotOutputPath: vi.fn(async (opts: any) => ({
@@ -37,6 +38,7 @@ function createChromeDeps(
     detailedDataManager?: Partial<DetailedDataManagerMock>;
     getActiveDriver?: () => 'chrome' | 'camoufox';
     getCamoufoxPage?: () => Promise<any>;
+    getTabRegistry?: () => any;
   } = {},
 ) {
   const pageController: PageControllerMock = {
@@ -66,6 +68,7 @@ function createChromeDeps(
     detailedDataManager: detailedDataManager as any,
     getActiveDriver: overrides.getActiveDriver ?? (() => 'chrome' as const),
     getCamoufoxPage: overrides.getCamoufoxPage ?? (async () => null),
+    getTabRegistry: overrides.getTabRegistry,
   };
 }
 
@@ -267,6 +270,50 @@ describe('PageEvaluationHandlers – handlePageScreenshot', () => {
     expect(body.size).toBeGreaterThan(0);
   });
 
+  it('returns tab identity and capture metadata for a screenshot', async () => {
+    const registry = {
+      getCurrentTabInfo: vi.fn(() => ({
+        currentPageId: 'page-1',
+        currentIndex: 2,
+        url: TEST_URLS.root,
+        title: 'Example',
+        aliases: [{ alias: 'main', pageId: 'page-1', index: 2, stale: false }],
+        staleAliases: [],
+      })),
+    };
+    deps = createChromeDeps({ getTabRegistry: () => registry });
+    handlers = new PageEvaluationHandlers(deps);
+
+    const body = parseJson<any>(await handlers.handlePageScreenshot({ type: 'jpeg', quality: 80 }));
+
+    expect(body.tab).toMatchObject({
+      driver: 'chrome',
+      pageId: 'page-1',
+      index: 2,
+      url: TEST_URLS.root,
+    });
+    expect(body.capture).toMatchObject({
+      mode: 'viewport',
+      format: 'jpeg',
+      quality: 80,
+      fullPage: false,
+      size: body.size,
+    });
+    expect(body.capture.capturedAt).toEqual(expect.any(String));
+  });
+
+  it('best-effort reads the Chrome page viewport for clip captures', async () => {
+    pageController.getPage.mockResolvedValueOnce({
+      viewport: vi.fn(() => ({ width: 1280, height: 720, deviceScaleFactor: 2 })),
+    });
+    const clip = { x: 10, y: 20, width: 100, height: 50 };
+
+    const body = parseJson<any>(await handlers.handlePageScreenshot({ clip }));
+
+    expect(body.capture.viewport).toEqual({ width: 1280, height: 720, deviceScaleFactor: 2 });
+    expect(body.capture.mode).toBe('clip');
+  });
+
   it('takes an element screenshot when selector is provided', async () => {
     const elementMock = {
       screenshot: vi.fn(async () => Buffer.from('el-data')),
@@ -377,6 +424,7 @@ describe('PageEvaluationHandlers – handlePageScreenshot', () => {
     const camoPage = {
       screenshot: vi.fn(async () => Buffer.from('camo-png')),
       $: vi.fn(),
+      viewport: vi.fn(() => ({ width: 900, height: 600, deviceScaleFactor: 1 })),
     };
     deps = createChromeDeps({
       getActiveDriver: () => 'camoufox',
@@ -388,6 +436,7 @@ describe('PageEvaluationHandlers – handlePageScreenshot', () => {
     expect(camoPage.screenshot).toHaveBeenCalled();
     expect(body.success).toBe(true);
     expect(body.driver).toBe('camoufox');
+    expect(body.capture?.viewport).toEqual({ width: 900, height: 600, deviceScaleFactor: 1 });
   });
 
   it('takes element screenshot on camoufox page', async () => {

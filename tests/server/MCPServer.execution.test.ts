@@ -183,6 +183,21 @@ describe('executeToolWithTracking — tool-execution permission gate', () => {
     expect(ctx.contextGuard.recordDoomLoopCall).not.toHaveBeenCalled();
   });
 
+  it('applies a rule edited in place to the next domain call', async () => {
+    const routerExecute = vi.fn(async () => R.ok().json());
+    const rule = { tool: 'page_navigate', action: 'allow' };
+    const ctx = withToolExecutionConfig(createMockCtx(routerExecute), {
+      allowTools: [],
+      rules: [rule],
+    });
+
+    await executeToolWithTracking(ctx, 'page_navigate', {});
+    rule.action = 'deny';
+    const response = await executeToolWithTracking(ctx, 'page_navigate', {});
+    expect(response).toMatchObject({ isError: true });
+    expect(routerExecute).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks unlisted tools when the allowTools whitelist is non-empty', async () => {
     const ctx = withToolExecutionConfig(createMockCtx(vi.fn()), {
       allowTools: ['page_navigate'],
@@ -278,5 +293,35 @@ describe('executeToolWithTracking — tool-execution permission gate', () => {
 
     expect(response).not.toMatchObject({ isError: true });
     expect(routerExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it('absorbs refreshCurrentPageMeta failures without failing an already successful context-sensitive tool call', async () => {
+    const routerExecute = vi.fn(async () => R.ok().json());
+    const ctx = createMockCtx(routerExecute);
+    ctx.contextGuard.isContextSensitive = () => true;
+    const refreshCurrentPageMeta = vi.fn(async () => {
+      throw new Error('Target closed during title refresh');
+    });
+    const coordinator = {
+      restoreSessionContext: vi.fn(async () => undefined),
+      noteToolResult: vi.fn(),
+      runExclusive: vi.fn(async (sessionId: string | null, fn: () => Promise<unknown>) => {
+        void sessionId;
+        return fn();
+      }),
+      getTabRegistry: vi.fn(() => ({ refreshCurrentPageMeta })),
+    };
+    ctx.getDomainInstance = ((key: string) =>
+      key === 'browserSessionCoordinator'
+        ? coordinator
+        : undefined) as MCPServerContext['getDomainInstance'];
+
+    const response = await executeToolWithTracking(ctx, 'page_click', {});
+
+    expect(refreshCurrentPageMeta).toHaveBeenCalledTimes(1);
+    expect(response).not.toMatchObject({ isError: true });
+    expect(mocks.logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('refreshCurrentPageMeta failed after page_click'),
+    );
   });
 });

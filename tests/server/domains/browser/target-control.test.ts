@@ -112,6 +112,9 @@ describe('TargetControlHandlers', () => {
     expect(body.success).toBe(true);
     expect(body.count).toBe(1);
     expect(body.activeTarget.targetId).toBe('frame-1');
+    expect(body.activeTargetPresent).toBe(true);
+    expect(body.targetState).toBe('attached');
+    expect(body.recoveryHint).toBeNull();
     expect(body.currentTab.url).toBe(withPath(TEST_URLS.root, 'frame'));
     expect(body.targets[0].isActiveTarget).toBe(true);
     expect(body.targets[0].matchesCurrentTabUrl).toBe(true);
@@ -125,6 +128,42 @@ describe('TargetControlHandlers', () => {
       attachedOnly: true,
       discoverOOPIF: true,
     });
+  });
+
+  it('reports a stale active target with a reattach recovery hint', async () => {
+    collector.listCdpTargets.mockResolvedValueOnce([
+      {
+        targetId: 'live-page',
+        type: 'page',
+        title: 'Live page',
+        url: TEST_URLS.root,
+        attached: false,
+      },
+    ]);
+    collector.getAttachedTargetInfo.mockReturnValueOnce({
+      targetId: 'stale-frame',
+      type: 'iframe',
+    });
+    collector.listPages.mockResolvedValueOnce([]);
+
+    const body = parseJson<any>(await handlers.handleBrowserListCdpTargets({}));
+
+    expect(body.success).toBe(true);
+    expect(body.activeTargetPresent).toBe(false);
+    expect(body.targetState).toBe('stale');
+    expect(body.recoveryHint).toContain('browser_attach_cdp_target');
+  });
+
+  it('reports no active target without a recovery hint', async () => {
+    collector.listCdpTargets.mockResolvedValueOnce([]);
+    collector.listPages.mockResolvedValueOnce([]);
+
+    const body = parseJson<any>(await handlers.handleBrowserListCdpTargets({}));
+
+    expect(body.success).toBe(true);
+    expect(body.activeTargetPresent).toBe(false);
+    expect(body.targetState).toBe('none');
+    expect(body.recoveryHint).toBeNull();
   });
 
   it('attaches a CDP target and marks monitoring context stale', async () => {

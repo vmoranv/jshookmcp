@@ -256,4 +256,113 @@ describe('WorkerPool', () => {
     expect(stats.queuedTasks).toBe(1);
     expect(stats.totalCompleted).toBe(0);
   });
+
+  it('retires and terminates a timed-out worker and dispatches queued work to a fresh worker', async () => {
+    const pool = new WorkerPool(
+      { poolSize: 1, maxQueueSize: 10, defaultTimeout: 100, healthCheckInterval: 0 },
+      () => 'test-worker.js',
+    );
+
+    const firstWorker = workerState.instances.at(0);
+    expect(firstWorker).toBeDefined();
+
+    const p1 = pool.submit(makeTask('task-timeout'));
+    const p2 = pool.submit(makeTask('task-followup'));
+    void p1.catch(() => undefined);
+
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(p1).rejects.toThrow('Worker task task-timeout timed out');
+
+    expect(firstWorker?.terminate).toHaveBeenCalledTimes(1);
+    expect(pool.idleWorkers).not.toContain(firstWorker);
+    expect(workerState.instances).toHaveLength(2);
+
+    const replacementWorker = workerState.instances.at(1);
+    expect(replacementWorker).toBeDefined();
+    expect(replacementWorker?.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'task-followup' }),
+    );
+    expect(pool.idleWorkers).toHaveLength(0);
+
+    replacementWorker?.emit('message', {
+      id: 'task-followup',
+      success: true,
+      data: 'healthy-result',
+    });
+    await expect(p2).resolves.toBe('healthy-result');
+    expect(pool.healthCheck()).toBe('healthy');
+    await pool.shutdown(50);
+  });
+
+  it('retires and terminates an errored worker instead of returning it to idleWorkers', async () => {
+    const pool = new WorkerPool(
+      { poolSize: 1, maxQueueSize: 10, defaultTimeout: 5000, healthCheckInterval: 0 },
+      () => 'test-worker.js',
+    );
+
+    const firstWorker = workerState.instances.at(0);
+    expect(firstWorker).toBeDefined();
+
+    const p1 = pool.submit(makeTask('task-err'));
+    const p2 = pool.submit(makeTask('task-after-err'));
+    void p1.catch(() => undefined);
+
+    firstWorker?.emit('error', new Error('uncaught worker crash'));
+    await expect(p1).rejects.toThrow('uncaught worker crash');
+
+    expect(firstWorker?.terminate).toHaveBeenCalledTimes(1);
+    expect(pool.idleWorkers).toHaveLength(0);
+    expect(workerState.instances).toHaveLength(2);
+
+    const replacementWorker = workerState.instances.at(1);
+    replacementWorker?.emit('message', { id: 'task-after-err', success: true, data: 42 });
+    await expect(p2).resolves.toBe(42);
+    expect(pool.healthCheck()).toBe('healthy');
+    await pool.shutdown(50);
+  });
+
+  it('resumes queued task dispatch when a busy worker exits unexpectedly', async () => {
+    const pool = new WorkerPool(
+      { poolSize: 1, maxQueueSize: 10, defaultTimeout: 5000, healthCheckInterval: 0 },
+      () => 'test-worker.js',
+    );
+
+    const firstWorker = workerState.instances.at(0);
+    expect(firstWorker).toBeDefined();
+
+    const p1 = pool.submit(makeTask('task-exit'));
+    const p2 = pool.submit(makeTask('task-queued'));
+    void p1.catch(() => undefined);
+
+    firstWorker?.emit('exit', 1);
+    await expect(p1).rejects.toThrow('exited unexpectedly');
+
+    expect(workerState.instances).toHaveLength(2);
+    const replacementWorker = workerState.instances.at(1);
+    expect(replacementWorker?.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'task-queued' }),
+    );
+
+    replacementWorker?.emit('message', { id: 'task-queued', success: true, data: 'recovered' });
+    await expect(p2).resolves.toBe('recovered');
+    await pool.shutdown(50);
+  });
+
+  it('unrefs the healthCheckTimer so it does not keep the event loop alive', async () => {
+    const unrefSpy = vi.fn();
+    const fakeTimer = { unref: unrefSpy } as unknown as ReturnType<typeof setInterval>;
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockReturnValue(fakeTimer);
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation(() => {});
+
+    const pool = new WorkerPool(
+      { poolSize: 1, maxQueueSize: 10, defaultTimeout: 5000, healthCheckInterval: 250 },
+      () => 'test-worker.js',
+    );
+
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(unrefSpy).toHaveBeenCalledTimes(1);
+
+    await pool.shutdown(50);
+    expect(clearIntervalSpy).toHaveBeenCalledWith(fakeTimer);
+  });
 });

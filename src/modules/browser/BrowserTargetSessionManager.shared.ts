@@ -1,5 +1,19 @@
-import type { CDPSessionLike } from '@modules/browser/CDPSessionLike';
-import type { NetworkMonitor } from '@modules/monitor/NetworkMonitor';
+import type { CDPSessionLike } from '@modules/cdp/CDPSessionLike';
+import type { NetworkMonitorLike } from '@modules/monitor/NetworkMonitor.types';
+
+/** Options passed to a `NetworkMonitorFactory` when attaching a managed target. */
+export interface NetworkMonitorFactoryOptions {
+  sessionId: string;
+  targetId: string;
+  targetType: string;
+  requestIdPrefix: string;
+}
+
+/** Injectable port for creating per-target network monitors without static `browser -> monitor` coupling. */
+export type NetworkMonitorFactory = (
+  session: CDPSessionLike,
+  options: NetworkMonitorFactoryOptions,
+) => NetworkMonitorLike | Promise<NetworkMonitorLike>;
 
 export interface BrowserTargetInfo {
   targetId: string;
@@ -28,7 +42,7 @@ export interface ManagedTargetSessionEntry {
   sessionId: string;
   session: CDPSessionLike;
   targetInfo: BrowserTargetInfo;
-  networkMonitor: NetworkMonitor | null;
+  networkMonitor: NetworkMonitorLike | null;
   managedByAutoAttach: boolean;
   appliedPersistentScripts: Map<string, string>;
 }

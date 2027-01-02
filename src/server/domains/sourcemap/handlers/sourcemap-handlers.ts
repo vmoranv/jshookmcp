@@ -147,6 +147,9 @@ export class SourcemapHandlers {
       if (Array.isArray(parsed.map.sourcesContent)) {
         responsePayload.sourcesContent = parsed.map.sourcesContent as Array<string | null>;
       }
+      if (Array.isArray(parsed.map.ignoreList)) {
+        responsePayload.ignoreList = parsed.map.ignoreList;
+      }
       return json(responsePayload);
     } catch (error) {
       return fail('sourcemap_fetch_and_parse', error);
@@ -187,6 +190,7 @@ export class SourcemapHandlers {
       }
 
       const sources = parsed.map.sources.map((source, index) => {
+        const ignored = parsed.map.ignoreList?.includes(index) ?? false;
         const coveredBytes = mappedBytesBySource.get(index) ?? 0;
         const generatedSegments = segmentCountBySource.get(index) ?? 0;
         const sourceContent = parsed.map.sourcesContent?.[index];
@@ -208,6 +212,7 @@ export class SourcemapHandlers {
           coveragePercent: coveredPercent,
           coveredPercent,
           sourceContentBytes,
+          ignored,
         };
       });
 
@@ -221,6 +226,7 @@ export class SourcemapHandlers {
         resolvedUrl: parsed.resolvedUrl,
         totalMappings: parsed.segmentCount,
         mappedSourceCount: sources.filter((entry) => entry.generatedSegments > 0).length,
+        ignoredSourceCount: sources.filter((entry) => entry.ignored).length,
         coveredBytes: totalCoveredBytes,
         uncoveredGeneratedBytes,
         buckets: [

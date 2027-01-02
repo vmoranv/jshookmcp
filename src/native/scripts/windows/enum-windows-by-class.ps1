@@ -1,5 +1,5 @@
 param(
-    [string]$ClassPattern
+    [string[]]$ClassPattern
 )
 
 Add-Type @"
@@ -23,15 +23,12 @@ while ($true) {
   [Win32]::GetClassName($hwnd, $className, 256) | Out-Null
   $classNameStr = $className.ToString()
 
-  # Support wildcard pattern matching
+  # 对同一次枚举的结果匹配全部窗口类，避免重复启动脚本。
   $isMatch = $false
-  if ($ClassPattern -eq $classNameStr) {
-    $isMatch = $true
-  } elseif ($ClassPattern.Contains('*')) {
-    # Convert wildcard pattern to regex
-    $regexPattern = [regex]::Escape($ClassPattern).Replace('\*', '.*')
-    if ($classNameStr -match $regexPattern) {
+  foreach ($pattern in $ClassPattern) {
+    if ($classNameStr -like $pattern) {
       $isMatch = $true
+      break
     }
   }
 

@@ -18,7 +18,13 @@ import { ToolError } from '@errors/ToolError';
 import type { HeapSnapshotParser as HeapSnapshotParserType } from '@modules/v8-inspector/HeapSnapshotParser';
 import { argString, argStringRequired } from '@server/domains/shared/parse-args';
 import type { ToolArgs } from '@server/types';
-import { getSnapshotCache, storeSnapshot } from './heap-snapshot';
+import { cacheHeapParser } from './heap-parser-cache';
+import {
+  enforceDefaultSnapshotCacheRetention,
+  evictFileSnapshotsById,
+  getSnapshotCache,
+  storeSnapshot,
+} from './heap-snapshot';
 
 /** Upper bound on imported snapshot size (512 MiB). */
 const MAX_IMPORT_BYTES = 512 * 1024 * 1024;
@@ -29,14 +35,14 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Parse the imported text once so invalid input is rejected before caching it. */
-async function parseSnapshotText(text: string): Promise<HeapSnapshotParserType> {
+/** Parse the imported chunks once so invalid input is rejected before caching it. */
+async function parseSnapshotChunks(chunks: string[]): Promise<HeapSnapshotParserType> {
   // Literal dynamic import is deliberate: the parser + dominator builder are
   // heavy and must stay out of the boot path, matching every other heap handler.
   const { HeapSnapshotParser } = await import('@modules/v8-inspector/HeapSnapshotParser');
   const parser = new HeapSnapshotParser();
   try {
-    parser.feedChunk([text]);
+    parser.feedChunk(chunks);
     // `nodeCount` forces parsing; feedChunk already parses eagerly, so this is
     // the format verdict: malformed JSON/NDJSON throws or yields zero nodes.
     if (parser.nodeCount === 0) {
@@ -148,7 +154,8 @@ export async function handleHeapSnapshotImport(args: ToolArgs): Promise<Record<s
     );
   }
 
-  const parser = await parseSnapshotText(content);
+  const chunks = [content];
+  const parser = await parseSnapshotChunks(chunks);
   const nodeCount = parser.nodeCount;
 
   const cache = getSnapshotCache();
@@ -163,17 +170,20 @@ export async function handleHeapSnapshotImport(args: ToolArgs): Promise<Record<s
 
   storeSnapshot({
     id: snapshotId,
-    chunks: [content],
+    chunks,
     capturedAt: new Date().toISOString(),
     sizeBytes: Buffer.byteLength(content, 'utf8'),
     simulated: false,
   });
+  cacheHeapParser(chunks, parser);
+  const evicted = enforceDefaultSnapshotCacheRetention();
 
   return {
     snapshotId,
     nodeCount,
     filePath: absolutePath,
     persisted: false,
+    ...(evicted.length > 0 ? { evicted } : {}),
   };
 }
 
@@ -188,5 +198,6 @@ export async function handleHeapSnapshotRelease(args: ToolArgs): Promise<Record<
   }
 
   const released = getSnapshotCache().delete(snapshotId);
+  evictFileSnapshotsById(snapshotId);
   return { snapshotId, released };
 }

@@ -69,7 +69,9 @@ export interface RouterResponse {
     /** Prerequisite checks — what must be satisfied before using this tool */
     prerequisites?: Array<{
       condition: string;
-      satisfied: boolean;
+      /** null indicates guidance that cannot be checked against routing state. */
+      satisfied: boolean | null;
+      advisoryOnly?: true;
       fix: string;
     }>;
   }>;
@@ -372,7 +374,9 @@ export async function routeToolRequest(
     if (prereqs && prereqs.length > 0) {
       recommendation.prerequisites = prereqs.map((p) => ({
         condition: p.condition,
-        satisfied: p.check(routingState),
+        ...(p.advisoryOnly
+          ? { advisoryOnly: true as const, satisfied: null }
+          : { satisfied: p.check(routingState) }),
         fix: p.fix,
       }));
     }

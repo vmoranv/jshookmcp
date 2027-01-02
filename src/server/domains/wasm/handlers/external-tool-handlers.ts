@@ -80,4 +80,8 @@ export class ExternalToolHandlers {
   handleWasmInspect(args: Record<string, unknown>) {
     return this.moduleStructure.handleWasmInspect(args);
   }
+
+  handleWasmFeatureMatrix(args: Record<string, unknown>) {
+    return this.moduleStructure.handleWasmFeatureMatrix(args);
+  }
 }
