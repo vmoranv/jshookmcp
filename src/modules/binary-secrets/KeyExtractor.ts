@@ -75,16 +75,16 @@ interface RawHit {
 
 /** Module-level 256-byte lookup tables for branchless base64/hex classification. */
 const BASE64_CHAR_LUT = new Uint8Array(256);
-for (let c = 0x41; c <= 0x5a; c++) BASE64_CHAR_LUT[c] = 1; // A-Z
-for (let c = 0x61; c <= 0x7a; c++) BASE64_CHAR_LUT[c] = 1; // a-z
-for (let c = 0x30; c <= 0x39; c++) BASE64_CHAR_LUT[c] = 1; // 0-9
+BASE64_CHAR_LUT.fill(1, 0x41, 0x5b); // A-Z
+BASE64_CHAR_LUT.fill(1, 0x61, 0x7b); // a-z
+BASE64_CHAR_LUT.fill(1, 0x30, 0x3a); // 0-9
 BASE64_CHAR_LUT[0x2b] = 1; // '+'
 BASE64_CHAR_LUT[0x2f] = 1; // '/'
 
 const HEX_CHAR_LUT = new Uint8Array(256);
-for (let c = 0x30; c <= 0x39; c++) HEX_CHAR_LUT[c] = 1; // 0-9
-for (let c = 0x41; c <= 0x46; c++) HEX_CHAR_LUT[c] = 1; // A-F
-for (let c = 0x61; c <= 0x66; c++) HEX_CHAR_LUT[c] = 1; // a-f
+HEX_CHAR_LUT.fill(1, 0x30, 0x3a); // 0-9
+HEX_CHAR_LUT.fill(1, 0x41, 0x47); // A-F
+HEX_CHAR_LUT.fill(1, 0x61, 0x67); // a-f
 
 /** Reusable epoch-stamped table for O(runLen) distinct-byte counting with zero allocation. */
 const DISTINCT_SEEN = new Uint32Array(256);
@@ -399,10 +399,14 @@ function scanChunk(
 }
 
 function isBase64Char(b: number): boolean {
+  // The index is a byte value from the bounded scanner buffer.
+  // eslint-disable-next-line security/detect-object-injection -- fixed 256-entry typed-array lookup
   return BASE64_CHAR_LUT[b] === 1;
 }
 
 function isHexChar(b: number): boolean {
+  // The index is a byte value from the bounded scanner buffer.
+  // eslint-disable-next-line security/detect-object-injection -- fixed 256-entry typed-array lookup
   return HEX_CHAR_LUT[b] === 1;
 }
 
@@ -503,7 +507,10 @@ function countDistinct(buf: Buffer, start: number, length: number): number {
   let count = 0;
   for (let i = start; i < start + length; i++) {
     const b = buf[i] as number;
+    // b is always a byte from buf, so it is bounded to the typed-array domain.
+    // eslint-disable-next-line security/detect-object-injection -- fixed 256-entry epoch table
     if (DISTINCT_SEEN[b] !== epoch) {
+      // eslint-disable-next-line security/detect-object-injection -- fixed 256-entry epoch table
       DISTINCT_SEEN[b] = epoch;
       count++;
     }
@@ -521,6 +528,8 @@ async function materializeCandidates(
 ): Promise<readonly KeyCandidate[]> {
   const out: KeyCandidate[] = [];
   const needFileReads = cfg.includeContext && cfg.contextBytes > 0 && scored.length > 0;
+  // filePath was validated with stat before this read-only context pass.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated input is read only
   const fh = needFileReads ? await open(filePath, 'r') : null;
   const scratch = needFileReads ? Buffer.allocUnsafe(cfg.contextBytes) : null;
 

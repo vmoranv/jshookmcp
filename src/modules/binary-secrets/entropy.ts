@@ -41,6 +41,8 @@ function getEntropyTermLut(windowSize: number): Float64Array {
   const invN = 1 / windowSize;
   for (let c = 1; c <= windowSize; c++) {
     const p = c * invN;
+    // c is the bounded histogram count for this window.
+    // eslint-disable-next-line security/detect-object-injection -- fixed entropy LUT indexed by validated count
     lut[c] = -(p * Math.log2(p));
   }
 
@@ -67,6 +69,8 @@ function sumEntropyFromHistWithLut(hist: Uint32Array, lut: Float64Array): number
   for (let i = 0; i < 256; i++) {
     const c = hist[i] as number;
     if (c !== 0) {
+      // c is read from the fixed 256-slot histogram and remains a valid LUT index.
+      // eslint-disable-next-line security/detect-object-injection -- fixed entropy LUT indexed by histogram count
       h += lut[c] as number;
     }
   }
@@ -149,13 +153,20 @@ export function scanSlidingEntropy(
     const outByte = buf[i - windowSize] as number;
     const inByte = buf[i] as number;
     if (outByte !== inByte) {
+      // Byte values are bounded to 0..255 by the Uint8Array input.
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       const outCount = hist[outByte] as number;
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       const inCount = hist[inByte] as number;
+      // eslint-disable-next-line security/detect-object-injection -- fixed entropy LUT indexed by histogram count
       h -= (lut[outCount] as number) + (lut[inCount] as number);
       const nextOut = outCount - 1;
       const nextIn = inCount + 1;
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       hist[outByte] = nextOut;
+      // eslint-disable-next-line security/detect-object-injection -- fixed histogram indexed by byte value
       hist[inByte] = nextIn;
+      // eslint-disable-next-line security/detect-object-injection -- fixed entropy LUT indexed by histogram count
       h += (lut[nextOut] as number) + (lut[nextIn] as number);
     }
 
