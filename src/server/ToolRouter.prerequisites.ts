@@ -19,6 +19,10 @@ export interface PrerequisiteEntry {
 }
 
 function buildPrerequisiteCheck(condition: string): PrerequisiteEntry['check'] | undefined {
+  if (condition === 'Browser must be running with CDP attached') {
+    return (state) => state.hasActivePage && state.cdpSessionActive === true;
+  }
+
   if (condition.includes('Browser must be launched') || condition === 'Browser must be running') {
     return (state) => state.hasActivePage;
   }

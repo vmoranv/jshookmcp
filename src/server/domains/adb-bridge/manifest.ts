@@ -259,8 +259,8 @@ const manifest: DomainManifest<'adbBridgeHandlers', ADBBridgeHandlers, 'adb-brid
   },
   toolDependencies: [
     {
-      from: 'browser_attach',
-      to: 'adb_webview_attach',
+      from: 'adb_webview_attach',
+      to: 'browser_attach',
       relation: 'uses',
       weight: 0.7,
     },

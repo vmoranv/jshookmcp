@@ -106,6 +106,7 @@ import {
   getToolDescription,
   getToolInputSchema,
   probeActivePage,
+  probeCdpSessionActive,
   probeCapturedRequests,
   probeNetworkEnabled,
 } from '@server/ToolRouter.probe';
@@ -294,13 +295,51 @@ describe('ToolRouter.probe edge cases', () => {
     expect(ctx.consoleMonitor.getNetworkRequests).toHaveBeenCalledWith({ limit: 1 });
   });
 
+  it('probes CDP attachment from the console monitor or target-session manager', () => {
+    expect(
+      probeCdpSessionActive(
+        createCtx({
+          consoleMonitor: {
+            getNetworkStatus: vi.fn(() => ({ cdpSessionActive: true })),
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      probeCdpSessionActive(
+        createCtx({
+          collector: {
+            getAttachedTargetSession: vi.fn(() => null),
+            getBrowserTargetSessionManager: vi.fn(() => ({
+              getStatus: vi.fn(() => ({ cdpSessionActive: true })),
+            })),
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      probeCdpSessionActive(
+        createCtx({
+          collector: {
+            getAttachedTargetSession: vi.fn(() => null),
+            getBrowserTargetSessionManager: vi.fn(() => ({
+              getStatus: vi.fn(() => ({ cdpSessionActive: false })),
+            })),
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it('aggregates routing state from page, network, and capture probes', async () => {
     const ctx = createCtx({
       pageController: {
         getPage: vi.fn(async () => ({ id: 'active-page' })),
       },
       consoleMonitor: {
-        getNetworkStatus: vi.fn(() => ({ enabled: true })),
+        getNetworkStatus: vi.fn(() => ({ enabled: true, cdpSessionActive: true })),
         getNetworkRequests: vi.fn(() => [{ id: 'captured-request' }]),
       },
     });
@@ -310,6 +349,7 @@ describe('ToolRouter.probe edge cases', () => {
       hasActivePage: true,
       networkEnabled: true,
       capturedRequestCount: 1,
+      cdpSessionActive: true,
     });
   });
 });

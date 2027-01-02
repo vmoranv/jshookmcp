@@ -5,10 +5,10 @@ import { detectCrossDomainFromDependencies } from '@server/ToolRouter.intent';
 import { getEffectivePrerequisites } from '@server/ToolRouter.prerequisites';
 import { collectUnsatisfiedPrerequisites } from '@server/workflows/WorkflowPreflight';
 
-function unmetConditions(toolName: string, hasActivePage: boolean) {
+function unmetConditions(toolName: string, hasActivePage: boolean, cdpSessionActive = false) {
   return collectUnsatisfiedPrerequisites(
     { kind: 'tool', id: 'step', toolName },
-    { hasActivePage, networkEnabled: false, capturedRequestCount: 0 },
+    { hasActivePage, networkEnabled: false, capturedRequestCount: 0, cdpSessionActive },
   ).map((warning) => warning.condition);
 }
 
@@ -19,14 +19,18 @@ describe('ToolRouter manifest dependencies and prerequisites', () => {
   });
 
   it.each([
-    ['browser_attach', 'browser', 'adb_webview_attach', 'adb-bridge'],
+    ['adb_webview_attach', 'adb-bridge', 'browser_attach', 'browser'],
     ['process_find', 'process', 'frida_attach', 'binary-instrument'],
     ['browser_launch', 'browser', 'mojo_monitor', 'mojo-ipc'],
     ['network_get_requests', 'network', 'proto_auto_detect', 'protocol-analysis'],
     ['memory_first_scan', 'memory', 'syscall_start_monitor', 'syscall-hook'],
     ['network_enable', 'network', 'tls_keylog_enable', 'tls-inspector'],
   ])('links %s (%s) to %s (%s)', (from, fromDomain, to, toDomain) => {
-    const manifest = getAllManifests().find((entry) => entry.domain === toDomain);
+    const manifest = getAllManifests().find((entry) =>
+      entry.toolDependencies?.some(
+        (dependency) => dependency.from === from && dependency.to === to,
+      ),
+    );
     const dependencies = manifest?.toolDependencies ?? [];
     expect(dependencies).toContainEqual(expect.objectContaining({ from, to, relation: 'uses' }));
     for (const dependency of dependencies) {
@@ -49,11 +53,12 @@ describe('ToolRouter manifest dependencies and prerequisites', () => {
   );
 
   it.each(['skia_detect_renderer', 'skia_extract_scene'])(
-    'keeps the CDP requirement for %s when only a page is available',
+    'requires an active page and CDP session for %s',
     (toolName) => {
-      expect(unmetConditions(toolName, true)).toEqual([
-        'Browser must be running with CDP attached',
-      ]);
+      const condition = 'Browser must be running with CDP attached';
+      expect(unmetConditions(toolName, false, false)).toEqual([condition]);
+      expect(unmetConditions(toolName, true, false)).toEqual([condition]);
+      expect(unmetConditions(toolName, true, true)).toEqual([]);
     },
   );
 
